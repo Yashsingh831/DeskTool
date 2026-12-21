@@ -104,8 +104,8 @@ window.T = {
   },
   // Where every gap is: [sheet, tag, text offset].
   gapList: () => [...page.querySelectorAll('.pg')].map(g => [Math.floor((T.box(g.getBoundingClientRect()).t + 2) / pager.pitch), g.tagName, T.at(g.parentNode, [...g.parentNode.childNodes].indexOf(g))]),
-  // The gaps as they are equal those of a fresh full pass.
-  fullEq() { const a = JSON.stringify(T.gapList()); pager.paginate({ full: true }); const b = JSON.stringify(T.gapList()); return a === b || a.length + ' vs ' + b.length; },
+  // The gaps as they are equal those of a full pass over the document with every gap removed first.
+  fullEq() { const a = JSON.stringify(T.gapList()); pager.strip(); pager.paginate({ full: true }); const b = JSON.stringify(T.gapList()); return a === b || a.length + ' vs ' + b.length; },
 };
 0`;
 
@@ -279,12 +279,22 @@ window.T = {
   } catch (e) { fails++; console.log(`FAIL Enter on sheet 1 shifts all — ${e.message.split('\n')[0]}`); }
   try {
     await ev(`(async () => { T.caretOn(0); await T.frames(2); })()`);
-    await typeText('A line of new words long enough to wrap onto one more line. ');
+    await press('Enter'); // moves every page end, so the background has the whole document to do
     await ev(`T.frames(1).then(() => { window.__pend = pager.pending; T.caretOn(60); })`);
     await typeText('y');
-    console.log(`     background pending at the second edit: ${await ev('__pend')}`);
+    const t = await ev(`T.frames(2).then(() => pager.lastSyncMs)`);
+    console.log(`     lastSyncMs second edit, during background: ${ms(t)} (background pending at it: ${await ev('__pend')})`);
+    eq('edit during background < 16 ms', t < 16, true);
     await check('edit during background', `T.settle().then(() => [T.textInGaps(), T.fullEq()])`, [0, true]);
   } catch (e) { fails++; console.log(`FAIL edit during background — ${e.message.split('\n')[0]}`); }
+  try {
+    await ev(`(async () => { T.caretOn(Math.floor(pager.pages() / 2)); await T.frames(2); })()`);
+    await typeText('x'); await ev(`T.settle().then(() => { window.__after = pager.cleanHTML(page); })`);
+    await press('z', 1, CTRL);
+    const t = await ev(`T.frames(2).then(() => pager.lastSyncMs)`);
+    console.log(`     lastSyncMs Ctrl+Z on the middle sheet: ${ms(t)}${t < 16 ? '' : ' (over 16 ms: measured, not a failure; see the task 3 report)'}`);
+    await check('undo on the middle sheet: result', `T.settle().then(() => [pager.cleanHTML(page) !== __after, T.textInGaps(), T.fullEq()])`, [true, 0, true]);
+  } catch (e) { fails++; console.log(`FAIL undo on the middle sheet — ${e.message.split('\n')[0]}`); }
   await check('readers wait', `(async () => {
     const force = () => { page.firstElementChild.before(Object.assign(document.createElement('p'), { textContent: 'Pushes every page.' })); pager.paginate({ from: 0, untilSheet: 0 }); return pager.pending; };
     const ct = pager.cleanText, ig = pager.isGap, seen = []; let first = null;

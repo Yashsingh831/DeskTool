@@ -7,7 +7,7 @@
 const Pager = {
   create(page, done = () => {}) {
     let textH = 0, pitch = 0, cols = 1, n = 1, k = 0, z = 1;
-    let cur = null, stale = new Set(), guard = 0, job = 0, pending = false, waiters = [], gapCount = -1, lastSyncMs = 0;
+    let cur = null, stale = new Set(), lifted = null, seen = [], watch = null, guard = 0, job = 0, pending = false, waiters = [], gapCount = -1, lastSyncMs = 0;
     const isGap = node => node?.nodeType === 1 && node.classList.contains('pg');
     // CSS zoom on an ancestor: rects come back zoomed, style lengths are unzoomed.
     const zoomOf = () => { let f = 1; for (let e = page; e; e = e.parentElement) f *= parseFloat(getComputedStyle(e).zoom) || 1; return f; };
@@ -94,6 +94,7 @@ const Pager = {
       return true;
     }
 
+    function strip(from) { cancel(); cur = null; stale = new Set(); pending = false; waiters.splice(0).forEach(r => r()); unpaginate(from); }
     function unpaginate(from = 0) {
       z = zoomOf();
       const gone = [...page.querySelectorAll('.pg')].filter(g => !from || y(g.getBoundingClientRect().bottom) > from * pitch + 1), ps = new Set();
@@ -161,10 +162,45 @@ const Pager = {
     }
     function slice(dl) {
       job = 0; z = zoomOf();
-      if (cur && !cur.isConnected) return paginate({ from: k, untilSheet: k }); // the document changed under the pass: restart there
+      if (cur && !cur.isConnected) { const ms = lastSyncMs; paginate({ from: k, untilSheet: -1 }); lastSyncMs = ms; return; } // the document changed under the pass: restart there
       const t = performance.now(), budget = Math.min(8, dl.timeRemaining() || 8);
       if (cur) do step(); while (cur && performance.now() - t < budget);
       if (cur) { n = Math.max(n, count()); job = requestIdleCallback(slice, { timeout: 200 }); } else finish();
+    }
+
+    // lift(): before a native edit whose extent is unknown (undo, redo, Replace All), every gap comes out so the edit sees
+    // whole text nodes; the next pass puts back, as they were, the gaps before the block in front of the first change.
+    function lift() {
+      if (lifted) return strip(); // a second native edit before the next pass: the first snapshot and its records still apply
+      const gs = [...page.querySelectorAll('.pg')].filter(g => !stale.has(g));
+      const topOf = nd => { while (nd && nd.parentNode !== page) nd = nd.parentNode; return nd; };
+      lifted = gs.map(g => ({ g, parent: g.parentNode, prev: g.previousSibling, len: g.previousSibling?.length ?? -1, next: g.nextSibling, at: g.parentNode === page ? g.previousElementSibling : topOf(g) }));
+      strip();
+      if (lifted.length) (watch ||= new MutationObserver(rs => seen.push(...rs))).observe(page, { subtree: true, childList: true, characterData: true });
+    }
+    function relay() {
+      if (!watch) return; seen.push(...watch.takeRecords()); watch.disconnect();
+      const gs = lifted, rs = seen; lifted = null; seen = [];
+      if (!gs?.length) return false;
+      // First top-level block the edit touched; unknown (a node no longer in the page) puts nothing back.
+      let first = null;
+      for (const r of rs) {
+        let nd = r.target === page ? r.previousSibling : r.target;
+        if (r.target === page && !nd) return false;
+        while (nd && nd.parentNode !== page) nd = nd.parentNode;
+        if (!nd) return false;
+        if (!first || nd.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING) first = nd;
+      }
+      const stop = first && first.previousElementSibling;
+      if (first && !stop) return false;
+      for (const { g, parent, prev, len, next, at } of gs) {
+        if (stop && !(at && at.compareDocumentPosition(stop) & Node.DOCUMENT_POSITION_FOLLOWING)) break;
+        if (prev?.nodeType === 3 && prev.parentNode === parent) { if (prev.length < len) break; if (prev.length > len) prev.splitText(len); prev.after(g); }
+        else if (next?.parentNode === parent) next.before(g);
+        else if (!prev && parent.isConnected) parent.prepend(g);
+        else break;
+      }
+      return true;
     }
 
     // Keeps the gaps before sheet `from`, paginates from there through `untilSheet` now and the rest in idle slices.
@@ -174,8 +210,11 @@ const Pager = {
       if (!pitch) return n;
       const t0 = performance.now(), sel = getSelection(), keep = sel.rangeCount && page.contains(sel.anchorNode) ? sel.getRangeAt(0).cloneRange() : null;
       z = zoomOf();
-      if (full) from = 0, untilSheet = Infinity;
-      if (pending && cur) from = Math.min(from, k);
+      if (full) { from = 0; untilSheet = Infinity; if (watch) watch.disconnect(); lifted = null; seen = []; unpaginate(); } // full: a fresh layout
+      else if (relay() && keep) from = sheetOf(keep.startContainer, keep.startOffset); // the caller measured the edit without those gaps
+      // An edit past where the background pass has got to is left to it; one before it restarts there.
+      let until = Math.max(from, untilSheet);
+      if (pending && cur) { if (k < from) until = -1; from = Math.min(from, k); }
       if (cols !== 1) { unpaginate(); cur = null; } // shortcut: more than one column is not paginated yet (no gaps); the columns task replaces this.
       else if (!full && unchanged()) cur = null;    // most keystrokes: no gap moves, so nothing in the document is touched
       else {
@@ -189,7 +228,7 @@ const Pager = {
         if (i < 0) { k = 0; cur = page.firstElementChild; }
         else { const g = gs[i], a = afterOf(g); k = Math.round(startOf(a) / pitch); cur = g.parentNode === page ? a : g; while (cur.parentNode !== page) cur = cur.parentNode; }
         guard = 0;
-        while (cur && k <= Math.max(from, untilSheet)) step();
+        while (cur && k <= until) step();
       }
       if (keep && !sel.rangeCount) try { sel.addRange(keep); } catch {}
       n = cur ? Math.max(n, count()) : count();
@@ -209,7 +248,8 @@ const Pager = {
       get pitch() { return pitch; },
       get textH() { return textH; },
       // Removes gaps (all, or those from sheet `from` on) and stops any pass in progress.
-      strip(from) { cancel(); cur = null; pending = false; waiters.splice(0).forEach(r => r()); unpaginate(from); },
+      strip,
+      lift,
       isGap,
       cleanHTML(root) { const c = root.cloneNode(true); c.querySelectorAll('.pg').forEach(g => g.remove()); c.normalize(); return c.innerHTML; },
       // root: an element, or a Selection (its text as the user sees it, without gap line breaks).

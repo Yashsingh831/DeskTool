@@ -134,7 +134,7 @@ function restoreSel() {
   if (savedRange) { const s = getSelection(); s.removeAllRanges(); s.addRange(savedRange); }
 }
 function keepSel() { const s = getSelection(); if (s.rangeCount && lastEditable.contains(s.anchorNode)) savedRange = s.getRangeAt(0).cloneRange(); }
-function exec(cmd, val = null) { if (/^(undo|redo)$/.test(cmd)) pager.strip(); else if (savedRange) pager.stripAround(savedRange); restoreSel(); document.execCommand(cmd, false, val); keepSel(); changed(); }
+function exec(cmd, val = null) { if (/^(undo|redo)$/.test(cmd)) pager.lift(); else if (savedRange) pager.stripAround(savedRange); restoreSel(); document.execCommand(cmd, false, val); keepSel(); changed(); }
 const selText = () => (savedRange ? savedRange.toString() : '');
 const elAt = n => (n?.nodeType === 1 ? n : n?.parentElement);
 function blocksInSel() {
@@ -191,7 +191,7 @@ function pageDims() { let [w, h] = SIZES[layout.size]; if (layout.orient === 'la
 let saveTimer, wordsDirty = true;
 function changed() {
   if (!layout) return;
-  wordsDirty = true; // counted once pagination is done: cleanText relays out the whole document, too slow for every keystroke
+  wordsDirty = true; // counted once pagination is done, off the keystroke path
   repaginate();
   renderNav(); renderComments();
   clearTimeout(saveTimer);
@@ -245,8 +245,22 @@ const paginateNow = () => document.body.classList.contains('web') || pager.pagin
 function showWords() {
   if (!wordsDirty) return;
   wordsDirty = false;
-  const text = pager.cleanText(page).trim();
-  document.getElementById('stWords').textContent = `${text ? text.split(/\s+/).length : 0} words`;
+  document.getElementById('stWords').textContent = `${countWords(page)} words`;
+}
+// Words as in cleanText (innerText): runs of non-space, split at block edges and line breaks. A text walk, so nothing is laid out.
+const BLOCKS = /^(P|H[1-6]|LI|UL|OL|TD|TH|TR|TABLE|DIV|BLOCKQUOTE|PRE|HR)$/;
+function countWords(root) {
+  let n = 0, inWord = false, blk = null;
+  const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+  for (let nd = w.nextNode(); nd; nd = w.nextNode()) {
+    if (nd.nodeType === 1) { if (nd.tagName === 'BR') inWord = false; continue; }
+    let b = nd.parentNode; while (b !== root && !BLOCKS.test(b.tagName)) b = b.parentNode;
+    if (b !== blk) { blk = b; inWord = false; }
+    const words = nd.data.match(/\S+/g); if (!words) { if (nd.data) inWord = false; continue; }
+    n += words.length - (inWord && /^\S/.test(nd.data) ? 1 : 0);
+    inWord = /\S$/.test(nd.data);
+  }
+  return n;
 }
 function renderSheets(n) {
   const box = document.getElementById('sheets');
@@ -374,7 +388,7 @@ async function findReplace(replace) {
   if (!replace) { page.focus(); if (!window.find(r.f, r.mc, false, true, r.ww)) say('Find', `"${r.f}" was not found.`); return; }
   const re = new RegExp((r.ww ? '\\b' : '') + r.f.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + (r.ww ? '\\b' : ''), r.mc ? 'g' : 'gi');
   let count = 0;
-  pager.strip(); // a gap can split the text being replaced; changed() repaginates
+  pager.lift(); // a gap can split the text being replaced; changed() repaginates
   const w = document.createTreeWalker(page, NodeFilter.SHOW_TEXT);
   while (w.nextNode()) { const n = w.currentNode; const v = n.nodeValue.replace(re, () => (count++, r.r)); if (v !== n.nodeValue) n.nodeValue = v; }
   changed();
@@ -657,7 +671,7 @@ const stripSel = () => getSelection().rangeCount && pager.stripAround(getSelecti
 page.addEventListener('keydown', e => { if (!e.isComposing && (e.key.length === 1 && !e.ctrlKey && !e.metaKey || /^(Enter|Backspace|Delete)$/.test(e.key))) stripSel(); });
 ['compositionstart', 'paste', 'drop'].forEach(t => page.addEventListener(t, stripSel));
 page.addEventListener('beforeinput', e => {
-  if (e.inputType.startsWith('history')) { pager.strip(); return repaginate(); } // repaginate: an undo with nothing to undo fires no input
+  if (e.inputType.startsWith('history')) { pager.lift(); return repaginate(); } // repaginate: an undo with nothing to undo fires no input
   // Text with no key before it (dictation, emoji panel): its insert was worked out against the gaps, so redo it now they're gone.
   if (stripSel() && e.inputType === 'insertText' && e.cancelable) { e.preventDefault(); document.execCommand('insertText', false, e.data); }
 });
