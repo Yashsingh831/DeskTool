@@ -68,7 +68,7 @@
     #scroll { padding: 0; overflow: visible; }
     #sheet { box-shadow: none; width: auto !important; min-height: 0 !important; padding: 0 !important; zoom: 1 !important; }
     #page .pg { display: none !important; } /* shortcut: print ignores sheets until the print task */
-    #sheets, .sheet { display: contents; } .sheet > :not(#hdr, #ftr) { display: none; }
+    #sheets, .sheet { display: contents; } .sheet > :not(#hdr, #ftr), .sheet::after { display: none; }
     #hdr { position: fixed; top: -1.2cm; left: 0; right: 0; } #ftr { position: fixed; bottom: -1.2cm; left: 0; right: 0; }
     #hdr:empty, #ftr:empty { display: none; }
     #wm { position: fixed; }
