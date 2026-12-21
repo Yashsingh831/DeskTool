@@ -459,8 +459,8 @@ window.T = {
 
   // Two and three columns: measured at column width, each sheet's gap a column spanner; tables move whole.
   // 5-row tables: in three columns a 25-row one is taller than a sheet, and a 12-row one than a column (checked on its own below).
-  await ev(`(async () => { load({ html: T.bigDoc(60, 5) }); window.__pre = page.innerHTML; await T.settle(); window.__one = pager.pages(); })()`);
   for (const c of [2, 3]) {
+    await ev(`(async () => { load({ html: T.bigDoc(60, 5) }); window.__pre = page.innerHTML; await T.settle(); window.__one = pager.pages(); })()`);
     await check(`cols ${c}: no text in gaps`, `(async () => { const m = pager.colMismatch; setLayout('cols', ${c}); await T.settle(); return [T.textInGaps(), page.classList.contains('cols'), page.querySelectorAll('.pg').length > 0, T.spanners() === page.querySelectorAll('.pg').length, pager.colMismatch - m]; })()`, [0, true, true, true, 0]);
     await check(`cols ${c}: full pass equals itself`, `T.fullEq()`, true);
     // Columns hold less per sheet than one column (shorter lines, blocks move whole): at most 1.3 times the sheets,
@@ -480,24 +480,37 @@ window.T = {
       const lay = await ev(`(() => { const p = [...page.querySelectorAll('p')][Math.floor(page.querySelectorAll('p').length / 2)], x = document.createTextNode('y'), t = performance.now(); p.append(x); page.lastElementChild.getBoundingClientRect(); const d = performance.now() - t; x.remove(); return d; })()`);
       console.log(`     Chrome relayout of a one-character edit, ${c} columns: ${ms(lay)}`);
     } catch (e) { fails++; console.log(`FAIL cols ${c} keystroke — ${e.message.split('\n')[0]}`); }
-    // Enter on sheet 1 moves every sheet end: the sheets on screen at once, the rest in the background.
+    await check(`cols ${c}: back to one column`, `(async () => { setLayout('cols', 1); await T.settle(); return [T.textInGaps(), T.spanners(), page.classList.contains('cols'), pager.pages() === __one]; })()`, [0, 0, false, true]);
+    // Enter on sheet 1, on same-size paragraphs: every sheet end moves (on bigDoc whole blocks soon end a sheet where an
+    // old one ended, and the pass is done on the keystroke). The sheets on screen at once, the rest in the background.
+    await ev(`T.openCols(Array.from({ length: 600 }, () => '<p>' + T.lorem(1).trim() + '</p>').join(''), ${c})`);
     try {
       await ev(`(async () => { await T.settle(); window.__before = pager.cleanHTML(page); T.caretOn(0); await T.frames(2); })()`);
-      // Enter until sheet 1 overflows (an empty line can fit in a sheet's slack), so every sheet end moves.
-      let t, p, e = 0, slow = 0;
-      do { await press('Enter'); e++; [t, p] = await ev(`T.frames(1).then(() => [pager.lastSyncMs, pager.pending])`); slow = Math.max(slow, t); } while (!p && e < 8);
-      console.log(`     lastSyncMs Enter on sheet 1, ${c} columns: ${ms(t)}, slowest of ${e} Enter ${ms(slow)} (background pending after it: ${p})`);
-      eq(`cols ${c}: Enter on sheet 1 < 16 ms, background pass pending`, [slow < 16, p], [true, true]);
+      // Enter until sheet 1 overflows (an empty line can fit in a sheet's slack): the pass stops past the screen.
+      let t, p, e = 0, slow = 0; const all = [];
+      do { await press('Enter'); e++; [t, p] = await ev(`T.frames(1).then(() => [pager.lastSyncMs, pager.colsPaused])`); slow = Math.max(slow, t); all.push(ms(t)); } while (!p && e < 20);
+      console.log(`     lastSyncMs Enter on sheet 1, ${c} columns: ${ms(t)}, slowest of ${e} Enter ${ms(slow)} [${all.join(', ')}] (column pass paused after it: ${p})`);
+      eq(`cols ${c}: Enter on sheet 1 < 16 ms, column pass paused`, [slow < 16, p], [true, true]);
       // Typing past where the background pass has got to: whole sheets on screen in the next frame.
-      await ev(`(() => { window.__pend = pager.pending; T.caretOn(pager.pages() - 4); window.__gaps = T.textInGapsOnScreen(); })()`);
+      await ev(`(() => { window.__pend = pager.colsPaused; T.caretOn(pager.pages() - 4); window.__gaps = T.textInGapsOnScreen(); })()`);
       await typeText('x');
-      const [t2, gaps, pend, before] = await ev(`T.frames(1).then(() => [pager.lastSyncMs, T.textInGapsOnScreen(), __pend, __gaps])`);
-      console.log(`     lastSyncMs typing past the background pass, ${c} columns: ${ms(t2)} (background pending: ${pend}; text in gaps on screen before typing: ${before})`);
-      eq(`cols ${c}: typing past the background pass: screen right in the next frame`, [gaps, t2 < 16], [0, true]);
+      const [t2, gaps, pend, still, before] = await ev(`T.frames(1).then(() => [pager.lastSyncMs, T.textInGapsOnScreen(), __pend, pager.colsPaused, __gaps])`);
+      console.log(`     lastSyncMs typing past the background pass, ${c} columns: ${ms(t2)} (column pass paused before typing: ${pend}, after: ${still}; text in gaps on screen before typing: ${before})`);
+      eq(`cols ${c}: typing past the background pass: screen right in the next frame`, [gaps, t2 < 16, pend, still], [0, true, true, true]);
       await check(`cols ${c}: Enter on sheet 1 shifts all`, `T.settle().then(() => [T.textInGaps(), T.fullEq()])`, [0, true]);
       const k = await undoTo(e + 6); eq(`cols ${c}: undo after Enter restores (${k} steps)`, k > 0, true);
     } catch (e) { fails++; console.log(`FAIL cols ${c} Enter on sheet 1 — ${e.message.split('\n')[0]}`); }
-    await check(`cols ${c}: back to one column`, `(async () => { setLayout('cols', 1); await T.settle(); return [T.textInGaps(), T.spanners(), page.classList.contains('cols'), pager.pages() === __one]; })()`, [0, 0, false, true]);
+    // Ctrl+Z while the column pass is paused: none of the gaps the undo puts back (relay) may be a stretched seam.
+    try {
+      await ev(`(async () => { await T.settle(); window.__m = pager.colMismatch; window.__before = pager.cleanHTML(page); T.caretOn(0); await T.frames(2); })()`);
+      let p = false, e = 0;
+      do { await press('Enter'); e++; p = await ev(`T.frames(1).then(() => pager.colsPaused)`); } while (!p && e < 20);
+      // A key past the paused pass and its undo: the undo puts back the gaps before it, the seam among them.
+      await ev(`T.caretOn(pager.pages() - 4)`); await typeText('x'); p &&= await ev('pager.colsPaused');
+      await press('z', 1, CTRL);
+      await check(`cols ${c}: undo while the column pass is paused`, `T.settle().then(() => { const n = pager.pages(), m = pager.colMismatch - __m, g = T.textInGaps(), f = T.fullEq(); return [${p}, m, g, f, n === pager.pages()]; })`, [true, 0, 0, true, true]);
+      await undoTo(e + 2);
+    } catch (e) { fails++; console.log(`FAIL cols ${c} undo while paused — ${e.message.split('\n')[0]}`); }
   }
   // Taller than a sheet in columns: starts at a sheet's text top and overflows; nothing else lands in a gap.
   const outsideBut = sel => `(() => { const skip = page.querySelector('${sel}'), w = document.createTreeWalker(page, NodeFilter.SHOW_TEXT), r = document.createRange(); let bad = 0; while (w.nextNode()) { if (skip.contains(w.currentNode)) continue; r.selectNodeContents(w.currentNode); for (const q of r.getClientRects()) if (q.height > 0 && T.outside(T.box(q))) bad++; } return bad; })()`;

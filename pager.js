@@ -10,6 +10,11 @@ const Pager = {
     let textH = 0, pitch = 0, cols = 1, colGap = 0, n = 1, k = 0, z = 1, width = 0, box = null, cp = null, seams = new Set(), cn = 0, colMismatch = 0, less = new WeakMap();
     let cur = null, stale = new Set(), made = null, lifted = null, seen = [], watch = null, guard = 0, job = 0, pending = false, waiters = [], gapCount = -1, lastSyncMs = 0;
     const isGap = node => node?.nodeType === 1 && node.classList.contains('pg');
+    // Edits since the last pass (our own gap writes aside): records come to the callback at each microtask checkpoint.
+    const user = rs => rs.some(r => !(r.type === 'attributes' ? isGap(r.target) : r.type === 'childList' && [...r.addedNodes, ...r.removedNodes].every(isGap)));
+    let edited = false;
+    const edits = new MutationObserver(rs => { edited ||= user(rs); });
+    edits.observe(page, { subtree: true, childList: true, characterData: true, attributes: true });
     // CSS zoom on an ancestor: rects come back zoomed, style lengths are unzoomed.
     const zoomOf = () => { let f = 1; for (let e = page; e; e = e.parentElement) f *= parseFloat(getComputedStyle(e).zoom) || 1; return f; };
     const y = v => (v - page.getBoundingClientRect().top) / z; // live page top, never cached
@@ -159,7 +164,10 @@ const Pager = {
     function cancel() { if (job) cancelIdleCallback(job); job = 0; }
     function finish() {
       // Columns: where the live columns end below a sheet's text area, that sheet is measured again with less (3 tries).
-      for (let i = 0, bad; cols > 1 && (bad = align()) && i < 3; i++) { less.set(bad.S, (less.get(bad.S) || 0) + bad.d + 2); colsPass(bad, () => false); }
+      // An edit not yet paginated (its frame is still to come) would read as a mismatch: its own pass aligns.
+      edited ||= user(edits.takeRecords());
+      for (let i = 0, bad; cols > 1 && !edited && (bad = align()) && i < 3; i++) { less.set(bad.S, (less.get(bad.S) || 0) + bad.d + 2); colsPass(bad, () => false); }
+      less = new WeakMap(); // for this rerun only: a later edit measures afresh
       cancel(); cur = null; stale = new Set(); n = count(); gapCount = page.querySelectorAll('.pg').length; pending = false;
       done(n); waiters.splice(0).forEach(r => r());
     }
@@ -206,7 +214,8 @@ const Pager = {
     // whole text nodes; the next pass puts back, as they were, the gaps before the block in front of the first change.
     function lift() {
       if (lifted) return strip(); // a second native edit before the next pass: the first snapshot and its records still apply
-      const gs = [...page.querySelectorAll('.pg')].filter(g => !stale.has(g));
+      const all = [...page.querySelectorAll('.pg')], e = all.findIndex(g => seams.has(g)); // a seam spans sheets not yet measured: none from there on
+      const gs = (e < 0 ? all : all.slice(0, e)).filter(g => !stale.has(g));
       const topOf = nd => { while (nd && nd.parentNode !== page) nd = nd.parentNode; return nd; };
       lifted = !gs.length ? null : gs.map(g => ({ g, parent: g.parentNode, prev: g.previousSibling, len: g.previousSibling?.length ?? -1, next: g.nextSibling, at: g.parentNode === page ? g.previousElementSibling : topOf(g) }));
       strip();
@@ -272,7 +281,7 @@ const Pager = {
           const g = same || gap(0, 'div'), h = (to - s) * pitch - r.h, d = same?.sheet == null ? 0 : to - same.sheet;
           ops.push(() => { if (Math.abs(parseFloat(g.style.height) - h) > 0.01) g.style.height = h + 'px'; g.alone = r.alone; g.sheet = to; seams.delete(g); if (!same) r.x.before(g); });
           // An old sheet end: the rest is as it was, d sheets on; not while a seam (a gap a paused pass set) lies past it.
-          if (same && ![...seams].some(q => q !== same && same.compareDocumentPosition(q) & Node.DOCUMENT_POSITION_FOLLOWING)) { if (d) queue.forEach(q => (q.sheet += d)); break; }
+          if (same && ![...seams].some(q => q !== same && q.isConnected && same.compareDocumentPosition(q) & Node.DOCUMENT_POSITION_FOLLOWING)) { if (d) queue.forEach(q => (q.sheet += d)); break; }
           s = to; S = r.x;
         }
       } finally { box.remove(); box.textContent = ''; }
@@ -288,7 +297,7 @@ const Pager = {
       box.textContent = ''; box.style.columnFill = ''; box.style.height = '';
       for (let b = S; b && b !== q; b = b.nextElementSibling) if (!isGap(b)) box.append(b.cloneNode(true));
       const h = box.getBoundingClientRect().height / z, to = s + Math.max(1, Math.ceil((h - 0.5) / pitch)), d = q.sheet == null ? 0 : to - q.sheet;
-      return () => { q.style.height = (to - s) * pitch - h + 'px'; q.sheet = to; seams.add(q); queue.slice(1).forEach(g => (g.sheet += d)); };
+      return () => { q.style.height = Math.max(0, (to - s) * pitch - h) + 'px'; q.sheet = to; seams.add(q); queue.slice(1).forEach(g => (g.sheet += d)); };
     }
     // The sheet that starts with block S: { x: the block the next sheet starts with, h: the height of its balanced columns,
     // alone: it holds one block taller than a sheet }, or null at the end of the document.
@@ -350,6 +359,7 @@ const Pager = {
     // Keeps the gaps before sheet `from`, paginates from there through `untilSheet` now and the rest in idle slices.
     // A new call cancels the slices and restarts no later than where they had got to.
     function paginate({ from = 0, untilSheet = Infinity, full = false } = {}) {
+      edits.takeRecords(); edited = false; // edits so far are this pass's
       cancel();
       if (!pitch) return n;
       const t0 = performance.now(), sel = getSelection(), keep = sel.rangeCount && page.contains(sel.anchorNode) ? sel.getRangeAt(0).cloneRange() : null;
@@ -394,6 +404,7 @@ const Pager = {
 
     return {
       geometry(g) { if (g.cols !== cols) { cancel(); cur = cp = null; seams.clear(); } ({ textH, pitch, cols, colGap = 0, width = 0 } = g); page.classList.toggle('cols', cols > 1); },
+      get colsPaused() { return !!cp; }, // a column pass stopped at untilSheet, the rest left to idle slices
       get colMismatch() { return colMismatch; }, // sheets whose live columns ran past the text area the copy measured
       paginate,
       pages: () => n,
