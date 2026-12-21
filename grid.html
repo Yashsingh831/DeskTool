@@ -297,7 +297,7 @@ function selectRange(ref) { const [c1, r1, c2, r2] = rangeBounds(ref); anchor = 
 /* ---------- saving & undo ---------- */
 let saveTimer;
 function snapshot() { undoStack.push(JSON.stringify(book)); if (undoStack.length > 100) undoStack.shift(); redoStack.length = 0; }
-function restore(from, to) { if (!from.length) return; to.push(JSON.stringify(book)); book = JSON.parse(from.pop()); const sel = [anchor, cur]; useSheet(Math.min(book.active, book.sheets.length - 1)); [anchor, cur] = sel; docname.value = book.name; changed(); }
+function restore(from, to) { if (!from.length) return; finishAway(); to.push(JSON.stringify(book)); book = JSON.parse(from.pop()); const sel = [anchor, cur]; useSheet(Math.min(book.active, book.sheets.length - 1)); [anchor, cur] = sel; docname.value = book.name; changed(); }
 function changed() {
   book.name = docname.value;
   render();
@@ -372,6 +372,8 @@ function commit(raw) {
   changed(); wrap.focus();
 }
 // While typing a formula, clicking a cell inserts its address; the sheet tabs stay clickable so other sheets' cells can be picked.
+function finishAway() { if (editing && editing.home !== book.active) { goHome(); commit(editing.input.value); } } // sheet list/undo changes must not run under a detached edit
+function typeInto(text) { const el = editing.home !== book.active ? fx : editing.input; el.value += text; editing.input.value = fx.value = el.value; el.focus(); }
 function goHome() { // back to the sheet the edit started on, with that cell selected
   if (!editing || editing.home === book.active) return;
   const c = splitId(editing.k); useSheet(editing.home); cur = [...c]; anchor = [...c];
@@ -836,7 +838,7 @@ const CATS = {
   'Statistical': ['AVERAGE', 'AVERAGEIF', 'AVERAGEIFS', 'COUNT', 'COUNTA', 'COUNTBLANK', 'COUNTIF', 'COUNTIFS', 'MAX', 'MAXIFS', 'MIN', 'MINIFS', 'MEDIAN', 'MODE', 'LARGE', 'SMALL', 'RANK', 'STDEV.S', 'STDEV.P', 'VAR.S', 'VAR.P'],
   'Information': ['ISBLANK', 'ISNUMBER', 'ISTEXT', 'ISERROR', 'ISNA', 'ISEVEN', 'ISODD', 'NA'],
 };
-function insertFn(name) { if (editing) { editing.input.value += name + '('; editing.input.focus(); fx.value = editing.input.value; } else startEdit('=' + name + '('); }
+function insertFn(name) { if (editing) typeInto(name + '('); else startEdit('=' + name + '('); }
 async function insertFnDialog() {
   const r = await ask('Insert function', [{ name: 'fn', label: 'Function', type: 'select', options: Object.entries(CATS).flatMap(([cat, fns]) => fns.map(f => [f, `${f}  (${cat})`])) }], { ok: 'Insert' });
   if (r) insertFn(r.fn);
@@ -1001,7 +1003,7 @@ function renderTabs() {
   t.innerHTML = book.sheets.map((s, i) => `<button class="${i === book.active ? 'on' : ''}" data-i="${i}" title="Right-click for options, double-click to rename">${escapeHtml(s.name)}</button>`).join('') + '<button data-add title="New sheet">＋</button>';
 }
 $('tabs').addEventListener('mousedown', e => {
-  const b = e.target.closest('button[data-i]'); if (!editing || !b) return;
+  const b = e.target.closest('button[data-i]'); if (!editing || !b || e.button !== 0) return;
   const i = +b.dataset.i, away = editing.home !== book.active;
   if (!away && (i === book.active || !formulaInput())) return; // ordinary edit: the blur commit and click handle it
   e.preventDefault();
@@ -1037,7 +1039,7 @@ async function renameSheet(i) { const r = await ask('Rename sheet', [{ name: 'n'
 $('tabs').addEventListener('dblclick', e => { const b = e.target.closest('button[data-i]'); if (b) renameSheet(+b.dataset.i); });
 $('tabs').addEventListener('contextmenu', e => {
   const b = e.target.closest('button[data-i]'); if (!b) return;
-  e.preventDefault();
+  e.preventDefault(); finishAway();
   const i = +b.dataset.i;
   const a = { getBoundingClientRect: () => ({ left: e.clientX, bottom: e.clientY - 150 }), classList: { contains: () => false, add() {} } };
   openMenu(a, [['Rename', () => renameSheet(i)], ['Duplicate', () => { snapshot(); const c = JSON.parse(JSON.stringify(book.sheets[i])); c.name += ' (2)'; book.sheets.splice(i + 1, 0, c); useSheet(i + 1); changed(); }], ['Move left', () => { if (i) { snapshot(); [book.sheets[i - 1], book.sheets[i]] = [book.sheets[i], book.sheets[i - 1]]; useSheet(i - 1); changed(); } }], ['Move right', () => { if (i < book.sheets.length - 1) { snapshot(); [book.sheets[i + 1], book.sheets[i]] = [book.sheets[i], book.sheets[i + 1]]; useSheet(i + 1); changed(); } }], '-', ['Delete', async () => { if (book.sheets.length === 1) return say('Delete sheet', 'A workbook needs at least one sheet.'); if (await confirmBox('Delete sheet', `Delete "${book.sheets[i].name}"? You can undo with Ctrl+Z.`, 'Delete')) deleteSheetAt(i); }]]);
@@ -1231,7 +1233,7 @@ const ribbon = buildRibbon($('ribbon'), [
     ] },
     { name: 'Functions', items: [{ label: 'Function', icon: 'ƒx', big: true, on: insertFnDialog }] },
     { name: 'Notes', items: [{ label: 'Note', icon: '📝', big: true, on: editNote }] },
-    { name: 'Symbols', items: [{ t: 'menu', label: 'Symbol', icon: 'Ω', big: true, items: () => ({ grid: SYMBOLS.concat(EMOJI).map(s => [s, () => { if (editing) editing.input.value += s; else { snapshot(); setCell(id(...cur), (S().cells[id(...cur)] || '') + s); changed(); } }]) }) }] },
+    { name: 'Symbols', items: [{ t: 'menu', label: 'Symbol', icon: 'Ω', big: true, items: () => ({ grid: SYMBOLS.concat(EMOJI).map(s => [s, () => { if (editing) typeInto(s); else { snapshot(); setCell(id(...cur), (S().cells[id(...cur)] || '') + s); changed(); } }]) }) }] },
   ] },
   { name: 'Page Layout', groups: [
     { name: 'Page setup', items: [
