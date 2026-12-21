@@ -1,0 +1,69 @@
+{
+  "name": "desk",
+  "productName": "Desk",
+  "version": "1.0.0",
+  "description": "Desk office suite: Write, Grid and Show",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "vendor": "node vendor.js",
+    "start": "npm run vendor && electron .",
+    "test": "node formula.test.js",
+    "dist": "npm run vendor && electron-builder --win nsis"
+  },
+  "devDependencies": {
+    "docx": "8.5.0",
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8",
+    "jszip": "3.10.1",
+    "mammoth": "1.8.0",
+    "pptxgenjs": "3.12.0",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
+  },
+  "build": {
+    "appId": "local.desk.office",
+    "productName": "Desk",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "ai.js",
+      "preload.js",
+      "*.html",
+      "common.js",
+      "common.css",
+      "formula.js",
+      "vendor/**",
+      "icons/*.png"
+    ],
+    "extraResources": [
+      {
+        "from": "icons",
+        "to": "icons",
+        "filter": [
+          "*.ico"
+        ]
+      }
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "icons/index.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": false,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Desk",
+      "include": "installer.nsh"
+    }
+  },
+  "allowScripts": {
+    "electron@33.4.11": true
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.23.0"
+  }
+}

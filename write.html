@@ -1,0 +1,642 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="icons/write.png">
+<title>Write — Desk</title>
+<link rel="stylesheet" href="common.css">
+<style>
+  :root { --brand: #2b579a; }
+  main { flex: 1; display: flex; min-height: 0; }
+  #nav, #comments { width: 230px; background: #fff; border-right: 1px solid #d0d7de; overflow: auto; padding: 10px; display: none; }
+  #comments { border-right: none; border-left: 1px solid #d0d7de; order: 3; }
+  #nav h4, #comments h4 { margin: 0 0 8px; font-size: 13px; }
+  #nav a { display: block; padding: 3px 6px; border-radius: 3px; color: inherit; text-decoration: none; cursor: pointer; }
+  #nav a:hover { background: #eef0f3; }
+  #comments .c { border: 1px solid #d0d7de; border-left: 3px solid #e3b341; border-radius: 4px; padding: 6px 8px; margin-bottom: 8px; cursor: pointer; }
+  #comments .c small { color: #57606a; display: block; }
+  #comments .c button { float: right; border: none; background: none; cursor: pointer; color: #57606a; }
+  #scroll { flex: 1; overflow: auto; padding: 24px 0 40px; }
+  #sheet { position: relative; margin: 0 auto; background: var(--pagecolor, #fff); box-shadow: 0 1px 4px rgba(0,0,0,.18); }
+  #sheet.bordered::after { content: ''; position: absolute; inset: 1.2cm; border: 2px solid #444; pointer-events: none; }
+  #hdr, #ftr { position: absolute; left: var(--m); right: var(--m); font-size: 10pt; color: #555; outline: none; min-height: 1.2em; }
+  #hdr { top: calc(var(--mt) / 2 - .6em); } #ftr { bottom: calc(var(--mt) / 2 - .6em); }
+  #hdr:empty::before { content: 'Header'; opacity: .3; } #ftr:empty::before { content: 'Footer'; opacity: .3; }
+  #sheet.nohf #hdr, #sheet.nohf #ftr { display: none; }
+  #wm { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; overflow: hidden; }
+  #wm span { transform: rotate(-40deg); font-size: 80pt; font-weight: 700; color: rgba(0,0,0,.07); white-space: nowrap; }
+  #page { position: relative; outline: none; font: 11pt/1.15 var(--body, Calibri, Carlito, "Segoe UI", sans-serif); min-height: 100%; }
+  #page p { margin: 0 0 8pt; }
+  #page h1, #page h2, #page h3, #page h4 { font-family: var(--head, inherit); color: #2b579a; margin: 12pt 0 6pt; font-weight: 600; }
+  #page h1 { font-size: 16pt; } #page h2 { font-size: 13pt; } #page h3 { font-size: 12pt; color: #1f3763; }
+  #page h1.title { font-size: 28pt; color: #000; font-weight: 400; margin-top: 0; }
+  #page p.subtitle { font-size: 14pt; color: #5a5a5a; }
+  #page table { border-collapse: collapse; width: 100%; margin: 6pt 0; }
+  #page td, #page th { border: 1px solid #999; padding: 4px 6px; min-width: 30px; vertical-align: top; }
+  #page table.striped tr:nth-child(even) td { background: #f1f4f9; }
+  #page table.header tr:first-child td { background: #2b579a; color: #fff; font-weight: 600; }
+  #page table.plain td { border-color: transparent; }
+  #page img { max-width: 100%; }
+  #page img.sel { outline: 2px solid #2b579a; }
+  #page img.fl { float: left; margin: 0 12px 6px 0; } #page img.fr { float: right; margin: 0 0 6px 12px; } #page img.ctr { display: block; margin: 6px auto; }
+  #page blockquote { border-left: 3px solid #bbb; margin: 8pt 0; padding-left: 12px; color: #555; font-style: italic; }
+  #page pre { background: #f6f8fa; padding: 8px; font: 10pt Consolas, monospace; white-space: pre-wrap; }
+  #page .pb { border-top: 1px dashed #9aa4b2; margin: 14pt 0; height: 0; position: relative; }
+  #page .pb::after { content: 'Page break'; position: absolute; left: 50%; top: -8px; transform: translateX(-50%); background: var(--pagecolor, #fff); color: #9aa4b2; font-size: 9pt; padding: 0 6px; }
+  #page .cmt { background: #fff2b3; border-bottom: 2px solid #e3b341; }
+  #page p.dropcap::first-letter { float: left; font-size: 3.4em; line-height: .85; padding: 4px 6px 0 0; color: #2b579a; }
+  #page .footnotes { border-top: 1px solid #999; margin-top: 18pt; padding-top: 6pt; font-size: 9pt; }
+  #page .toc { border: 1px solid #d0d7de; padding: 8px 12px; margin: 8pt 0; }
+  #page .toc a { color: inherit; text-decoration: none; display: block; }
+  body.read .ribbon, body.read #nav, body.read #comments { display: none !important; }
+  body.read #scroll { background: #f7f3ea; }
+  body.web #sheet { width: auto !important; margin: 0 24px; }
+  @media print {
+    main { display: block; } #nav, #comments { display: none !important; }
+    #scroll { padding: 0; overflow: visible; }
+    #sheet { box-shadow: none; width: auto !important; min-height: 0 !important; padding: 0 !important; zoom: 1 !important; }
+    #hdr { position: fixed; top: -1.2cm; left: 0; right: 0; } #ftr { position: fixed; bottom: -1.2cm; left: 0; right: 0; }
+    #hdr:empty, #ftr:empty, #sheet.bordered::after { display: none; }
+    #wm { position: fixed; }
+    #page .pb { border: none; break-after: page; margin: 0; } #page .pb::after { display: none; }
+    #page .cmt { background: none; border: none; }
+    * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  }
+</style>
+<style id="pagecss"></style>
+</head>
+<body>
+<div class="appbar">
+  <a href="index.html" title="All apps">◧ Write</a>
+  <button class="qa" id="qaSave" title="Save (Ctrl+S)">💾</button>
+  <button class="qa" id="qaUndo" title="Undo (Ctrl+Z)">↶</button>
+  <button class="qa" id="qaRedo" title="Redo (Ctrl+Y)">↷</button>
+  <input class="docname" id="docname" value="Document1" aria-label="Document name">
+  <span class="spacer"></span>
+  <span class="saved" id="saved"></span>
+</div>
+<div id="ribbon"></div>
+<main>
+  <aside id="nav"><h4>Navigation</h4><div id="navList"></div></aside>
+  <div id="scroll">
+    <div id="sheet">
+      <div id="hdr" contenteditable="true"></div>
+      <div id="wm"><span></span></div>
+      <div id="page" contenteditable="true" spellcheck="true"></div>
+      <div id="ftr" contenteditable="true"></div>
+    </div>
+  </div>
+  <aside id="comments"><h4>Comments</h4><div id="cmtList"></div></aside>
+</main>
+<div class="statusbar">
+  <span id="stPages"></span><span id="stWords"></span><span class="spacer"></span>
+  <button id="readBtn" title="Read mode" style="border:none;background:none;cursor:pointer">📖</button>
+  <input type="range" id="zoom" min="50" max="200" step="10" value="100" aria-label="Zoom"><span id="zoomPct">100%</span>
+</div>
+
+<script src="common.js"></script>
+<script>
+const KEY = 'desk.write';
+const page = document.getElementById('page'), sheetEl = document.getElementById('sheet'), hdr = document.getElementById('hdr'), ftr = document.getElementById('ftr');
+const docname = document.getElementById('docname');
+const SIZES = { A4: [21, 29.7], Letter: [21.59, 27.94], Legal: [21.59, 35.56], A5: [14.8, 21], A3: [29.7, 42] };
+const MARGINS = { Normal: [2.54, 2.54], Narrow: [1.27, 1.27], Moderate: [2.54, 1.91], Wide: [2.54, 5.08] };
+const FONTSETS = { 'Office (Calibri)': ['Calibri, Carlito, sans-serif', '"Calibri Light", Calibri, sans-serif'], 'Classic (Times)': ['"Times New Roman", serif', '"Times New Roman", serif'], 'Georgia': ['Georgia, serif', 'Georgia, serif'], 'Arial': ['Arial, sans-serif', 'Arial, sans-serif'], 'Modern (Segoe)': ['"Segoe UI", sans-serif', '"Segoe UI Semibold", "Segoe UI", sans-serif'], 'Garamond': ['Garamond, serif', 'Garamond, serif'] };
+let layout = null;
+const defaultLayout = () => ({ size: 'A4', orient: 'portrait', margin: 'Normal', cols: 1, pageColor: '#ffffff', border: false, watermark: '', fonts: 'Office (Calibri)', hf: true });
+
+/* ---------- selection handling ---------- */
+let savedRange = null, lastEditable = page;
+document.addEventListener('selectionchange', () => {
+  const s = getSelection();
+  if (s.rangeCount && [page, hdr, ftr].some(el => el.contains(s.anchorNode))) {
+    savedRange = s.getRangeAt(0).cloneRange();
+    lastEditable = [page, hdr, ftr].find(el => el.contains(s.anchorNode));
+    updateState();
+  }
+});
+function restoreSel() {
+  lastEditable.focus();
+  if (savedRange) { const s = getSelection(); s.removeAllRanges(); s.addRange(savedRange); }
+}
+function keepSel() { const s = getSelection(); if (s.rangeCount && lastEditable.contains(s.anchorNode)) savedRange = s.getRangeAt(0).cloneRange(); }
+function exec(cmd, val = null) { restoreSel(); document.execCommand(cmd, false, val); keepSel(); changed(); }
+const selText = () => (savedRange ? savedRange.toString() : '');
+const elAt = n => (n?.nodeType === 1 ? n : n?.parentElement);
+function blocksInSel() {
+  restoreSel();
+  const r = getSelection().getRangeAt(0);
+  const blocks = [...page.querySelectorAll('p,h1,h2,h3,h4,li,blockquote,pre,div:not(.pb)')].filter(b => r.intersectsNode(b) && !b.querySelector('p,h1,h2,h3,h4,li,blockquote,pre'));
+  if (!blocks.length) { const blk = elAt(r.startContainer)?.closest('p,h1,h2,h3,h4,li,blockquote,pre,div'); if (blk && page.contains(blk) && blk !== page) blocks.push(blk); }
+  return blocks;
+}
+const eachBlock = fn => { blocksInSel().forEach(fn); changed(); };
+function curCell() { return elAt(savedRange?.startContainer)?.closest('td,th'); }
+
+function setFontSize(pt) {
+  restoreSel();
+  document.execCommand('styleWithCSS', false, false);
+  document.execCommand('fontSize', false, 7);
+  document.execCommand('styleWithCSS', false, true);
+  let first = null, last = null;
+  [page, hdr, ftr].forEach(root => root.querySelectorAll('font[size="7"]').forEach(f => { const s = document.createElement('span'); s.style.fontSize = pt + 'pt'; s.append(...f.childNodes); f.replaceWith(s); first ||= s; last = s; }));
+  if (last) { const r = document.createRange(); r.setStartBefore(first); r.setEndAfter(last); getSelection().removeAllRanges(); getSelection().addRange(r); savedRange = r.cloneRange(); }
+  changed();
+}
+function curFontPt() { const el = elAt(savedRange?.startContainer); return el ? Math.round(parseFloat(getComputedStyle(el).fontSize) * 0.75 * 2) / 2 : 11; }
+const PTS = [8, 9, 10, 10.5, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72];
+function growFont(d) { const c = curFontPt(); const n = d > 0 ? PTS.find(s => s > c) : [...PTS].reverse().find(s => s < c); if (n) setFontSize(n); }
+
+function setStyle(tag, cls = '') { exec('formatBlock', '<' + tag + '>'); eachBlock(b => { b.className = cls; }); }
+
+function changeCase(kind) {
+  const t = selText(); if (!t) return;
+  const out = kind === 'upper' ? t.toUpperCase() : kind === 'lower' ? t.toLowerCase() : kind === 'sentence' ? t.toLowerCase().replace(/(^\s*\w|[.!?]\s+\w)/g, c => c.toUpperCase()) : t.toLowerCase().replace(/\b\w/g, c => c.toUpperCase());
+  exec('insertText', out);
+}
+
+// Format painter: copy the look of the text at the cursor, apply it to the next selection.
+let painter = null;
+function startPainter() {
+  const el = elAt(savedRange?.startContainer); if (!el) return say('Format painter', 'Click in the text whose formatting you want to copy first.');
+  const cs = getComputedStyle(el);
+  painter = { bold: +cs.fontWeight >= 600, italic: cs.fontStyle === 'italic', underline: cs.textDecorationLine.includes('underline'), color: cs.color, font: cs.fontFamily.split(',')[0].replace(/["']/g, ''), pt: curFontPt(), bg: el.closest('[style*="background"]')?.style.backgroundColor || '' };
+  page.style.cursor = 'copy';
+}
+page.addEventListener('mouseup', () => setTimeout(() => {
+  if (!painter || getSelection().isCollapsed) return;
+  const p = painter; painter = null; page.style.cursor = '';
+  for (const c of ['bold', 'italic', 'underline']) if (document.queryCommandState(c) !== p[c]) exec(c);
+  exec('fontName', p.font); exec('foreColor', p.color); setFontSize(p.pt);
+  if (p.bg) exec('hiliteColor', p.bg);
+}));
+
+/* ---------- document state ---------- */
+const CM = 96 / 2.54;
+function pageDims() { let [w, h] = SIZES[layout.size]; if (layout.orient === 'landscape') [w, h] = [h, w]; return [w, h]; }
+let saveTimer;
+function changed() {
+  if (!layout) return;
+  const text = page.innerText.trim();
+  const words = text ? text.split(/\s+/).length : 0;
+  const usable = (pageDims()[1] - 2 * MARGINS[layout.margin][0]) * CM;
+  const pages = Math.max(1, Math.ceil(page.scrollHeight / usable)) + page.querySelectorAll('.pb').length;
+  document.getElementById('stPages').textContent = `About ${pages} page${pages > 1 ? 's' : ''}`;
+  document.getElementById('stWords').textContent = `${words} words`;
+  renderNav(); renderComments();
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    try { localStorage.setItem(KEY, JSON.stringify({ name: docname.value, html: page.innerHTML, header: hdr.innerHTML, footer: ftr.innerHTML, layout })); document.getElementById('saved').textContent = 'Saved on this computer'; }
+    catch { document.getElementById('saved').textContent = 'Too large to autosave — use File › Save'; }
+  }, 600);
+}
+
+function applyLayout() {
+  const [w, h] = pageDims(), [mt, ms] = MARGINS[layout.margin];
+  sheetEl.style.width = w + 'cm'; sheetEl.style.minHeight = h + 'cm';
+  sheetEl.style.padding = `${mt}cm ${ms}cm`;
+  sheetEl.style.setProperty('--m', ms + 'cm'); sheetEl.style.setProperty('--mt', mt + 'cm');
+  sheetEl.style.setProperty('--pagecolor', layout.pageColor);
+  sheetEl.classList.toggle('bordered', layout.border);
+  sheetEl.classList.toggle('nohf', !layout.hf);
+  page.style.columnCount = layout.cols; page.style.columnGap = '1.25cm';
+  const [body, head] = FONTSETS[layout.fonts] || FONTSETS['Office (Calibri)'];
+  sheetEl.style.setProperty('--body', body); sheetEl.style.setProperty('--head', head);
+  document.querySelector('#wm span').textContent = layout.watermark;
+  document.getElementById('pagecss').textContent = `@page { size: ${layout.size} ${layout.orient}; margin: ${mt}cm ${ms}cm; }`;
+  changed();
+}
+function setLayout(k, v) { layout[k] = v; applyLayout(); }
+
+function load(d) {
+  docname.value = d.name || 'Document1';
+  page.innerHTML = d.html || '<p><br></p>';
+  hdr.innerHTML = d.header || ''; ftr.innerHTML = d.footer || '';
+  layout = { ...defaultLayout(), ...(d.layout || {}) };
+  applyLayout();
+}
+
+/* ---------- navigation pane & comments ---------- */
+function renderNav() {
+  if (document.getElementById('nav').style.display !== 'block') return;
+  const list = document.getElementById('navList');
+  list.innerHTML = '';
+  page.querySelectorAll('h1,h2,h3').forEach(h => {
+    const a = document.createElement('a');
+    a.textContent = h.innerText || '(empty heading)';
+    a.style.paddingLeft = (+h.tagName[1] - 1) * 12 + 6 + 'px';
+    a.onclick = () => h.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    list.appendChild(a);
+  });
+  if (!list.children.length) list.innerHTML = '<small>Add headings (Home › Styles) to see them here.</small>';
+}
+function renderComments() {
+  const cs = page.querySelectorAll('.cmt'), box = document.getElementById('comments');
+  box.style.display = cs.length && !document.body.classList.contains('read') ? 'block' : 'none';
+  const list = document.getElementById('cmtList'); list.innerHTML = '';
+  cs.forEach(c => {
+    const div = document.createElement('div'); div.className = 'c';
+    div.innerHTML = `<button title="Delete comment">✕</button><small>“${escapeHtml(c.innerText.slice(0, 30))}”</small>${escapeHtml(c.dataset.c || '')}`;
+    div.onclick = e => { if (e.target.tagName === 'BUTTON') { c.replaceWith(...c.childNodes); changed(); } else c.scrollIntoView({ behavior: 'smooth', block: 'center' }); };
+    list.appendChild(div);
+  });
+}
+
+/* ---------- inserts ---------- */
+async function insertTable() {
+  const r = await ask('Insert table', [{ name: 'c', label: 'Columns', type: 'number', value: 3 }, { name: 'r', label: 'Rows', type: 'number', value: 3 }, { name: 's', label: 'Style', type: 'select', options: [['', 'Grid'], ['header', 'Header row'], ['header striped', 'Header + banded rows'], ['plain', 'No borders']] }]);
+  if (!r) return;
+  const row = '<tr>' + '<td><br></td>'.repeat(Math.max(1, Math.min(+r.c || 1, 30))) + '</tr>';
+  exec('insertHTML', `<table class="${r.s}">${row.repeat(Math.max(1, Math.min(+r.r || 1, 200)))}</table><p><br></p>`);
+}
+function tableOp(op) {
+  const td = curCell(); if (!td) return say('Table', 'Click inside a table cell first.');
+  const tr = td.parentElement, table = td.closest('table'), idx = td.cellIndex;
+  if (op === 'rowAbove' || op === 'rowBelow') { const n = tr.cloneNode(true); n.querySelectorAll('td,th').forEach(c => (c.innerHTML = '<br>')); tr.parentElement.insertBefore(n, op === 'rowAbove' ? tr : tr.nextSibling); }
+  if (op === 'colLeft' || op === 'colRight') table.querySelectorAll('tr').forEach(row => { const ref = row.cells[idx]; if (!ref) return; const c = document.createElement('td'); c.innerHTML = '<br>'; row.insertBefore(c, op === 'colLeft' ? ref : ref.nextSibling); });
+  if (op === 'delRow') { tr.remove(); if (!table.rows.length) table.remove(); }
+  if (op === 'delCol') { table.querySelectorAll('tr').forEach(row => row.cells[idx]?.remove()); if (!table.rows[0]?.cells.length) table.remove(); }
+  if (op === 'delTable') table.remove();
+  if (op === 'merge') { const next = td.nextElementSibling; if (next) { td.innerHTML += ' ' + next.innerHTML; td.colSpan += next.colSpan; next.remove(); } }
+  if (op.startsWith('style:')) table.className = op.slice(6);
+  if (op.startsWith('shade:')) td.style.background = op.slice(6);
+  changed();
+}
+let selImg = null;
+page.addEventListener('click', e => {
+  page.querySelectorAll('img.sel').forEach(i => i.classList.remove('sel'));
+  selImg = e.target.tagName === 'IMG' ? e.target : null;
+  selImg?.classList.add('sel');
+});
+function imgOp(op) {
+  if (!selImg) return say('Picture', 'Click a picture first.');
+  if (op.endsWith('%')) { selImg.style.width = op; selImg.style.height = 'auto'; }
+  if (['fl', 'fr', 'ctr', ''].includes(op)) { selImg.classList.remove('fl', 'fr', 'ctr'); if (op) selImg.classList.add(op); }
+  if (op === 'border') selImg.style.border = selImg.style.border ? '' : '2px solid #333';
+  if (op === 'shadow') selImg.style.boxShadow = selImg.style.boxShadow ? '' : '0 4px 12px rgba(0,0,0,.35)';
+  if (op === 'round') selImg.style.borderRadius = selImg.style.borderRadius ? '' : '12px';
+  if (op === 'delete') { selImg.remove(); selImg = null; }
+  changed();
+}
+async function insertLink() {
+  const r = await ask('Insert link', [{ name: 'text', label: 'Text to display', value: selText() }, { name: 'url', label: 'Address', value: 'https://' }]);
+  if (!r || !/^(https?:|mailto:|#)/i.test(r.url)) return;
+  if (selText()) exec('createLink', r.url); else exec('insertHTML', `<a href="${escapeHtml(r.url)}">${escapeHtml(r.text || r.url)}</a>`);
+}
+function insertFootnote() {
+  let fn = page.querySelector('.footnotes');
+  const n = (fn?.querySelectorAll('li').length || 0) + 1;
+  exec('insertHTML', `<sup><a href="#fn${n}" id="fr${n}">${n}</a></sup>`);
+  if (!fn) { fn = document.createElement('div'); fn.className = 'footnotes'; fn.innerHTML = '<ol></ol>'; page.appendChild(fn); }
+  const li = document.createElement('li'); li.id = 'fn' + n; li.textContent = 'Footnote text'; fn.firstElementChild.appendChild(li);
+  li.scrollIntoView({ block: 'center' });
+  changed();
+}
+function insertToc() {
+  const hs = [...page.querySelectorAll('h1:not(.title),h2,h3')];
+  if (!hs.length) return say('Table of contents', 'Use the Heading 1–3 styles (Home › Styles) for your section titles first, then insert the table of contents.');
+  hs.forEach((h, i) => (h.id ||= 'h' + i + '-' + Date.now()));
+  const html = '<div class="toc" contenteditable="false"><b>Contents</b>' + hs.map(h => `<a href="#${h.id}" style="padding-left:${(+h.tagName[1] - 1) * 16}px">${escapeHtml(h.innerText)}</a>`).join('') + '</div><p><br></p>';
+  const old = page.querySelector('.toc');
+  if (old) { old.outerHTML = html; changed(); } else exec('insertHTML', html);
+}
+async function addComment() {
+  if (!selText()) return say('New comment', 'Select the text you want to comment on first.');
+  const range = savedRange.cloneRange();
+  const r = await ask('New comment', [{ name: 'c', label: 'Comment', type: 'textarea' }]);
+  if (!r?.c) return;
+  const span = document.createElement('span'); span.className = 'cmt'; span.dataset.c = r.c; span.title = r.c;
+  try { range.surroundContents(span); } catch { span.appendChild(range.extractContents()); range.insertNode(span); }
+  changed();
+}
+
+/* ---------- find & replace ---------- */
+async function findReplace(replace) {
+  const r = await ask(replace ? 'Replace' : 'Find', [{ name: 'f', label: 'Find what', value: selText() }, ...(replace ? [{ name: 'r', label: 'Replace with' }] : []), { name: 'mc', label: 'Match case', type: 'checkbox' }, { name: 'ww', label: 'Whole words only', type: 'checkbox' }], { ok: replace ? 'Replace all' : 'Find next' });
+  if (!r?.f) return;
+  if (!replace) { page.focus(); if (!window.find(r.f, r.mc, false, true, r.ww)) say('Find', `"${r.f}" was not found.`); return; }
+  const re = new RegExp((r.ww ? '\\b' : '') + r.f.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + (r.ww ? '\\b' : ''), r.mc ? 'g' : 'gi');
+  let count = 0;
+  const w = document.createTreeWalker(page, NodeFilter.SHOW_TEXT);
+  while (w.nextNode()) { const n = w.currentNode; const v = n.nodeValue.replace(re, () => (count++, r.r)); if (v !== n.nodeValue) n.nodeValue = v; }
+  changed();
+  say('Replace', `Replaced ${count} occurrence(s).`);
+}
+
+/* ---------- open / save ---------- */
+const MAMMOTH = 'vendor/mammoth.browser.min.js';
+const DOCXLIB = 'vendor/docx.umd.js';
+
+async function openDoc() {
+  const f = await pickFile('.docx,.html,.htm,.txt,.doc,.md,.rtf', 'buffer');
+  const name = baseName(f.name);
+  try {
+    if (/\.docx$/i.test(f.name)) {
+      await loadScript(MAMMOTH);
+      const r = await mammoth.convertToHtml({ arrayBuffer: f.buffer }, { convertImage: mammoth.images.imgElement(img => img.read('base64').then(d => ({ src: `data:${img.contentType};base64,${d}` }))) });
+      return load({ name, html: cleanHtml(r.value) });
+    }
+    const text = new TextDecoder().decode(f.buffer);
+    if (/\.(txt|md)$/i.test(f.name)) return load({ name, html: text.split(/\r?\n/).map(l => `<p>${escapeHtml(l) || '<br>'}</p>`).join('') });
+    if (/\.(doc|rtf)$/i.test(f.name) && !/<html/i.test(text)) return say('Open', 'Old .doc and .rtf files are not supported. Open them in Word Online or LibreOffice and save as .docx first.');
+    load({ name, html: cleanHtml(text) });
+  } catch (err) { say('Open', 'Could not open the file: ' + err.message); }
+}
+
+async function newDoc() {
+  if (page.innerText.trim() && !(await confirmBox('New document', 'Start a new document? Anything you have not saved to a file will be replaced.', 'New document'))) return;
+  load({});
+}
+
+// Builds a real .docx from the page with the "docx" library.
+async function saveDocx() {
+  try { await loadScript(DOCXLIB); } catch (err) { return say('Save', err.message + '\nYou can still save as .doc from the File tab.'); }
+  const D = window.docx;
+  const hex = c => { const m = String(c).match(/[\d.]+/g); return m && !(m.length === 4 && +m[3] === 0) ? m.slice(0, 3).map(x => Math.round(+x).toString(16).padStart(2, '0')).join('') : undefined; };
+  const align = el => ({ center: D.AlignmentType.CENTER, right: D.AlignmentType.RIGHT, justify: D.AlignmentType.JUSTIFIED }[getComputedStyle(el).textAlign]);
+  function runs(node) {
+    const out = [];
+    node.childNodes.forEach(n => {
+      if (n.nodeType === 3) {
+        if (!n.nodeValue) return;
+        const cs = getComputedStyle(n.parentElement);
+        let bg; for (let e = n.parentElement; e && e !== page; e = e.parentElement) { const b = hex(getComputedStyle(e).backgroundColor); if (b) { bg = b; break; } if (/^(P|LI|TD|TH|H\d)$/.test(e.tagName)) break; }
+        out.push(new D.TextRun({ text: n.nodeValue, bold: +cs.fontWeight >= 600, italics: cs.fontStyle === 'italic', underline: cs.textDecorationLine.includes('underline') ? {} : undefined, strike: cs.textDecorationLine.includes('line-through'), color: hex(cs.color), size: Math.round(parseFloat(cs.fontSize) * 1.5), font: cs.fontFamily.split(',')[0].replace(/["']/g, ''), shading: bg ? { fill: bg } : undefined, superScript: cs.verticalAlign === 'super', subScript: cs.verticalAlign === 'sub' }));
+      } else if (n.nodeName === 'BR') out.push(new D.TextRun({ break: 1 }));
+      else if (n.nodeName === 'IMG') { const img = imageRun(n); if (img) out.push(img); }
+      else if (n.nodeName === 'A' && /^(https?|mailto):/.test(n.getAttribute('href') || '')) out.push(new D.ExternalHyperlink({ link: n.href, children: [new D.TextRun({ text: n.innerText, style: 'Hyperlink' })] }));
+      else if (n.nodeType === 1 && !/^(UL|OL|TABLE)$/.test(n.nodeName)) out.push(...runs(n));
+    });
+    return out;
+  }
+  function imageRun(img) {
+    const m = img.src.match(/^data:image\/(png|jpe?g|gif|bmp);base64,(.*)$/); if (!m) return null;
+    return new D.ImageRun({ data: Uint8Array.from(atob(m[2]), c => c.charCodeAt(0)), transformation: { width: img.offsetWidth || img.naturalWidth, height: img.offsetHeight || img.naturalHeight } });
+  }
+  const H = { H1: D.HeadingLevel.HEADING_1, H2: D.HeadingLevel.HEADING_2, H3: D.HeadingLevel.HEADING_3, H4: D.HeadingLevel.HEADING_4 };
+  function blocks(root, level = 0, listType = null) {
+    const out = [];
+    root.childNodes.forEach(el => {
+      if (el.nodeType === 3) { if (el.nodeValue.trim()) out.push(new D.Paragraph({ children: [new D.TextRun(el.nodeValue)] })); return; }
+      if (el.nodeType !== 1) return;
+      const tag = el.tagName;
+      if (tag === 'UL' || tag === 'OL') return out.push(...blocks(el, listType ? level + 1 : level, tag));
+      if (tag === 'LI') {
+        out.push(new D.Paragraph({ children: runs(el), ...(listType === 'OL' ? { numbering: { reference: 'num', level: Math.min(level, 8) } } : { bullet: { level: Math.min(level, 8) } }) }));
+        el.querySelectorAll(':scope > ul, :scope > ol').forEach(sub => out.push(...blocks(sub, level + 1, sub.tagName)));
+        return;
+      }
+      if (tag === 'TABLE') {
+        return out.push(new D.Table({ width: { size: 100, type: D.WidthType.PERCENTAGE }, rows: [...el.rows].map(tr => new D.TableRow({ children: [...tr.cells].map(td => { const inner = blocks(td); const fill = hex(getComputedStyle(td).backgroundColor); return new D.TableCell({ columnSpan: td.colSpan, shading: fill ? { fill } : undefined, children: inner.length ? inner : [new D.Paragraph({ children: runs(td) })] }); }) })) }), new D.Paragraph(''));
+      }
+      if (el.classList.contains('pb')) return out.push(new D.Paragraph({ children: [new D.PageBreak()] }));
+      if (tag === 'HR') return out.push(new D.Paragraph({ border: { bottom: { style: D.BorderStyle.SINGLE, size: 6, color: '999999' } } }));
+      if (tag === 'DIV' && el.querySelector('p,h1,h2,h3,h4,table,ul,ol,div')) return out.push(...blocks(el, level, listType));
+      const cs = getComputedStyle(el), ml = parseFloat(cs.marginLeft) || 0;
+      out.push(new D.Paragraph({ children: runs(el), heading: el.classList.contains('title') ? D.HeadingLevel.TITLE : H[tag], alignment: align(el), indent: tag === 'BLOCKQUOTE' || ml > 0 ? { left: Math.round(ml * 15) || 720 } : undefined, spacing: { line: Math.round((parseFloat(cs.lineHeight) / parseFloat(cs.fontSize) || 1.15) * 240), after: Math.round((parseFloat(cs.marginBottom) || 0) * 15) } }));
+    });
+    return out;
+  }
+  const [w, h] = pageDims(), [mt, ms] = MARGINS[layout.margin];
+  const tw = cm => Math.round(cm * 567);
+  const textOf = el => (el.innerText.trim() ? [new D.Paragraph({ children: runs(el) })] : []);
+  const doc = new D.Document({
+    creator: 'Desk Write', title: docname.value,
+    numbering: { config: [{ reference: 'num', levels: Array.from({ length: 9 }, (_, i) => ({ level: i, format: [D.LevelFormat.DECIMAL, D.LevelFormat.LOWER_LETTER, D.LevelFormat.LOWER_ROMAN][i % 3], text: `%${i + 1}.`, alignment: D.AlignmentType.START, style: { paragraph: { indent: { left: 720 * (i + 1), hanging: 360 } } } })) }] },
+    sections: [{
+      properties: { page: { size: { width: tw(w), height: tw(h) }, margin: { top: tw(mt), bottom: tw(mt), left: tw(ms), right: tw(ms) } }, column: layout.cols > 1 ? { count: layout.cols, space: 708 } : undefined },
+      headers: { default: new D.Header({ children: textOf(hdr) }) },
+      footers: { default: new D.Footer({ children: textOf(ftr) }) },
+      children: blocks(page),
+    }],
+  });
+  download((docname.value || 'Document') + '.docx', await D.Packer.toBlob(doc));
+  document.getElementById('saved').textContent = 'Saved to Downloads';
+}
+
+function save(kind) {
+  const name = docname.value || 'Document';
+  const body = page.innerHTML;
+  if (kind === 'docx') return saveDocx().catch(err => say('Save', 'Could not create the .docx: ' + err.message));
+  if (kind === 'pdf') return window.print();
+  if (kind === 'txt') return download(name + '.txt', page.innerText, 'text/plain');
+  const head = `<meta charset="utf-8"><title>${escapeHtml(name)}</title>`;
+  if (kind === 'html') return download(name + '.html', `<!DOCTYPE html><html><head>${head}</head><body>${body}</body></html>`, 'text/html');
+  if (kind === 'doc') return download(name + '.doc', `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40"><head>${head}</head><body>${body}</body></html>`, 'application/msword');
+}
+
+/* ---------- view ---------- */
+function setZoom(z) { z = Math.max(50, Math.min(200, z)); sheetEl.style.zoom = z / 100; document.getElementById('zoom').value = z; document.getElementById('zoomPct').textContent = z + '%'; }
+function toggleRead() { const on = document.body.classList.toggle('read'); page.contentEditable = hdr.contentEditable = ftr.contentEditable = String(!on); renderComments(); }
+function toggleNav() { const n = document.getElementById('nav'); n.style.display = n.style.display === 'block' ? 'none' : 'block'; renderNav(); }
+function readAloud() {
+  if (speechSynthesis.speaking) return speechSynthesis.cancel();
+  speechSynthesis.speak(new SpeechSynthesisUtterance(selText() || page.innerText));
+}
+function wordCount() {
+  const t = page.innerText, words = t.trim() ? t.trim().split(/\s+/).length : 0;
+  say('Word count', `${document.getElementById('stPages').textContent}\nWords: ${words}\nCharacters (with spaces): ${t.length}\nCharacters (no spaces): ${t.replace(/\s/g, '').length}\nParagraphs: ${page.querySelectorAll('p,li,h1,h2,h3,h4').length}`);
+}
+
+/* ---------- ribbon ---------- */
+const FONTS = ['Calibri', 'Arial', 'Arial Black', 'Cambria', 'Candara', 'Comic Sans MS', 'Consolas', 'Constantia', 'Corbel', 'Courier New', 'Franklin Gothic Medium', 'Garamond', 'Georgia', 'Impact', 'Lucida Console', 'Palatino Linotype', 'Segoe UI', 'Tahoma', 'Times New Roman', 'Trebuchet MS', 'Verdana'];
+const sym = list => ({ grid: list.map(s => [s, () => exec('insertText', s)]) });
+const pageBreak = () => exec('insertHTML', '<div class="pb" contenteditable="false"></div><p><br></p>');
+const ribbon = buildRibbon(document.getElementById('ribbon'), [
+  { name: 'File', groups: [
+    { name: 'Document', items: [
+      { label: 'New', icon: '📄', big: true, title: 'New document (Ctrl+N)', on: newDoc },
+      { label: 'Open', icon: '📂', big: true, title: 'Open .docx, .html, .txt (Ctrl+O)', on: openDoc },
+      { label: 'Save', icon: '💾', big: true, title: 'Save as Word document .docx (Ctrl+S)', on: () => save('docx') },
+      { t: 'menu', label: 'Save as', icon: '📑', big: true, items: [['Word document (.docx)', () => save('docx')], ['Word 97–2003 (.doc)', () => save('doc')], ['PDF (print to PDF)', () => save('pdf')], ['Web page (.html)', () => save('html')], ['Plain text (.txt)', () => save('txt')]] },
+      { label: 'Print', icon: '🖨', big: true, title: 'Ctrl+P', on: () => window.print() },
+    ] },
+    { name: 'Info', items: [{ label: 'Properties', icon: 'ℹ', big: true, on: wordCount }, { label: 'All apps', icon: '◧', big: true, on: () => (location.href = 'index.html') }] },
+  ] },
+  { name: 'Home', groups: [
+    { name: 'Clipboard', w: 120, items: [
+      { label: 'Paste', icon: '📋', big: true, on: async () => { try { exec('insertText', await navigator.clipboard.readText()); } catch { say('Paste', 'Press Ctrl+V to paste.'); } } },
+      { icon: '✂', title: 'Cut (Ctrl+X)', on: () => exec('cut') }, { icon: '⧉', title: 'Copy (Ctrl+C)', on: () => exec('copy') }, { icon: '🖌', title: 'Format painter: click it, then select the text to copy the formatting to', on: startPainter },
+    ] },
+    { name: 'Font', w: 300, items: [
+      { t: 'sel', id: 'font', title: 'Font', width: 150, options: FONTS, on: v => exec('fontName', v) },
+      { t: 'sel', id: 'size', title: 'Font size', width: 56, options: PTS.map(String), value: '11', on: v => setFontSize(+v) },
+      { icon: 'A⁺', title: 'Grow font (Ctrl+Shift+>)', on: () => growFont(1) }, { icon: 'A⁻', title: 'Shrink font (Ctrl+Shift+<)', on: () => growFont(-1) },
+      { t: 'menu', icon: 'Aa', title: 'Change case', items: [['Sentence case.', () => changeCase('sentence')], ['lowercase', () => changeCase('lower')], ['UPPERCASE', () => changeCase('upper')], ['Capitalize Each Word', () => changeCase('title')]] },
+      { icon: '🆇', title: 'Clear all formatting', on: () => { exec('removeFormat'); setStyle('p'); } },
+      { t: 'br' },
+      { icon: '<b>B</b>', id: 'bold', title: 'Bold (Ctrl+B)', on: () => exec('bold') },
+      { icon: '<i>I</i>', id: 'italic', title: 'Italic (Ctrl+I)', on: () => exec('italic') },
+      { icon: '<u>U</u>', id: 'underline', title: 'Underline (Ctrl+U)', on: () => exec('underline') },
+      { icon: '<s>ab</s>', id: 'strikeThrough', title: 'Strikethrough', on: () => exec('strikeThrough') },
+      { icon: 'x₂', id: 'subscript', title: 'Subscript', on: () => exec('subscript') },
+      { icon: 'x²', id: 'superscript', title: 'Superscript', on: () => exec('superscript') },
+      { t: 'color', icon: '🖍', title: 'Text highlight color', value: '#ffff00', on: v => exec('hiliteColor', v) },
+      { t: 'color', icon: '<b style="color:#c00">A</b>', title: 'Font color', value: '#c00000', on: v => exec('foreColor', v) },
+    ] },
+    { name: 'Paragraph', w: 250, items: [
+      { icon: '•≡', title: 'Bullets', on: () => exec('insertUnorderedList') },
+      { icon: '1≡', title: 'Numbering', on: () => exec('insertOrderedList') },
+      { icon: '⇤', title: 'Decrease indent', on: () => exec('outdent') },
+      { icon: '⇥', title: 'Increase indent', on: () => exec('indent') },
+      { t: 'menu', icon: '↕', title: 'Line and paragraph spacing', items: [...['1.0', '1.15', '1.5', '2.0', '2.5', '3.0'].map(v => [v, () => eachBlock(b => (b.style.lineHeight = v))]), '-', ['Add space before paragraph', () => eachBlock(b => (b.style.marginTop = '12pt'))], ['Add space after paragraph', () => eachBlock(b => (b.style.marginBottom = '12pt'))], ['Remove space after paragraph', () => eachBlock(b => (b.style.marginBottom = '0'))]] },
+      { t: 'br' },
+      { icon: '⯇≡', id: 'justifyLeft', title: 'Align left (Ctrl+L)', on: () => exec('justifyLeft') },
+      { icon: '≡', id: 'justifyCenter', title: 'Center (Ctrl+E)', on: () => exec('justifyCenter') },
+      { icon: '≡⯈', id: 'justifyRight', title: 'Align right (Ctrl+R)', on: () => exec('justifyRight') },
+      { icon: '☰', id: 'justifyFull', title: 'Justify (Ctrl+J)', on: () => exec('justifyFull') },
+      { t: 'color', icon: '▤', title: 'Paragraph shading', value: '#dde8f6', on: v => eachBlock(b => (b.style.background = v)) },
+      { t: 'menu', icon: '⊞', title: 'Borders', items: [['Bottom border', () => eachBlock(b => (b.style.borderBottom = '1px solid #000'))], ['Box border', () => eachBlock(b => { b.style.border = '1px solid #000'; b.style.padding = '4px 6px'; })], ['No border or shading', () => eachBlock(b => { b.style.border = ''; b.style.padding = ''; b.style.background = ''; })]] },
+    ] },
+    { name: 'Styles', w: 360, items: [
+      { label: 'Normal', on: () => setStyle('p') }, { label: 'No Spacing', on: () => { setStyle('p'); eachBlock(b => (b.style.margin = '0')); } },
+      { label: 'Title', on: () => setStyle('h1', 'title') }, { label: 'Subtitle', on: () => setStyle('p', 'subtitle') },
+      { t: 'br' },
+      { label: 'Heading 1', on: () => setStyle('h1') }, { label: 'Heading 2', on: () => setStyle('h2') }, { label: 'Heading 3', on: () => setStyle('h3') },
+      { label: 'Quote', on: () => setStyle('blockquote') }, { label: 'Code', on: () => setStyle('pre') },
+    ] },
+    { name: 'Editing', w: 90, items: [
+      { label: 'Find', icon: '🔍', title: 'Ctrl+F', on: () => findReplace(false) }, { t: 'br' },
+      { label: 'Replace', icon: '⇄', title: 'Ctrl+H', on: () => findReplace(true) }, { t: 'br' },
+      { label: 'Select all', icon: '⬚', on: () => exec('selectAll') },
+    ] },
+  ] },
+  { name: 'Insert', groups: [
+    { name: 'Pages', items: [{ label: 'Page break', icon: '⤓', big: true, title: 'Ctrl+Enter', on: pageBreak }, { label: 'Contents', icon: '📑', big: true, title: 'Table of contents from your headings', on: insertToc }] },
+    { name: 'Tables', items: [
+      { label: 'Table', icon: '▦', big: true, on: insertTable },
+      { t: 'menu', label: 'Table tools', icon: '⊞', big: true, items: [['Insert row above', () => tableOp('rowAbove')], ['Insert row below', () => tableOp('rowBelow')], ['Insert column left', () => tableOp('colLeft')], ['Insert column right', () => tableOp('colRight')], '-', ['Merge with cell to the right', () => tableOp('merge')], ['Shade cell light blue', () => tableOp('shade:#dde8f6')], ['Shade cell yellow', () => tableOp('shade:#fff2b3')], ['Remove cell shading', () => tableOp('shade:')], '-', ['Style: grid', () => tableOp('style:')], ['Style: header row', () => tableOp('style:header')], ['Style: header + banded', () => tableOp('style:header striped')], ['Style: no borders', () => tableOp('style:plain')], '-', ['Delete row', () => tableOp('delRow')], ['Delete column', () => tableOp('delCol')], ['Delete table', () => tableOp('delTable')]] },
+    ] },
+    { name: 'Illustrations', items: [
+      { label: 'Pictures', icon: '🖼', big: true, on: async () => { const f = await pickFile('image/*', 'dataUrl'); exec('insertImage', f.dataUrl); } },
+      { t: 'menu', label: 'Picture format', icon: '🎨', big: true, title: 'Click a picture first', items: [['Size 25%', () => imgOp('25%')], ['Size 50%', () => imgOp('50%')], ['Size 75%', () => imgOp('75%')], ['Size 100%', () => imgOp('100%')], '-', ['Wrap: left, text around', () => imgOp('fl')], ['Wrap: right, text around', () => imgOp('fr')], ['Center on its own line', () => imgOp('ctr')], ['In line with text', () => imgOp('')], '-', ['Border on/off', () => imgOp('border')], ['Shadow on/off', () => imgOp('shadow')], ['Rounded corners on/off', () => imgOp('round')], '-', ['Delete picture', () => imgOp('delete')]] },
+      { t: 'menu', label: 'Emoji', icon: '😀', big: true, items: () => sym(EMOJI) },
+    ] },
+    { name: 'Links & comments', items: [{ label: 'Link', icon: '🔗', big: true, title: 'Ctrl+K', on: insertLink }, { label: 'Comment', icon: '💬', big: true, on: addComment }] },
+    { name: 'Header & Footer', items: [
+      { label: 'Header', icon: '▔', big: true, on: () => { setLayout('hf', true); hdr.focus(); } },
+      { label: 'Footer', icon: '▁', big: true, on: () => { setLayout('hf', true); ftr.focus(); } },
+      { label: 'Show/hide', icon: '👁', big: true, title: 'Show or hide the header and footer', on: () => setLayout('hf', !layout.hf) },
+    ] },
+    { name: 'Text', items: [
+      { label: 'Drop cap', icon: '🅰', big: true, on: () => eachBlock(b => b.classList.toggle('dropcap')) },
+      { label: 'Date', icon: '📅', big: true, on: () => exec('insertText', new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })) },
+      { label: 'Line', icon: '―', big: true, title: 'Horizontal line', on: () => exec('insertHorizontalRule') },
+      { label: 'Checkbox', icon: '☐', big: true, on: () => exec('insertText', '☐ ') },
+    ] },
+    { name: 'Symbols', items: [{ t: 'menu', label: 'Symbol', icon: 'Ω', big: true, items: () => sym(SYMBOLS) }] },
+  ] },
+  { name: 'Design', groups: [
+    { name: 'Document formatting', items: [{ t: 'menu', label: 'Fonts', icon: 'A', big: true, items: () => Object.keys(FONTSETS).map(k => [k, () => setLayout('fonts', k)]) }] },
+    { name: 'Page background', items: [
+      { t: 'menu', label: 'Watermark', icon: '💧', big: true, items: [...['CONFIDENTIAL', 'DRAFT', 'DO NOT COPY', 'SAMPLE', 'URGENT'].map(w => [w, () => setLayout('watermark', w)]), ['Custom…', async () => { const r = await ask('Custom watermark', [{ name: 't', label: 'Text', value: layout.watermark }]); if (r) setLayout('watermark', r.t); }], '-', ['Remove watermark', () => setLayout('watermark', '')]] },
+      { t: 'menu', label: 'Page color', icon: '🎨', big: true, items: [['White', '#ffffff'], ['Cream', '#fbf7ec'], ['Light blue', '#eef4fb'], ['Light green', '#eff8f1'], ['Light gray', '#f3f3f3']].map(([n, c]) => [`<span style="display:inline-block;width:14px;height:14px;border:1px solid #ccc;background:${c}"></span> ${n}`, () => setLayout('pageColor', c)]) },
+      { label: 'Page borders', icon: '▢', big: true, on: () => setLayout('border', !layout.border) },
+    ] },
+  ] },
+  { name: 'Layout', groups: [
+    { name: 'Page setup', items: [
+      { t: 'menu', label: 'Margins', icon: '⊡', big: true, items: () => Object.entries(MARGINS).map(([k, [t, s]]) => [`${k} — top/bottom ${t} cm, sides ${s} cm`, () => setLayout('margin', k)]) },
+      { t: 'menu', label: 'Orientation', icon: '⤾', big: true, items: [['Portrait', () => setLayout('orient', 'portrait')], ['Landscape', () => setLayout('orient', 'landscape')]] },
+      { t: 'menu', label: 'Size', icon: '📃', big: true, items: () => Object.entries(SIZES).map(([k, [w, h]]) => [`${k} (${w} × ${h} cm)`, () => setLayout('size', k)]) },
+      { t: 'menu', label: 'Columns', icon: '▥', big: true, items: [['One', () => setLayout('cols', 1)], ['Two', () => setLayout('cols', 2)], ['Three', () => setLayout('cols', 3)]] },
+      { t: 'menu', label: 'Breaks', icon: '⤓', big: true, items: [['Page break', pageBreak], ['Line break (Shift+Enter)', () => exec('insertLineBreak')]] },
+    ] },
+    { name: 'Paragraph', items: [
+      { label: 'Indent', icon: '⇥', big: true, on: () => exec('indent') }, { label: 'Outdent', icon: '⇤', big: true, on: () => exec('outdent') },
+      { t: 'menu', label: 'Spacing', icon: '↕', big: true, items: [['Before: 0 pt', () => eachBlock(b => (b.style.marginTop = '0'))], ['Before: 12 pt', () => eachBlock(b => (b.style.marginTop = '12pt'))], ['After: 0 pt', () => eachBlock(b => (b.style.marginBottom = '0'))], ['After: 8 pt', () => eachBlock(b => (b.style.marginBottom = '8pt'))], ['After: 12 pt', () => eachBlock(b => (b.style.marginBottom = '12pt'))]] },
+    ] },
+  ] },
+  { name: 'References', groups: [
+    { name: 'Table of contents', items: [{ label: 'Table of contents', icon: '📑', big: true, on: insertToc }, { label: 'Update table', icon: '⟳', big: true, on: insertToc }] },
+    { name: 'Footnotes', items: [{ label: 'Insert footnote', icon: 'ab¹', big: true, on: insertFootnote }] },
+  ] },
+  { name: 'Review', groups: [
+    { name: 'Proofing', items: [
+      { label: 'Spelling', icon: '✔', big: true, title: 'Turn spell-check underlines on or off', on: () => { page.spellcheck = !page.spellcheck; page.focus(); say('Spelling', `Spell check is now ${page.spellcheck ? 'on. Misspelled words get a red underline; right-click one for suggestions.' : 'off.'}`); } },
+      { label: 'Word count', icon: '🔢', big: true, on: wordCount },
+    ] },
+    { name: 'Speech', items: [{ label: 'Read aloud', icon: '🔊', big: true, title: 'Reads the selection, or the whole document. Click again to stop.', on: readAloud }] },
+    { name: 'Comments', items: [
+      { label: 'New comment', icon: '💬', big: true, on: addComment },
+      { label: 'Delete all', icon: '🗑', big: true, on: () => { page.querySelectorAll('.cmt').forEach(c => c.replaceWith(...c.childNodes)); changed(); } },
+    ] },
+  ] },
+  { name: 'View', groups: [
+    { name: 'Views', items: [
+      { label: 'Read mode', icon: '📖', big: true, on: toggleRead },
+      { label: 'Print layout', icon: '📄', big: true, on: () => document.body.classList.remove('web') },
+      { label: 'Web layout', icon: '🌐', big: true, on: () => document.body.classList.add('web') },
+    ] },
+    { name: 'Show', items: [{ label: 'Navigation', icon: '☰', big: true, title: 'Navigation pane with your headings', on: toggleNav }] },
+    { name: 'Zoom', items: [
+      { label: 'Zoom in', icon: '➕', big: true, on: () => setZoom(+document.getElementById('zoom').value + 10) },
+      { label: 'Zoom out', icon: '➖', big: true, on: () => setZoom(+document.getElementById('zoom').value - 10) },
+      { label: '100%', icon: '①', big: true, on: () => setZoom(100) },
+      { label: 'Page width', icon: '↔', big: true, on: () => setZoom(Math.floor((document.getElementById('scroll').clientWidth - 40) / (sheetEl.offsetWidth / (+document.getElementById('zoom').value / 100)) * 10) * 10) },
+    ] },
+  ] },
+]);
+
+// Show bold/italic/alignment/font of the cursor position in the ribbon.
+function updateState() {
+  ['bold', 'italic', 'underline', 'strikeThrough', 'subscript', 'superscript', 'justifyLeft', 'justifyCenter', 'justifyRight', 'justifyFull'].forEach(c => ribbon.el(c)?.classList.toggle('on', document.queryCommandState(c)));
+  const f = ribbon.el('font'), s = ribbon.el('size');
+  if (f && document.body.contains(f)) { const v = (document.queryCommandValue('fontName') || '').split(',')[0].replace(/["']/g, ''); if (FONTS.includes(v)) f.value = v; }
+  if (s && document.body.contains(s)) { const pt = curFontPt(); if (PTS.includes(pt)) s.value = String(pt); }
+}
+document.getElementById('ribbon').addEventListener('tabchange', updateState);
+
+/* ---------- events ---------- */
+[page, hdr, ftr].forEach(el => el.addEventListener('input', changed));
+docname.addEventListener('input', changed);
+document.getElementById('qaSave').onclick = () => save('docx');
+document.getElementById('qaUndo').onclick = () => exec('undo');
+document.getElementById('qaRedo').onclick = () => exec('redo');
+document.getElementById('readBtn').onclick = toggleRead;
+document.getElementById('zoom').oninput = e => setZoom(+e.target.value);
+
+document.addEventListener('keydown', e => {
+  const ctrl = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
+  if (e.key === 'Escape' && document.body.classList.contains('read')) return toggleRead();
+  if (document.querySelector('dialog[open]')) return;
+  if (!ctrl) {
+    if (e.key === 'Tab' && document.activeElement === page) {
+      e.preventDefault();
+      const td = curCell();
+      if (td) {
+        const cells = [...td.closest('table').querySelectorAll('td,th')], next = cells[cells.indexOf(td) + (e.shiftKey ? -1 : 1)];
+        if (next) { const r = document.createRange(); r.selectNodeContents(next); getSelection().removeAllRanges(); getSelection().addRange(r); }
+        else if (!e.shiftKey) tableOp('rowBelow');
+      } else if (elAt(savedRange?.startContainer)?.closest('li')) exec(e.shiftKey ? 'outdent' : 'indent');
+      else exec('insertHTML', '&emsp;&emsp;');
+    }
+    return;
+  }
+  if (e.key === 'Enter') { e.preventDefault(); return pageBreak(); }
+  if (e.shiftKey && (e.key === '>' || e.key === '.')) { e.preventDefault(); return growFont(1); }
+  if (e.shiftKey && (e.key === '<' || e.key === ',')) { e.preventDefault(); return growFont(-1); }
+  const map = { s: () => save('docx'), p: () => window.print(), h: () => findReplace(true), f: () => findReplace(false), k: insertLink, e: () => exec('justifyCenter'), l: () => exec('justifyLeft'), r: () => exec('justifyRight'), j: () => exec('justifyFull'), o: openDoc, n: newDoc };
+  if (map[k] && !e.shiftKey && !e.altKey) { e.preventDefault(); map[k](); }
+});
+
+/* ---------- start ---------- */
+document.execCommand('styleWithCSS', false, true);
+document.execCommand('defaultParagraphSeparator', false, 'p');
+let stored = null; try { stored = JSON.parse(localStorage.getItem(KEY)); } catch {}
+load(stored || {});
+
+/* ---------- Claude ---------- */
+registerClaude({
+  app: 'Write',
+  context: () => { const t = selText().trim(); if (t) return { label: `selected text (${t.split(/\s+/).length} words)`, text: t }; const all = page.innerText.trim(); return { label: `the whole document (${all ? all.split(/\s+/).length : 0} words)`, text: all }; },
+  prompts: ['Improve the writing', 'Fix spelling and grammar', 'Make it shorter', 'Make it more formal', 'Summarize in bullet points', 'Continue writing', 'Draft an outline'],
+  actions: [
+    ['Replace selection', t => { if (!selText()) throw new Error('Select the text to replace first.'); exec('insertHTML', cleanHtml(mdToHtml(t))); }],
+    ['Insert at cursor', t => exec('insertHTML', cleanHtml(mdToHtml(t)))],
+    ['Add to end', t => { page.insertAdjacentHTML('beforeend', cleanHtml(mdToHtml(t))); changed(); page.lastElementChild?.scrollIntoView({ block: 'nearest' }); }],
+  ],
+});
+</script>
+</body>
+</html>

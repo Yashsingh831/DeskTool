@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="icons/index.png">
+<title>Desk — Office Suite</title>
+<style>
+  body { margin: 0; min-height: 100vh; font: 16px/1.5 system-ui, "Segoe UI", sans-serif; background: #f4f5f7; color: #1f2328; display: grid; place-items: center; }
+  main { max-width: 860px; padding: 32px; }
+  h1 { font-size: 32px; margin: 0 0 4px; }
+  p.lead { margin: 0 0 28px; color: #57606a; }
+  .apps { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; }
+  a.app { display: block; padding: 22px; border-radius: 10px; background: #fff; text-decoration: none; color: inherit; border: 1px solid #d0d7de; border-top: 6px solid var(--c); transition: transform .15s, box-shadow .15s; }
+  a.app:hover, a.app:focus-visible { transform: translateY(-2px); box-shadow: 0 6px 18px rgba(0,0,0,.08); }
+  a.app b { display: block; font-size: 20px; color: var(--c); }
+  a.app span { font-size: 14px; color: #57606a; }
+  footer { margin-top: 28px; font-size: 13px; color: #57606a; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Desk</h1>
+  <p class="lead">A free office suite that runs in your browser. Your work autosaves on this computer.</p>
+  <div class="apps">
+    <a class="app" href="write.html" style="--c:#2b6cb0"><b>Write</b><span>Documents with styles, tables, pictures, headers &amp; footers, comments, table of contents. Opens and saves .docx; exports PDF.</span></a>
+    <a class="app" href="grid.html" style="--c:#2f855a"><b>Grid</b><span>Spreadsheets with 130+ functions, charts, conditional formatting, sort &amp; filter, fill handle, merged cells. Opens and saves .xlsx and .csv.</span></a>
+    <a class="app" href="show.html" style="--c:#c05621"><b>Show</b><span>Presentations with movable text boxes, shapes, pictures, themes, transitions and animations. Opens and saves .pptx.</span></a>
+  </div>
+  <footer>Opening and saving Office files (.docx, .xlsx, .pptx) needs an internet connection the first time in each session.</footer>
+</main>
+</body>
+</html>

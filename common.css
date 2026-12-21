@@ -1,0 +1,98 @@
+* { box-sizing: border-box; }
+body { margin: 0; font: 13px/1.4 "Segoe UI", system-ui, sans-serif; color: #1f2328; background: #eef0f3; height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+button, select, input, textarea { font: inherit; color: inherit; }
+
+/* Title bar */
+.appbar { display: flex; align-items: center; gap: 12px; padding: 5px 12px; color: #fff; background: var(--brand); }
+.appbar a { color: #fff; text-decoration: none; font-weight: 600; }
+.appbar input.docname { background: transparent; border: 1px solid transparent; color: #fff; padding: 2px 6px; border-radius: 4px; width: 280px; }
+.appbar input.docname:hover, .appbar input.docname:focus { border-color: rgba(255,255,255,.6); outline: none; }
+.appbar .spacer { flex: 1; }
+.appbar .saved { opacity: .85; font-size: 12px; }
+.appbar .qa { background: none; border: none; color: #fff; cursor: pointer; padding: 2px 6px; border-radius: 3px; font-size: 15px; }
+.appbar .qa:hover { background: rgba(255,255,255,.18); }
+
+/* Ribbon */
+.ribbon { background: #fff; border-bottom: 1px solid #d0d7de; user-select: none; }
+.ribbon .rtabs { display: flex; gap: 2px; padding: 0 8px; background: var(--brand); }
+.ribbon .rtabs button { background: none; border: none; color: rgba(255,255,255,.9); padding: 6px 14px 7px; cursor: pointer; border-radius: 4px 4px 0 0; }
+.ribbon .rtabs button:hover { background: rgba(255,255,255,.15); }
+.ribbon .rtabs button.on { background: #fff; color: var(--brand); font-weight: 600; }
+.ribbon .rtabs button.file { font-weight: 600; }
+.ribbon .panel { display: flex; align-items: stretch; height: 96px; padding: 4px 6px 0; overflow-x: auto; overflow-y: hidden; }
+.ribbon .group { display: flex; flex-direction: column; padding: 0 4px; border-right: 1px solid #e1e4e8; flex-shrink: 0; }
+.ribbon .group .items { flex: 1; display: flex; flex-wrap: wrap; align-content: flex-start; align-items: center; gap: 2px; max-width: var(--w, 300px); }
+.ribbon .group .gname { text-align: center; font-size: 11px; color: #6e7781; padding: 1px 0 3px; white-space: nowrap; }
+.ribbon .rb { background: none; border: 1px solid transparent; border-radius: 3px; padding: 2px 4px; cursor: pointer; min-width: 26px; height: 26px; white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; }
+.ribbon .rb:hover, .ribbon .rb.open { background: #eef0f3; border-color: #d0d7de; }
+.ribbon .rb.on { background: #dbe7f5; border-color: #9cb8dc; }
+.ribbon .rb.big { flex-direction: column; height: 66px; min-width: 44px; padding: 4px 3px; gap: 2px; justify-content: center; font-size: 12px; }
+.ribbon .rb.big .ic { font-size: 22px; line-height: 1; }
+.ribbon .rb .caret { font-size: 9px; opacity: .7; }
+.ribbon select { border: 1px solid #d0d7de; border-radius: 3px; height: 26px; padding: 0 2px; background: #fff; }
+.ribbon label.rb input[type=color] { width: 22px; height: 18px; border: none; padding: 0; background: none; cursor: pointer; }
+.ribbon .br { flex-basis: 100%; height: 0; }
+
+/* Dropdown menus */
+.menu { position: fixed; z-index: 100; background: #fff; border: 1px solid #d0d7de; border-radius: 6px; box-shadow: 0 8px 24px rgba(0,0,0,.15); padding: 4px; min-width: 180px; max-height: 70vh; overflow: auto; }
+.menu button { display: flex; width: 100%; text-align: left; background: none; border: none; padding: 6px 10px; border-radius: 4px; cursor: pointer; gap: 8px; }
+.menu button:hover { background: #eef0f3; }
+.menu hr { border: none; border-top: 1px solid #e1e4e8; margin: 4px 0; }
+.menu .grid { display: grid; grid-template-columns: repeat(10, 28px); gap: 2px; }
+.menu .grid button { justify-content: center; padding: 4px 0; font-size: 16px; }
+
+/* Dialogs */
+dialog.dlg { border: none; border-radius: 8px; padding: 0; box-shadow: 0 12px 40px rgba(0,0,0,.25); min-width: 340px; max-width: 90vw; }
+dialog.dlg::backdrop { background: rgba(0,0,0,.25); }
+dialog.dlg form { padding: 18px 20px; display: flex; flex-direction: column; gap: 10px; }
+dialog.dlg h3 { margin: 0 0 4px; font-size: 16px; }
+dialog.dlg label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: #57606a; }
+dialog.dlg label.row { flex-direction: row; align-items: center; gap: 8px; color: inherit; font-size: 13px; }
+dialog.dlg input:not([type=checkbox]):not([type=color]), dialog.dlg select, dialog.dlg textarea { border: 1px solid #d0d7de; border-radius: 4px; padding: 6px 8px; font-size: 13px; color: #1f2328; }
+dialog.dlg .msg { white-space: pre-wrap; max-height: 60vh; overflow: auto; }
+dialog.dlg .btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
+dialog.dlg .btns button { padding: 6px 16px; border-radius: 4px; border: 1px solid #d0d7de; background: #fff; cursor: pointer; }
+dialog.dlg .btns button.primary { background: var(--brand); border-color: var(--brand); color: #fff; }
+
+.statusbar { display: flex; gap: 16px; align-items: center; padding: 3px 12px; font-size: 12px; background: #f6f8fa; border-top: 1px solid #d0d7de; color: #57606a; }
+.statusbar .spacer { flex: 1; }
+.statusbar input[type=range] { width: 110px; }
+
+@media print { .appbar, .ribbon, .statusbar, .no-print { display: none !important; } body { background: #fff; height: auto; display: block; overflow: visible; } }
+
+/* Claude panel */
+.appbar .claude-btn { font-size: 13px; font-weight: 600; border: 1px solid rgba(255,255,255,.5); padding: 2px 10px; }
+#claude { display: none; position: fixed; top: 0; right: 0; bottom: 0; width: 380px; z-index: 40; background: #fff; border-left: 1px solid #d0d7de; box-shadow: -4px 0 14px rgba(0,0,0,.08); flex-direction: column; gap: 8px; padding: 0 12px 10px; font-size: 13px; }
+body.claude-open { padding-right: 380px; box-sizing: border-box; }
+body.claude-open #claude { display: flex; }
+#claude header { display: flex; align-items: center; gap: 6px; margin: 0 -12px; padding: 8px 12px; background: #f6f1ff; border-bottom: 1px solid #e4dcf5; color: #5b3ea8; }
+#claude header b { font-size: 14px; }
+#claude .spacer { flex: 1; }
+#claude button { font: inherit; padding: 4px 10px; border: 1px solid #d0d7de; background: #fff; border-radius: 4px; cursor: pointer; }
+#claude button:hover:not(:disabled) { background: #f3f4f6; }
+#claude button:disabled { opacity: .5; cursor: default; }
+#claude button.primary { background: #6e4fc4; border-color: #6e4fc4; color: #fff; }
+#claude header button { border: none; background: none; }
+#claude .ctx { color: #57606a; }
+#claude .chips { display: flex; flex-wrap: wrap; gap: 4px; }
+#claude .chips button { border-radius: 12px; padding: 2px 10px; font-size: 12px; }
+#claude .chips button.task { border-color: #b8a6ea; color: #5b3ea8; }
+#claude textarea { width: 100%; box-sizing: border-box; resize: vertical; padding: 6px 8px; border: 1px solid #d0d7de; border-radius: 4px; font: inherit; }
+#claude .row { display: flex; gap: 6px; align-items: center; }
+#claude .hint { color: #6e4fc4; font-size: 12px; }
+#claude .out { flex: 1; min-height: 80px; overflow: auto; white-space: pre-wrap; padding: 8px; border: 1px solid #eaeef2; border-radius: 4px; background: #fafbfc; line-height: 1.45; }
+#claude .out:empty::before { content: 'Claude\2019s reply appears here.'; color: #8c959f; }
+#claude .acts { display: flex; flex-wrap: wrap; gap: 4px; }
+#claude .foot { color: #8c959f; font-size: 11px; }
+
+#claude .acct { display: flex; align-items: center; gap: 6px; color: #57606a; font-size: 12px; }
+#claude .acct button { padding: 1px 8px; font-size: 12px; }
+#claude .signin { text-align: center; padding: 18px 8px; border: 1px solid #e4dcf5; border-radius: 8px; background: #faf8ff; }
+#claude .signin .logo { font-size: 30px; color: #6e4fc4; }
+#claude .signin h3 { margin: 6px 0; color: #3d2a7a; }
+#claude .signin p { color: #57606a; margin: 6px 0 12px; }
+#claude .signin .small { font-size: 12px; margin: 10px 0 0; }
+#claude .signin .primary { padding: 7px 18px; font-size: 14px; }
+#claude.locked .ctx, #claude.locked .chips, #claude.locked textarea, #claude.locked .row, #claude.locked .out, #claude.locked .acts { display: none; }
+#claude [hidden] { display: none !important; }
+#claude .acct button { white-space: nowrap; }
