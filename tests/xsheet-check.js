@@ -83,6 +83,8 @@ const check = async (name, expr, want) => { try { eq(name, await ev(expr), want)
   await check('Escape cancels and returns home', `[book.active, book.sheets[0].cells.C1, !!editing]`, [0, 'orig', false]);
   await ev(`__ui.begin(); __ui.fire(__ui.tab(0), 'mousedown'); 0`);
   await check('home tab commits and returns', `[book.active, book.sheets[0].cells.C1, !!editing]`, [0, '=SUM(Sheet2!B1:B3', false]);
+  await ev(`__ui.begin(); __ui.type(fx, fx.value + ')'); __ui.key(fx, 'Tab'); 0`);
+  await check('Tab in formula bar commits and moves right', `[book.active, book.sheets[0].cells.C1, cur, !!editing]`, [0, '=SUM(Sheet2!B1:B3)', [4, 1], false]);
   console.log(fails ? `\n${fails} FAILED` : '\nall xsheet checks OK');
   process.exit(fails ? 1 : 0);
 })().catch(e => { console.log('FAIL ' + e.message); process.exit(1); });

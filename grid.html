@@ -528,6 +528,7 @@ fx.addEventListener('keydown', e => {
     if (editing) { goHome(); commit(v); } else if ((S().cells[k] ?? '') !== v) { snapshot(); setCell(k, v); changed(); }
     wrap.focus(); move(0, 1);
   }
+  if (e.key === 'Tab' && editing) { e.preventDefault(); goHome(); commit(editing.input.value); move(e.shiftKey ? -1 : 1, 0); }
   if (e.key === 'Escape') { if (editing) { goHome(); cancelEdit(); } fx.value = S().cells[id(...cur)] ?? ''; wrap.focus(); }
 });
 fx.addEventListener('blur', () => setTimeout(() => { if (!refPicking && !editing) $('mode').textContent = 'Ready'; }, 0));
