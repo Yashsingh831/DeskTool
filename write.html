@@ -188,13 +188,11 @@ page.addEventListener('mouseup', () => setTimeout(() => {
 /* ---------- document state ---------- */
 const CM = 96 / 2.54;
 function pageDims() { let [w, h] = SIZES[layout.size]; if (layout.orient === 'landscape') [w, h] = [h, w]; return [w, h]; }
-let saveTimer;
+let saveTimer, wordsDirty = true;
 function changed() {
   if (!layout) return;
-  const text = pager.cleanText(page).trim();
-  const words = text ? text.split(/\s+/).length : 0;
+  wordsDirty = true; // counted once pagination is done: cleanText relays out the whole document, too slow for every keystroke
   repaginate();
-  document.getElementById('stWords').textContent = `${words} words`;
   renderNav(); renderComments();
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
@@ -222,17 +220,33 @@ function applyLayout() {
 }
 
 /* ---------- sheets ---------- */
-const SHEET_GAP = 24, pager = Pager.create(page);
-let pageFrame = 0;
-// One pagination per animation frame, however many edits asked for it.
+const SHEET_GAP = 24, pager = Pager.create(page, () => { renderSheets(pager.pages()); showPage(); showWords(); });
+let pageFrame = 0, pageFull = false;
+// One pagination per animation frame, however many edits asked for it. After an edit only the sheets from the edit
+// through the last one on screen are paginated at once; the pager does the rest in the background.
 function repaginate(opts = {}) {
+  pageFull ||= !!opts.full;
   if (pageFrame) return;
   pageFrame = requestAnimationFrame(() => {
-    pageFrame = 0;
-    if (document.body.classList.contains('web')) { pager.strip(); renderSheets(0); }
-    else renderSheets(pager.paginate({ full: true })); // full pass until incremental pagination exists
+    const full = pageFull; pageFrame = 0; pageFull = false;
+    if (document.body.classList.contains('web')) { pager.strip(); renderSheets(0); requestIdleCallback(showWords); }
+    else if (full) pager.paginate({ full: true });
+    else {
+      const s = getSelection(), r = s.rangeCount && page.contains(s.anchorNode) ? s.getRangeAt(0) : savedRange;
+      const from = r && page.contains(r.startContainer) ? pager.sheetOf(r.startContainer, r.startOffset) : 0;
+      const until = Math.floor((document.getElementById('scroll').getBoundingClientRect().bottom - page.getBoundingClientRect().top) / ((parseFloat(sheetEl.style.zoom) || 1) * pager.pitch));
+      renderSheets(pager.paginate({ from, untilSheet: until }));
+    }
     showPage();
   });
+}
+// Readers that show pages (Word count, .docx, print) first finish any background pagination.
+const paginateNow = () => document.body.classList.contains('web') || pager.paginate({ full: true });
+function showWords() {
+  if (!wordsDirty) return;
+  wordsDirty = false;
+  const text = pager.cleanText(page).trim();
+  document.getElementById('stWords').textContent = `${text ? text.split(/\s+/).length : 0} words`;
 }
 function renderSheets(n) {
   const box = document.getElementById('sheets');
@@ -396,6 +410,7 @@ async function newDoc() {
 async function saveDocx() {
   try { await loadScript(DOCXLIB); } catch (err) { return say('Save', err.message + '\nYou can still save as .doc from the File tab.'); }
   const D = window.docx;
+  paginateNow();
   const hex = c => { const m = String(c).match(/[\d.]+/g); return m && !(m.length === 4 && +m[3] === 0) ? m.slice(0, 3).map(x => Math.round(+x).toString(16).padStart(2, '0')).join('') : undefined; };
   const align = el => ({ center: D.AlignmentType.CENTER, right: D.AlignmentType.RIGHT, justify: D.AlignmentType.JUSTIFIED }[getComputedStyle(el).textAlign]);
   function runs(node) {
@@ -478,6 +493,7 @@ function readAloud() {
   speechSynthesis.speak(new SpeechSynthesisUtterance(selText() || pager.cleanText(page)));
 }
 function wordCount() {
+  paginateNow();
   const t = pager.cleanText(page), words = t.trim() ? t.trim().split(/\s+/).length : 0;
   say('Word count', `Pages: ${pager.pages()}\nWords: ${words}\nCharacters (with spaces): ${t.length}\nCharacters (no spaces): ${t.replace(/\s/g, '').length}\nParagraphs: ${page.querySelectorAll('p,li,h1,h2,h3,h4').length}`);
 }
@@ -664,6 +680,7 @@ function clip(e) {
   if (e.type === 'cut') { keepSel(); exec('delete'); }
 }
 page.addEventListener('copy', clip); page.addEventListener('cut', clip);
+addEventListener('beforeprint', paginateNow);
 page.addEventListener('load', () => repaginate({ full: true }), true); // images change height when they finish loading
 document.fonts.addEventListener('loadingdone', () => repaginate({ full: true }));
 docname.addEventListener('input', changed);

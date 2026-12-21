@@ -2,9 +2,12 @@
 // non-editable gap elements (class "pg") there, so the flow lands on separate sheets drawn behind it.
 // Gaps are layout only: anything that reads the document must use cleanHTML/cleanText (or strip first).
 // Sheet k's text area spans [k·pitch, k·pitch + textH] in #page coordinates, unzoomed CSS px.
+// After an edit, paginate({from, untilSheet}) redoes the sheets from the edit through the last one on screen at once and
+// the rest in idle slices; done() runs when everything is paginated (pending is true until then).
 const Pager = {
-  create(page) {
+  create(page, done = () => {}) {
     let textH = 0, pitch = 0, cols = 1, n = 1, k = 0, z = 1;
+    let cur = null, stale = new Set(), guard = 0, job = 0, pending = false, waiters = [], gapCount = -1, lastSyncMs = 0;
     const isGap = node => node?.nodeType === 1 && node.classList.contains('pg');
     // CSS zoom on an ancestor: rects come back zoomed, style lengths are unzoomed.
     const zoomOf = () => { let f = 1; for (let e = page; e; e = e.parentElement) f *= parseFloat(getComputedStyle(e).zoom) || 1; return f; };
@@ -37,12 +40,19 @@ const Pager = {
       }
       return null;
     }
+    // Top of what follows a gap (NaN if it has no box); a gap is right when that is exactly a sheet top.
+    function startOf(after) {
+      if (after.nodeType === 1) return top(after);
+      const r = document.createRange(); r.setStart(after, 0); r.setEnd(after, Math.min(1, after.length)); const q = r.getClientRects()[0];
+      return q ? y(q.top) : NaN;
+    }
+    const afterOf = g => (g.tagName === 'SPAN' ? g.nextSibling : g.nextElementSibling);
+    const endOf = g => { const a = afterOf(g); return a ? startOf(a) : NaN; };
+    const aligned = g => { const t = endOf(g); return Math.abs(t - Math.round(t / pitch) * pitch) < 1; };
     // Layout shifts a little after an insert (margins stop collapsing): correct the gap so `after` starts exactly at the next sheet top.
     function settle(g, after) {
       for (let i = 0; i < 2; i++) {
-        let t;
-        if (after.nodeType === 1) t = top(after);
-        else { const r = document.createRange(); r.setStart(after, 0); r.setEnd(after, Math.min(1, after.length)); const q = r.getClientRects()[0]; if (!q) return; t = y(q.top); }
+        const t = startOf(after); if (isNaN(t)) return;
         const d = nextTop() - t; if (Math.abs(d) < 0.5) return;
         g.style.height = Math.max(0, parseFloat(g.style.height) + d) + 'px';
       }
@@ -84,7 +94,7 @@ const Pager = {
       return true;
     }
 
-    function strip(from = 0) {
+    function unpaginate(from = 0) {
       z = zoomOf();
       const gone = [...page.querySelectorAll('.pg')].filter(g => !from || y(g.getBoundingClientRect().bottom) > from * pitch + 1), ps = new Set();
       gone.forEach(g => { ps.add(g.parentNode); g.remove(); });
@@ -115,27 +125,77 @@ const Pager = {
       return Math.max(0, Math.min(n - 1, Math.floor((y(q.top) + 2) / pitch)));
     }
 
-    function paginate() {
-      if (!pitch) return n;
-      const sel = getSelection(), keep = sel.rangeCount && page.contains(sel.anchorNode) ? sel.getRangeAt(0).cloneRange() : null;
-      strip(); k = 0;
-      // shortcut: more than one column is not paginated yet (no gaps); the columns task replaces this.
-      if (cols === 1) for (let b = page.firstElementChild, guard = 0; b && guard < 1e5; guard++) {
-        if (isGap(b)) { b = b.nextElementSibling; continue; }
-        const r = b.getBoundingClientRect(), bt = y(r.top);
-        while (bt >= nextTop()) k++;
-        if (b.classList.contains('pb')) {
-          const g = gap(nextTop() - bt, 'div'); b.after(g);
-          if (g.nextElementSibling) settle(g, g.nextElementSibling);
-          k++; b = g.nextElementSibling; continue;
-        }
-        if (y(r.bottom) <= lim()) { b = b.nextElementSibling; continue; }
-        if (breakBlock(b)) { k++; continue; }        // look at the same block again on the next sheet
-        b = b.nextElementSibling;
+    // One block of the pass: the cursor (cur on sheet k) moves on. Gaps of the previous layout from the restart point on
+    // (stale) come out only as the pass reaches their block, so an edit relays out only the blocks the pass has reached.
+    function step() {
+      const b = cur;
+      if (guard++ > 1e5) return (cur = null);
+      if (isGap(b)) { cur = b.nextElementSibling; if (stale.has(b)) b.remove(); return; }
+      const old = [...b.querySelectorAll('.pg')].filter(g => stale.has(g));
+      if (old.length) { old.forEach(g => g.remove()); b.normalize(); }
+      const r = b.getBoundingClientRect(), bt = y(r.top);
+      while (bt >= nextTop()) k++;
+      if (b.classList.contains('pb')) {
+        while (stale.has(b.nextElementSibling)) b.nextElementSibling.remove(); // the new gap must be measured against the block after it
+        const g = gap(nextTop() - bt, 'div'); b.after(g);
+        if (g.nextElementSibling) settle(g, g.nextElementSibling);
+        k++; return (cur = g.nextElementSibling);
       }
-      const last = page.lastElementChild;
-      n = last ? Math.max(1, Math.floor((y(last.getBoundingClientRect().bottom) - 1) / pitch) + 1) : 1;
+      if (y(r.bottom) <= lim()) return (cur = b.nextElementSibling);
+      if (breakBlock(b)) return k++;               // look at the same block again on the next sheet
+      cur = b.nextElementSibling;
+    }
+    const count = () => { const last = page.lastElementChild; return last ? Math.max(1, Math.floor((y(last.getBoundingClientRect().bottom) - 1) / pitch) + 1) : 1; };
+    // Nothing moved since the last finished pass: same gaps, each still ending exactly at a sheet top, and the text after the last one fits its sheet.
+    function unchanged() {
+      const gs = page.querySelectorAll('.pg'); if (pending || gs.length !== gapCount) return false;
+      let last = 0;
+      for (const g of gs) { if (!aligned(g)) return false; last = Math.round(endOf(g) / pitch); }
+      const end = page.lastElementChild;
+      return !end || y(end.getBoundingClientRect().bottom) <= last * pitch + textH + 1;
+    }
+    function cancel() { if (job) cancelIdleCallback(job); job = 0; }
+    function finish() {
+      cancel(); cur = null; stale = new Set(); n = count(); gapCount = page.querySelectorAll('.pg').length; pending = false;
+      done(n); waiters.splice(0).forEach(r => r());
+    }
+    function slice(dl) {
+      job = 0; z = zoomOf();
+      if (cur && !cur.isConnected) return paginate({ from: k, untilSheet: k }); // the document changed under the pass: restart there
+      const t = performance.now(), budget = Math.min(8, dl.timeRemaining() || 8);
+      if (cur) do step(); while (cur && performance.now() - t < budget);
+      if (cur) { n = Math.max(n, count()); job = requestIdleCallback(slice, { timeout: 200 }); } else finish();
+    }
+
+    // Keeps the gaps before sheet `from`, paginates from there through `untilSheet` now and the rest in idle slices.
+    // A new call cancels the slices and restarts no later than where they had got to.
+    function paginate({ from = 0, untilSheet = Infinity, full = false } = {}) {
+      cancel();
+      if (!pitch) return n;
+      const t0 = performance.now(), sel = getSelection(), keep = sel.rangeCount && page.contains(sel.anchorNode) ? sel.getRangeAt(0).cloneRange() : null;
+      z = zoomOf();
+      if (full) from = 0, untilSheet = Infinity;
+      if (pending && cur) from = Math.min(from, k);
+      if (cols !== 1) { unpaginate(); cur = null; } // shortcut: more than one column is not paginated yet (no gaps); the columns task replaces this.
+      else if (!full && unchanged()) cur = null;    // most keystrokes: no gap moves, so nothing in the document is touched
+      else {
+        // Restart after the last gap that ends at or before sheet `from` and still ends exactly at a sheet top.
+        const gs = [...page.querySelectorAll('.pg')];
+        let lo = 0, hi = gs.length;
+        while (lo < hi) { const m = (lo + hi) >> 1; endOf(gs[m]) <= from * pitch + 1 ? lo = m + 1 : hi = m; }
+        let i = lo - 1;
+        while (i >= 0 && !aligned(gs[i])) i--;
+        stale = new Set(gs.slice(i + 1));
+        if (i < 0) { k = 0; cur = page.firstElementChild; }
+        else { const g = gs[i], a = afterOf(g); k = Math.round(startOf(a) / pitch); cur = g.parentNode === page ? a : g; while (cur.parentNode !== page) cur = cur.parentNode; }
+        guard = 0;
+        while (cur && k <= Math.max(from, untilSheet)) step();
+      }
       if (keep && !sel.rangeCount) try { sel.addRange(keep); } catch {}
+      n = cur ? Math.max(n, count()) : count();
+      lastSyncMs = performance.now() - t0;
+      if (full) { while (cur) step(); finish(); }
+      else { pending = true; job = requestIdleCallback(slice, { timeout: 200 }); } // done() and what it does (word count) stay off the keystroke
       return n;
     }
 
@@ -143,9 +203,13 @@ const Pager = {
       geometry(g) { ({ textH, pitch, cols } = g); },
       paginate,
       pages: () => n,
+      idle: () => (pending ? new Promise(r => waiters.push(r)) : Promise.resolve()),
+      get pending() { return pending; },
+      get lastSyncMs() { return lastSyncMs; },
       get pitch() { return pitch; },
       get textH() { return textH; },
-      strip,
+      // Removes gaps (all, or those from sheet `from` on) and stops any pass in progress.
+      strip(from) { cancel(); cur = null; pending = false; waiters.splice(0).forEach(r => r()); unpaginate(from); },
       isGap,
       cleanHTML(root) { const c = root.cloneNode(true); c.querySelectorAll('.pg').forEach(g => g.remove()); c.normalize(); return c.innerHTML; },
       // root: an element, or a Selection (its text as the user sees it, without gap line breaks).

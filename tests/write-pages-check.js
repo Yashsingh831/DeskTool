@@ -66,7 +66,7 @@ window.T = {
   async settle() {
     await Promise.all([...page.querySelectorAll('img')].map(i => i.complete ? 0 : new Promise(r => { i.addEventListener('load', r, { once: true }); i.addEventListener('error', r, { once: true }); })));
     await T.frames(2);
-    if (pager.idle) await pager.idle();
+    await pager.idle();
   },
   caretAt(node, off) { page.focus(); const r = document.createRange(); r.setStart(node, off); r.collapse(true); getSelection().removeAllRanges(); getSelection().addRange(r); },
   async open(html) { load({ html }); await T.settle(); },
@@ -84,6 +84,28 @@ window.T = {
   async copyHtml(r) { page.focus(); getSelection().removeAllRanges(); getSelection().addRange(r); await T.frames(1); document.execCommand('copy'); const it = (await navigator.clipboard.read())[0]; return it.types.includes('text/html') ? (await it.getType('text/html')).text() : ''; },
   span(a, ao, b, bo) { const r = document.createRange(); r.setStart(a, ao); r.setEnd(b, bo); return r; },
   async webText() { setWeb(true); await T.settle(); const t = page.innerText; setWeb(false); await T.settle(); return t; },
+  // Caret in a text line in the middle of sheet s (else anywhere on it), scrolled to the middle of the window.
+  caretOn(s) {
+    const P = pager.pitch, H = pager.textH, w = document.createTreeWalker(page, NodeFilter.SHOW_TEXT), r = document.createRange(); let best = null;
+    while (w.nextNode()) {
+      const n = w.currentNode; if (n.length < 20) continue;
+      r.setStart(n, 10); r.setEnd(n, 11); const q = r.getClientRects()[0]; if (!q) continue;
+      const t = T.box(q).t; if (t >= s * P + H / 4 && t <= s * P + H * 3 / 4) { best = n; break; } if (!best && t >= s * P && t <= s * P + H) best = n;
+    }
+    const sc = document.getElementById('scroll'), sb = sc.getBoundingClientRect();
+    if (!best) { // one block fills the sheet: the character in the middle of it
+      sc.scrollTop += page.getBoundingClientRect().top + (s * P + H / 2) * T.zoom() - (sb.top + sb.height / 2);
+      const p = page.getBoundingClientRect(), c = document.caretRangeFromPoint(p.left + p.width / 2, sb.top + sb.height / 2);
+      T.caretAt(c.startContainer, c.startOffset); return c.startContainer;
+    }
+    T.caretAt(best, 10); r.setStart(best, 10); r.setEnd(best, 11);
+    sc.scrollTop += r.getClientRects()[0].top - (sb.top + sb.height / 2);
+    return best;
+  },
+  // Where every gap is: [sheet, tag, text offset].
+  gapList: () => [...page.querySelectorAll('.pg')].map(g => [Math.floor((T.box(g.getBoundingClientRect()).t + 2) / pager.pitch), g.tagName, T.at(g.parentNode, [...g.parentNode.childNodes].indexOf(g))]),
+  // The gaps as they are equal those of a fresh full pass.
+  fullEq() { const a = JSON.stringify(T.gapList()); pager.paginate({ full: true }); const b = JSON.stringify(T.gapList()); return a === b || a.length + ' vs ' + b.length; },
 };
 0`;
 
@@ -234,6 +256,68 @@ window.T = {
     const paged = await paras(); setWeb(true); await T.settle(); const web = await paras(); setWeb(false); await T.settle();
     return [page.querySelectorAll('.pg').length > 0, paged === web];
   })()`, [true, true]);
+
+  // Speed: after an edit only the sheets on screen are paginated at once, the rest in the background.
+  const ms = v => (typeof v === 'number' ? v.toFixed(2) + ' ms' : String(v));
+  await ev(`T.open(T.bigDoc(100))`);
+  for (const [name, s] of [['sheet 1', '0'], ['middle', 'Math.floor(pager.pages() / 2)'], ['last', 'pager.pages() - 1']]) {
+    try {
+      await ev(`(async () => { T.caretOn(${s}); await T.frames(2); })()`);
+      await typeText('x');
+      const t = await ev(`T.frames(2).then(() => pager.lastSyncMs)`); await ev('T.settle()');
+      console.log(`     lastSyncMs keystroke on ${name}: ${ms(t)}`);
+      eq(`keystroke on ${name} < 16 ms`, t < 16, true);
+    } catch (e) { fails++; console.log(`FAIL keystroke on ${name} — ${e.message.split('\n')[0]}`); }
+  }
+  await check('background result equals full pass', `T.settle().then(() => [T.textInGaps(), T.fullEq()])`, [0, true]);
+  try {
+    await ev(`(async () => { T.caretOn(0); await T.frames(2); })()`);
+    await press('Enter');
+    const [t, p] = await ev(`T.frames(2).then(() => [pager.lastSyncMs, pager.pending])`);
+    console.log(`     lastSyncMs Enter on sheet 1: ${ms(t)} (background pending after it: ${p})`);
+    await check('Enter on sheet 1 shifts all', `T.settle().then(() => [T.textInGaps(), +document.getElementById('stPages').textContent.match(/of (\\d+)/)[1] === pager.pages(), T.fullEq()])`, [0, true, true]);
+  } catch (e) { fails++; console.log(`FAIL Enter on sheet 1 shifts all — ${e.message.split('\n')[0]}`); }
+  try {
+    await ev(`(async () => { T.caretOn(0); await T.frames(2); })()`);
+    await typeText('A line of new words long enough to wrap onto one more line. ');
+    await ev(`T.frames(1).then(() => { window.__pend = pager.pending; T.caretOn(60); })`);
+    await typeText('y');
+    console.log(`     background pending at the second edit: ${await ev('__pend')}`);
+    await check('edit during background', `T.settle().then(() => [T.textInGaps(), T.fullEq()])`, [0, true]);
+  } catch (e) { fails++; console.log(`FAIL edit during background — ${e.message.split('\n')[0]}`); }
+  await check('readers wait', `(async () => {
+    const force = () => { page.firstElementChild.before(Object.assign(document.createElement('p'), { textContent: 'Pushes every page.' })); pager.paginate({ from: 0, untilSheet: 0 }); return pager.pending; };
+    const ct = pager.cleanText, ig = pager.isGap, seen = []; let first = null;
+    try {
+      pager.cleanText = r => (seen.push(pager.pending), ct(r));
+      const p1 = force(); wordCount(); document.querySelector('dialog[open]')?.close();
+      const p2 = force(); pager.isGap = g => (first ??= pager.pending, ig(g)); await T.capture(() => save('docx')); pager.isGap = ig;
+      const p3 = force(); dispatchEvent(new Event('beforeprint')); const p4 = pager.pending;
+      return [p1, seen[0], p2, first, p3, p4, T.textInGaps()];
+    } finally { pager.cleanText = ct; pager.isGap = ig; await T.settle(); }
+  })()`, [true, false, true, false, true, false, 0]);
+  try {
+    await ev(`T.open(T.bigDoc(3) + '<p>' + Array.from({ length: 8000 }, (_, i) => i % 9 ? 'lorem' : 'ipsum,').join(' ') + '</p>' + T.bigDoc(3))`);
+    const sheets = await ev(`(() => { const p = [...page.children].find(b => b.textContent.length > 30000), a = T.box(p.getBoundingClientRect()); return [Math.floor(a.t / pager.pitch), Math.floor(a.b / pager.pitch)]; })()`);
+    await ev(`(async () => { T.caretOn(${Math.floor((sheets[0] + sheets[1]) / 2)}); await T.frames(2); })()`);
+    await typeText('x');
+    const t = await ev(`T.frames(2).then(() => pager.lastSyncMs)`);
+    console.log(`     lastSyncMs keystroke in a ${sheets[1] - sheets[0] + 1}-sheet paragraph: ${ms(t)}${t < 16 ? '' : ' (over 16 ms: measured, not a failure)'}`);
+    await check('keystroke in a 10-sheet paragraph: result', `T.settle().then(() => [T.textInGaps(), T.fullEq()])`, [0, true]);
+  } catch (e) { fails++; console.log(`FAIL keystroke in a 10-sheet paragraph — ${e.message.split('\n')[0]}`); }
+  // How much one Ctrl+Z takes back after typing "hello world" key by key, mid-sheet (Web layout shows the browser's own grouping).
+  for (const web of [true, false]) {
+    try {
+      await ev(`(async () => { await T.open(T.bigDoc(10)); setWeb(${web}); await T.settle(); const calm = b => b && !pager.isGap(b) && !b.querySelector('.pg'), b = [...page.children].find(b => b.tagName === 'P' && b.firstChild?.nodeType === 3 && b.firstChild.length > 20 && calm(b) && calm(b.previousElementSibling) && calm(b.nextElementSibling) && T.box(b.getBoundingClientRect()).t > pager.pitch); T.caretAt(b.firstChild, 10); b.scrollIntoView({ block: 'center' }); await T.frames(2); window.__before = pager.cleanHTML(page); window.__len = T.txt().length; })()`);
+      for (const c of 'hello world') { await press(c); await ev('T.settle()'); }
+      const typed = await ev('T.txt().length - __len');
+      await press('z', 1, CTRL); const undone = await ev('T.settle().then(() => __len + 11 - T.txt().length)');
+      const left = (await ev('pager.cleanHTML(page) === __before')) ? 0 : await undoTo(11);
+      console.log(`     undo groups typing (${web ? 'Web' : 'Print'} layout): one Ctrl+Z undid ${undone} of ${typed} typed characters`);
+      if (!web) { eq('undo groups typing', undone > 1, true); eq('undo groups typing: undo restores exactly', left !== -1, true); }
+      if (web) await ev('setWeb(false)');
+    } catch (e) { fails++; console.log(`FAIL undo groups typing — ${e.message.split('\n')[0]}`); }
+  }
 
   console.log(fails ? `\n${fails} FAILED` : '\nall write pages checks OK');
   process.exit(fails ? 1 : 0);
