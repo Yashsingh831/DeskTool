@@ -16,16 +16,27 @@
   #comments .c { border: 1px solid #d0d7de; border-left: 3px solid #e3b341; border-radius: 4px; padding: 6px 8px; margin-bottom: 8px; cursor: pointer; }
   #comments .c small { color: #57606a; display: block; }
   #comments .c button { float: right; border: none; background: none; cursor: pointer; color: #57606a; }
-  #scroll { flex: 1; overflow: auto; padding: 24px 0 40px; }
+  #scroll { flex: 1; overflow: auto; padding: 24px 0 40px; overflow-anchor: none; } /* gaps inserted above the view must not scroll it */
   #sheet { position: relative; margin: 0 auto; background: var(--pagecolor, #fff); box-shadow: 0 1px 4px rgba(0,0,0,.18); }
-  #sheet.bordered::after { content: ''; position: absolute; inset: 1.2cm; border: 2px solid #444; pointer-events: none; }
+  #sheets { position: absolute; top: 0; left: 0; right: 0; }
+  .sheet { position: absolute; left: 0; right: 0; height: var(--ph); background: var(--pagecolor, #fff); box-shadow: 0 1px 4px rgba(0,0,0,.18); }
+  @media screen {
+    body:not(.web) #sheet { background: none; box-shadow: none; }
+    body:not(.web) #ftr { top: calc(var(--ph) - var(--mt) / 2 - .6em); bottom: auto; }
+    body:not(.web) #wm { bottom: auto; height: var(--ph); }
+  }
+  body.web #sheets { display: none; }
+  #sheet.bordered .sheet::after, body.web #sheet.bordered::after { content: ''; position: absolute; inset: 1.2cm; border: 2px solid #444; pointer-events: none; }
   #hdr, #ftr { position: absolute; left: var(--m); right: var(--m); font-size: 10pt; color: #555; outline: none; min-height: 1.2em; }
   #hdr { top: calc(var(--mt) / 2 - .6em); } #ftr { bottom: calc(var(--mt) / 2 - .6em); }
   #hdr:empty::before { content: 'Header'; opacity: .3; } #ftr:empty::before { content: 'Footer'; opacity: .3; }
   #sheet.nohf #hdr, #sheet.nohf #ftr { display: none; }
   #wm { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; overflow: hidden; }
   #wm span { transform: rotate(-40deg); font-size: 80pt; font-weight: 700; color: rgba(0,0,0,.07); white-space: nowrap; }
-  #page { position: relative; outline: none; font: 11pt/1.15 var(--body, Calibri, Carlito, "Segoe UI", sans-serif); min-height: 100%; }
+  #page { position: relative; display: flow-root; outline: none; font: 11pt/1.15 var(--body, Calibri, Carlito, "Segoe UI", sans-serif); }
+  .pg { display: block; user-select: none; }
+  tr.pg td { border: none !important; padding: 0 !important; }
+  #page.nogaps .pg { display: none; }
   #page p { margin: 0 0 8pt; }
   #page h1, #page h2, #page h3, #page h4 { font-family: var(--head, inherit); color: #2b579a; margin: 12pt 0 6pt; font-weight: 600; }
   #page h1 { font-size: 16pt; } #page h2 { font-size: 13pt; } #page h3 { font-size: 12pt; color: #1f3763; }
@@ -55,8 +66,9 @@
     main { display: block; } #nav, #comments { display: none !important; }
     #scroll { padding: 0; overflow: visible; }
     #sheet { box-shadow: none; width: auto !important; min-height: 0 !important; padding: 0 !important; zoom: 1 !important; }
+    #sheets, #page .pg { display: none !important; } /* shortcut: print ignores sheets until the print task */
     #hdr { position: fixed; top: -1.2cm; left: 0; right: 0; } #ftr { position: fixed; bottom: -1.2cm; left: 0; right: 0; }
-    #hdr:empty, #ftr:empty, #sheet.bordered::after { display: none; }
+    #hdr:empty, #ftr:empty { display: none; }
     #wm { position: fixed; }
     #page .pb { border: none; break-after: page; margin: 0; } #page .pb::after { display: none; }
     #page .cmt { background: none; border: none; }
@@ -80,6 +92,7 @@
   <aside id="nav"><h4>Navigation</h4><div id="navList"></div></aside>
   <div id="scroll">
     <div id="sheet">
+      <div id="sheets"></div>
       <div id="hdr" contenteditable="true"></div>
       <div id="wm"><span></span></div>
       <div id="page" contenteditable="true" spellcheck="true"></div>
@@ -95,6 +108,7 @@
 </div>
 
 <script src="common.js"></script>
+<script src="pager.js"></script>
 <script>
 const KEY = 'desk.write';
 const page = document.getElementById('page'), sheetEl = document.getElementById('sheet'), hdr = document.getElementById('hdr'), ftr = document.getElementById('ftr');
@@ -112,7 +126,7 @@ document.addEventListener('selectionchange', () => {
   if (s.rangeCount && [page, hdr, ftr].some(el => el.contains(s.anchorNode))) {
     savedRange = s.getRangeAt(0).cloneRange();
     lastEditable = [page, hdr, ftr].find(el => el.contains(s.anchorNode));
-    updateState();
+    updateState(); showPage();
   }
 });
 function restoreSel() {
@@ -179,21 +193,19 @@ function changed() {
   if (!layout) return;
   const text = page.innerText.trim();
   const words = text ? text.split(/\s+/).length : 0;
-  const usable = (pageDims()[1] - 2 * MARGINS[layout.margin][0]) * CM;
-  const pages = Math.max(1, Math.ceil(page.scrollHeight / usable)) + page.querySelectorAll('.pb').length;
-  document.getElementById('stPages').textContent = `About ${pages} page${pages > 1 ? 's' : ''}`;
+  repaginate();
   document.getElementById('stWords').textContent = `${words} words`;
   renderNav(); renderComments();
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
-    try { localStorage.setItem(KEY, JSON.stringify({ name: docname.value, html: page.innerHTML, header: hdr.innerHTML, footer: ftr.innerHTML, layout })); document.getElementById('saved').textContent = 'Saved on this computer'; }
+    try { localStorage.setItem(KEY, JSON.stringify({ name: docname.value, html: pager.cleanHTML(page), header: hdr.innerHTML, footer: ftr.innerHTML, layout })); document.getElementById('saved').textContent = 'Saved on this computer'; }
     catch { document.getElementById('saved').textContent = 'Too large to autosave — use File › Save'; }
   }, 600);
 }
 
 function applyLayout() {
   const [w, h] = pageDims(), [mt, ms] = MARGINS[layout.margin];
-  sheetEl.style.width = w + 'cm'; sheetEl.style.minHeight = h + 'cm';
+  sheetEl.style.width = w + 'cm'; sheetEl.style.setProperty('--ph', h + 'cm');
   sheetEl.style.padding = `${mt}cm ${ms}cm`;
   sheetEl.style.setProperty('--m', ms + 'cm'); sheetEl.style.setProperty('--mt', mt + 'cm');
   sheetEl.style.setProperty('--pagecolor', layout.pageColor);
@@ -204,8 +216,38 @@ function applyLayout() {
   sheetEl.style.setProperty('--body', body); sheetEl.style.setProperty('--head', head);
   document.querySelector('#wm span').textContent = layout.watermark;
   document.getElementById('pagecss').textContent = `@page { size: ${layout.size} ${layout.orient}; margin: ${mt}cm ${ms}cm; }`;
+  pager.geometry({ textH: (h - 2 * mt) * CM, pitch: h * CM + SHEET_GAP, cols: layout.cols, colGap: 1.25 * CM });
+  repaginate({ full: true });
   changed();
 }
+
+/* ---------- sheets ---------- */
+const SHEET_GAP = 24, pager = Pager.create(page);
+let pageFrame = 0;
+// One pagination per animation frame, however many edits asked for it.
+function repaginate(opts = {}) {
+  if (pageFrame) return;
+  pageFrame = requestAnimationFrame(() => {
+    pageFrame = 0;
+    if (document.body.classList.contains('web')) { pager.strip(); renderSheets(0); }
+    else renderSheets(pager.paginate({ full: true })); // full pass until incremental pagination exists
+    showPage();
+  });
+}
+function renderSheets(n) {
+  const box = document.getElementById('sheets');
+  while (box.children.length < n) box.appendChild(document.createElement('div')).className = 'sheet';
+  while (box.children.length > n) box.lastChild.remove();
+  [...box.children].forEach((s, i) => (s.style.top = i * pager.pitch + 'px'));
+  sheetEl.style.minHeight = n ? n * pager.pitch - SHEET_GAP + 'px' : '';
+}
+function showPage() {
+  const st = document.getElementById('stPages');
+  if (document.body.classList.contains('web')) return (st.textContent = '');
+  const s = getSelection(), at = s.rangeCount && page.contains(s.anchorNode) ? pager.sheetOf(s.anchorNode, s.anchorOffset) : 0;
+  st.textContent = `Page ${at + 1} of ${pager.pages()}`;
+}
+function setWeb(on) { document.body.classList.toggle('web', on); repaginate({ full: true }); }
 function setLayout(k, v) { layout[k] = v; applyLayout(); }
 
 function load(d) {
@@ -426,7 +468,7 @@ function save(kind) {
 }
 
 /* ---------- view ---------- */
-function setZoom(z) { z = Math.max(50, Math.min(200, z)); sheetEl.style.zoom = z / 100; document.getElementById('zoom').value = z; document.getElementById('zoomPct').textContent = z + '%'; }
+function setZoom(z) { z = Math.max(50, Math.min(200, z)); sheetEl.style.zoom = z / 100; document.getElementById('zoom').value = z; document.getElementById('zoomPct').textContent = z + '%'; repaginate({ full: true }); }
 function toggleRead() { const on = document.body.classList.toggle('read'); page.contentEditable = hdr.contentEditable = ftr.contentEditable = String(!on); renderComments(); }
 function toggleNav() { const n = document.getElementById('nav'); n.style.display = n.style.display === 'block' ? 'none' : 'block'; renderNav(); }
 function readAloud() {
@@ -435,7 +477,7 @@ function readAloud() {
 }
 function wordCount() {
   const t = page.innerText, words = t.trim() ? t.trim().split(/\s+/).length : 0;
-  say('Word count', `${document.getElementById('stPages').textContent}\nWords: ${words}\nCharacters (with spaces): ${t.length}\nCharacters (no spaces): ${t.replace(/\s/g, '').length}\nParagraphs: ${page.querySelectorAll('p,li,h1,h2,h3,h4').length}`);
+  say('Word count', `Pages: ${pager.pages()}\nWords: ${words}\nCharacters (with spaces): ${t.length}\nCharacters (no spaces): ${t.replace(/\s/g, '').length}\nParagraphs: ${page.querySelectorAll('p,li,h1,h2,h3,h4').length}`);
 }
 
 /* ---------- ribbon ---------- */
@@ -565,8 +607,8 @@ const ribbon = buildRibbon(document.getElementById('ribbon'), [
   { name: 'View', groups: [
     { name: 'Views', items: [
       { label: 'Read mode', icon: '📖', big: true, on: toggleRead },
-      { label: 'Print layout', icon: '📄', big: true, on: () => document.body.classList.remove('web') },
-      { label: 'Web layout', icon: '🌐', big: true, on: () => document.body.classList.add('web') },
+      { label: 'Print layout', icon: '📄', big: true, on: () => setWeb(false) },
+      { label: 'Web layout', icon: '🌐', big: true, on: () => setWeb(true) },
     ] },
     { name: 'Show', items: [{ label: 'Navigation', icon: '☰', big: true, title: 'Navigation pane with your headings', on: toggleNav }] },
     { name: 'Zoom', items: [
@@ -589,6 +631,8 @@ document.getElementById('ribbon').addEventListener('tabchange', updateState);
 
 /* ---------- events ---------- */
 [page, hdr, ftr].forEach(el => el.addEventListener('input', changed));
+page.addEventListener('load', () => repaginate({ full: true }), true); // images change height when they finish loading
+document.fonts.addEventListener('loadingdone', () => repaginate({ full: true }));
 docname.addEventListener('input', changed);
 document.getElementById('qaSave').onclick = () => save('docx');
 document.getElementById('qaUndo').onclick = () => exec('undo');
