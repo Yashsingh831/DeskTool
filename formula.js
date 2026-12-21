@@ -228,24 +228,30 @@
   // Single-sheet engine: a workbook with one unnamed sheet.
   const createSheet = getRaw => createBook((s, id) => (s === '' ? getRaw(id) ?? '' : undefined)).forSheet(() => '');
 
-  // Rewrites cell references in a formula. fn(col, row, absCol, absRow, part) returns [col, row] or null (#REF!).
-  // part is 'one', 'start' or 'end' (of a range). Text inside quotes is left alone.
-  function mapRefs(raw, fn) {
+  // Rewrites cell references in a formula. fn(col, row, absCol, absRow, part, sheet) returns [col, row] or null (#REF!).
+  // part is 'one', 'start' or 'end' (of a range); sheet is the unquoted Sheet! prefix or null. Text inside quotes is left alone.
+  // A prefixed ref keeps its prefix as written unless pre(sheet) returns a replacement (prefix text incl. the "!").
+  // Prefix syntax mirrors compile(): 'quoted'! or Plain! (not glued to a preceding word).
+  function mapRefs(raw, fn, pre) {
     if (typeof raw !== 'string' || raw[0] !== '=') return raw;
-    const ref = (dc, c, dr, r, part) => { const res = fn(colNum(c), +r, !!dc, !!dr, part); return res ? `${dc}${colName(res[0])}${dr}${res[1]}` : null; };
-    return raw.split(/("(?:[^"]|"")*")/).map((seg, i) => (i % 2 ? seg : seg.replace(
-      /(?<![A-Za-z0-9_.])(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?::(\$?)([A-Za-z]{1,3})(\$?)(\d+))?(?![A-Za-z0-9_(])/g,
-      (m, d1, c1, e1, r1, d2, c2, e2, r2) => {
-        if (!c2) return ref(d1, c1, e1, r1, 'one') ?? '#REF!';
-        const a = ref(d1, c1, e1, r1, 'start'), b = ref(d2, c2, e2, r2, 'end');
-        return a && b ? `${a}:${b}` : '#REF!';
-      }))).join('');
+    return raw.replace(
+      /"(?:[^"]|"")*"|((?:'((?:[^']|'')+)'|(?<![\w.])([A-Za-z_][A-Za-z0-9_.]*))!)?(?<![A-Za-z0-9_.])(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?::(\$?)([A-Za-z]{1,3})(\$?)(\d+))?(?![A-Za-z0-9_(])/g,
+      (m, pfx, q, bare, d1, c1, e1, r1, d2, c2, e2, r2) => {
+        if (c1 === undefined) return m;
+        const sheet = q !== undefined ? q.replace(/''/g, "'") : bare ?? null;
+        const ref = (dc, c, dr, r, part) => { const res = fn(colNum(c), +r, !!dc, !!dr, part, sheet); return res ? `${dc}${colName(res[0])}${dr}${res[1]}` : null; };
+        const head = pfx === undefined ? '' : (pre && pre(sheet)) ?? pfx;
+        const a = ref(d1, c1, e1, r1, c2 ? 'start' : 'one'), b = c2 ? ref(d2, c2, e2, r2, 'end') : a;
+        return a && b ? head + (c2 ? `${a}:${b}` : a) : '#REF!';
+      });
   }
   // Copying a formula by (dc, dr): relative refs move, $ refs stay.
   const shiftFormula = (raw, dc, dr) => mapRefs(raw, (c, r, ac, ar) => { const nc = ac ? c : c + dc, nr = ar ? r : r + dr; return nc < 1 || nr < 1 ? null : [nc, nr]; });
   // Inserting (n > 0) or deleting (n < 0) rows/columns at index `at`. axis: 'row' | 'col'.
-  function insertShift(raw, axis, at, n) {
-    return mapRefs(raw, (c, r, _ac, _ar, part) => {
+  // With target, only refs to that sheet shift (a ref's sheet is its prefix, else home); without, only unprefixed refs do.
+  function insertShift(raw, axis, at, n, home, target) {
+    return mapRefs(raw, (c, r, _ac, _ar, part, sheet) => {
+      if (target === undefined ? sheet !== null : (sheet ?? home ?? '').toLowerCase() !== target.toLowerCase()) return [c, r];
       let v = axis === 'row' ? r : c;
       if (n > 0) { if (v >= at) v += n; }
       else if (v >= at - n) v += n;
@@ -253,7 +259,11 @@
       return axis === 'row' ? [c, v] : [v, r];
     });
   }
+  const quoteSheet = name => (/^[A-Za-z_][A-Za-z0-9_.]*$/.test(name) && !/^[A-Za-z]{1,3}\d+$/.test(name) ? name : `'${name.replace(/'/g, "''")}'`);
+  const sameSheet = (a, b) => a !== null && a.toLowerCase() === b.toLowerCase();
+  const renameSheetRefs = (raw, oldName, newName) => mapRefs(raw, (c, r) => [c, r], s => (sameSheet(s, oldName) ? quoteSheet(newName) + '!' : undefined));
+  const deleteSheetRefs = (raw, name) => mapRefs(raw, (c, r, _a, _b, _p, s) => (sameSheet(s, name) ? null : [c, r]));
 
-  const api = { createSheet, createBook, colName, colNum, splitId, mapRefs, shiftFormula, insertShift, fmtDate, toSerial, FUNCTIONS: Object.keys(FN).concat(Object.keys(LAZY)).sort() };
+  const api = { createSheet, createBook, colName, colNum, splitId, mapRefs, shiftFormula, insertShift, quoteSheet, renameSheetRefs, deleteSheetRefs, fmtDate, toSerial, FUNCTIONS: Object.keys(FN).concat(Object.keys(LAZY)).sort() };
   if (typeof module !== 'undefined') module.exports = api; else root.Formula = api;
 })(this);

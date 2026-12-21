@@ -69,4 +69,17 @@ bookData.S2.A1 = '9'; b2.reset();
 assert.strictEqual(b2.forSheet(() => 'S1').display('A1'), '9');
 // the old single-sheet API rejects qualified refs
 assert.strictEqual(F.createSheet(id => ({ A1: '=Other!B1' })[id] ?? '').display('A1'), '#REF!');
+// reference rewriting across sheets
+assert.strictEqual(F.quoteSheet('Sheet2'), 'Sheet2');
+assert.strictEqual(F.quoteSheet('Q1 Sales'), "'Q1 Sales'");
+assert.strictEqual(F.quoteSheet("Bob's Q1"), "'Bob''s Q1'");
+assert.strictEqual(F.quoteSheet('A1'), "'A1'");
+assert.strictEqual(F.shiftFormula('=Sheet2!A1+$B$2+Sheet2!$C3', 1, 1), '=Sheet2!B2+$B$2+Sheet2!$C4');
+assert.strictEqual(F.renameSheetRefs("=sheet2!A1+'Sheet2'!B2:B3+A1", 'Sheet2', "Bob's Q1"), "='Bob''s Q1'!A1+'Bob''s Q1'!B2:B3+A1");
+assert.strictEqual(F.renameSheetRefs('="Sheet2!A1"&Sheet2!A1', 'Sheet2', 'Data'), '="Sheet2!A1"&Data!A1');
+assert.strictEqual(F.deleteSheetRefs('=Sheet2!A1+SUM(Sheet2!B1:B3)+A1', 'Sheet2'), '=#REF!+SUM(#REF!)+A1');
+assert.strictEqual(F.insertShift('=A3+Sheet2!A3', 'row', 2, 2, 'Sheet1', 'Sheet2'), '=A3+Sheet2!A5');
+assert.strictEqual(F.insertShift('=A3+Sheet1!A3', 'row', 2, 2, 'Sheet2', 'Sheet2'), '=A5+Sheet1!A3');
+assert.strictEqual(F.insertShift('=A3+Sheet2!A3', 'row', 2, 2), '=A5+Sheet2!A3');
+assert.strictEqual(F.insertShift('=Sheet2!A2', 'row', 2, -1, 'Sheet1', 'Sheet2'), '=#REF!');
 console.log('formula tests passed');
