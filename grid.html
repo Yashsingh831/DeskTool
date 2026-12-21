@@ -1075,6 +1075,10 @@ async function save(kind) {
     $('saved').textContent = 'Saved to Downloads';
   }
 }
+// Chart x/y are #area px, headers included; the drawing anchor counts from A1's corner.
+// Measured from B2/B3, never frozen (sticky cells report scrolled offsets).
+// shortcut: wrong if row 2 or 3 is hidden by a filter; upgrade if that matters.
+function chartOrigin() { const B2 = cellEl.B2, rowH = cellEl.B3.offsetTop - B2.offsetTop; return { x0: B2.offsetLeft - (S().colW[1] || DEFW), y0: B2.offsetTop - rowH, rowH }; }
 // The whole .xlsx save: SheetJS writes cells, XlsxCharts adds the charts.
 async function xlsxBytes() {
   await loadScript(SHEETJS); await loadScript(JSZIPLIB);
@@ -1096,10 +1100,7 @@ async function xlsxBytes() {
     if (s.filter) ws['!autofilter'] = { ref: s.filter.range };
     XLSX.utils.book_append_sheet(wb, ws, s.name.slice(0, 31));
   });
-  // Chart x/y are #area px, headers included; the drawing anchor counts from A1's corner.
-  // Measured from B2/B3, never frozen (sticky cells report scrolled offsets).
-  // shortcut: wrong if row 2 or 3 is hidden by a filter; upgrade if that matters.
-  const B2 = cellEl.B2, rowH = cellEl.B3.offsetTop - B2.offsetTop, x0 = B2.offsetLeft - (S().colW[1] || DEFW), y0 = B2.offsetTop - rowH;
+  const { x0, y0, rowH } = chartOrigin();
   const sheets = book.sheets.map(s => {
     const eng = bookEngine.forSheet(() => s.name);
     return { name: s.name.slice(0, 31), charts: s.charts.map(ch => { const { cats, series, refs } = chartData(ch, eng); return { ch: { ...ch, x: ch.x - x0, y: ch.y - y0 }, data: { cats, series: series.map(x => ({ name: x.name, values: x.vals })) }, refs }; }) };
@@ -1122,6 +1123,10 @@ function parseCsv(text) {
 async function openBook() {
   finishAway();
   const f = await pickFile('.xlsx,.xlsm,.xls,.ods,.csv,.json', 'buffer');
+  return openBuffer(f.name, f.buffer);
+}
+async function openBuffer(name, buffer) {
+  const f = { name, buffer };
   try {
     let sheets;
     if (/\.json$/i.test(f.name)) { const nb = JSON.parse(new TextDecoder().decode(f.buffer)); if (!Array.isArray(nb.sheets)) throw new Error('This is not a Grid file.'); sheets = nb.sheets.map(s => ({ ...blankSheet(String(s.name || 'Sheet')), ...s, charts: Array.isArray(s.charts) ? s.charts : [] })); }
@@ -1131,7 +1136,7 @@ async function openBook() {
       sheets = [s];
     } else {
       await loadScript(SHEETJS);
-      const wb = XLSX.read(f.buffer, { cellNF: true, cellFormula: true });
+      const wb = XLSX.read(f.buffer, { cellNF: true, cellFormula: true, cellStyles: true }); // cellStyles: SheetJS reads column widths only with it
       let skipped = false;
       sheets = wb.SheetNames.map(n => {
         const ws = wb.Sheets[n], s = blankSheet(n);
@@ -1155,6 +1160,13 @@ async function openBook() {
         return s;
       });
       if (skipped) say('Open', `Part of this workbook is outside Grid's ${colName(COLS)}${ROWS} area and was not loaded.`);
+      if (/\.xls[xm]$/i.test(f.name)) {
+        await loadScript(JSZIPLIB);
+        const o = chartOrigin(), r = await XlsxCharts.read(new Uint8Array(f.buffer), { colW: (i, c) => sheets[i]?.colW[c] || DEFW, rowH: o.rowH });
+        r.bySheet.forEach((cs, i) => { if (sheets[i]) sheets[i].charts = cs.map(ch => ({ ...ch, x: ch.x + o.x0, y: ch.y + o.y0 })); });
+        const n = r.skipped.length;
+        if (n) say('Open', `${n} chart${n > 1 ? 's were' : ' was'} not opened: ${[...new Set(r.skipped)].join('; ')}.`);
+      }
     }
     snapshot();
     book = { ...blankBook(), name: baseName(f.name), sheets };

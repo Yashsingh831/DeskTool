@@ -81,5 +81,65 @@ const XlsxCharts = (() => {
     return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
   }
 
-  return { write };
+  /* ---------- read ---------- */
+  const dom = s => new DOMParser().parseFromString(s, 'application/xml');
+  const all = (el, name) => [...el.getElementsByTagNameNS('*', name)];
+  const kid = (el, name) => [...el.children].find(e => e.localName === name);
+  const val = (el, name) => all(el, name)[0]?.getAttribute('val') || '';
+  // A part's relationships: id -> { type, path }, targets resolved against the part's folder.
+  async function relsOf(zip, part) {
+    const dir = part.replace(/[^/]*$/, ''), x = await zip.file(dir + '_rels/' + part.slice(dir.length) + '.rels')?.async('string'), out = {};
+    if (x) for (const r of all(dom(x), 'Relationship')) out[r.getAttribute('Id')] = { type: r.getAttribute('Type').split('/').pop(), path: decodeURIComponent(new URL(r.getAttribute('Target'), 'http://x/' + dir).pathname.slice(1)) };
+    return out;
+  }
+  // "'Bob''s Q1'!$A$2:$A$7" -> ["Bob's Q1", 'A2:A7']; null for anything that isn't one sheet-qualified range.
+  const splitRef = f => { const m = f.trim().match(/^(?:'((?:[^']|'')+)'|([^'!]+))!(\$?[A-Z]+\$?\d+(?::\$?[A-Z]+\$?\d+)?)$/i); return m && [m[1] ? m[1].replace(/''/g, "'") : m[2], m[3].replace(/\$/g, '').toUpperCase()]; };
+  const TYPES = { lineChart: 'line', line3DChart: 'line', stockChart: 'line', areaChart: 'area', area3DChart: 'area', scatterChart: 'scatter', bubbleChart: 'scatter', pieChart: 'pie', pie3DChart: 'pie', ofPieChart: 'pie', doughnutChart: 'doughnut' };
+  // A Grid chart (without position) from a chart part, or a string saying why it can't be one.
+  function chartOf(doc, sheetName) {
+    const plot = all(doc, 'plotArea')[0], kind = plot && [...plot.children].find(e => /Chart$/.test(e.localName));
+    if (!kind) return 'it has no data';
+    const sers = all(kind, 'ser');
+    if (!sers.length || !sers.every(s => [...s.children].some(c => /^(val|yVal)$/.test(c.localName) && all(c, 'f').length))) return 'its data is not cell ranges';
+    const refs = all(kind, 'f').map(f => splitRef(f.textContent));
+    if (refs.some(r => !r)) return 'its data is not cell ranges';
+    if (refs.some(r => r[0].toLowerCase() !== sheetName.toLowerCase())) return 'its data is on another sheet';
+    // XLSX (SheetJS) is loaded whenever an .xlsx is opened.
+    const box = refs.map(r => XLSX.utils.decode_range(r[1])).reduce((a, b) => ({ s: { c: Math.min(a.s.c, b.s.c), r: Math.min(a.s.r, b.s.r) }, e: { c: Math.max(a.e.c, b.e.c), r: Math.max(a.e.r, b.e.r) } }));
+    const bar = /^bar(3D)?Chart$/.test(kind.localName);
+    const type = bar ? (val(kind, 'barDir') === 'bar' ? 'bar' : /stacked/i.test(val(kind, 'grouping')) ? 'stacked' : 'col') : TYPES[kind.localName] || 'col';
+    const t = kid(plot.parentNode, 'title');
+    return { type, range: XLSX.utils.encode_range(box), title: t ? (all(t, 't').length ? all(t, 't') : all(t, 'v')).map(e => e.textContent).join('') : '' };
+  }
+
+  async function read(bytes, geom) {
+    const zip = await JSZip.loadAsync(bytes), bySheet = [], skipped = [];
+    const text = p => zip.file(p)?.async('string');
+    const wbPath = Object.values(await relsOf(zip, '')).find(r => r.type === 'officeDocument')?.path || 'xl/workbook.xml', wbXml = await text(wbPath);
+    if (!wbXml) return { bySheet, skipped };
+    const wbRels = await relsOf(zip, wbPath);
+    for (const [si, sh] of all(dom(wbXml), 'sheet').entries()) {
+      const out = bySheet[si] = [], path = wbRels[sh.getAttributeNS(NS_R, 'id')]?.path;
+      if (!path) continue;
+      for (const d of Object.values(await relsOf(zip, path)).filter(r => r.type === 'drawing')) {
+        const dx = await text(d.path), drels = await relsOf(zip, d.path);
+        if (dx) for (const a of dom(dx).documentElement.children) {
+          const c = all(a, 'chart')[0];
+          if (!c) continue; // a picture or shape
+          try {
+            const ch = chartOf(dom(await text(drels[c.getAttributeNS(NS_R, 'id')].path)), sh.getAttribute('name'));
+            if (typeof ch === 'string') { skipped.push(ch); continue; }
+            // Anchor cell + offset -> px from A1's corner (inverse of anchor()).
+            const pt = p => { let x = +kid(p, 'colOff').textContent / EMU; for (let i = 0; i < +kid(p, 'col').textContent; i++) x += geom.colW(si, i + 1); return [x, +kid(p, 'row').textContent * geom.rowH + +kid(p, 'rowOff').textContent / EMU]; };
+            const pos = kid(a, 'pos'), ext = kid(a, 'ext'), [x, y] = kid(a, 'from') ? pt(kid(a, 'from')) : [pos.getAttribute('x') / EMU, pos.getAttribute('y') / EMU];
+            const [x2, y2] = kid(a, 'to') ? pt(kid(a, 'to')) : [x + ext.getAttribute('cx') / EMU, y + ext.getAttribute('cy') / EMU];
+            out.push({ ...ch, x: Math.round(x), y: Math.round(y), w: Math.round(x2 - x), h: Math.round(y2 - y) });
+          } catch { skipped.push('it could not be read'); }
+        }
+      }
+    }
+    return { bySheet, skipped };
+  }
+
+  return { write, read };
 })();

@@ -103,7 +103,51 @@ const TYPES = { col: 'barChart', stacked: 'barChart', bar: 'barChart', line: 'li
     eq('frozen and scrolled: same anchor', all(from, />(\d+)</g).map(Number), [3, (300 - 44 - 100 - 72 - 72) * 9525, 0, 9 * 9525]);
   });
 
-  await ev(`wrap.scrollTop = 0; wrap.scrollLeft = 0; undoStack.length = 0; redoStack.length = 0; book = blankBook(); useSheet(0); changed(); 0`);
+  await ev(`wrap.scrollTop = 0; wrap.scrollLeft = 0; 0`);
+
+  // Reading back: save with xlsxBytes(), optionally edit the zip, reopen with openBuffer.
+  const reopen = (edit = '') => ev(`(async () => {
+    const said = [], ask0 = window.ask; window.ask = async (t, f, o) => { said.push(o?.message); return null; }; // records say() text, no dialog
+    let bytes = await xlsxBytes();
+    ${edit ? `const z = await JSZip.loadAsync(bytes); await (${edit})(z); bytes = await z.generateAsync({ type: 'uint8array' });` : ''}
+    const { skipped } = await XlsxCharts.read(bytes, { colW: () => 72, rowH: 21 });
+    try { await openBuffer('t.xlsx', bytes); } finally { window.ask = ask0; }
+    const msg = said.join('|');
+    return { charts: book.sheets.map(s => s.charts), cells: book.sheets.map(s => s.cells), skipped, msg };
+  })()`);
+  const shape = cs => cs.map(c => [c.type, c.title, c.range, c.x, c.y, c.w, c.h]);
+  const like = (got, want) => got.map((c, i) => [c.type, c.title, c.range, ...['x', 'y', 'w', 'h'].map(k => Math.abs(c[k] - want[i]?.[k]) <= 2 ? want[i][k] : c[k])]);
+  const roundTrip = async (name, sheet) => { await setBook([sheet]); const { charts } = await reopen(); eq(name, like(charts[0], sheet.charts), shape(sheet.charts)); };
+  const eight = Object.keys(TYPES).map(chart);
+
+  await check('round trip', () => roundTrip('round trip: 8 charts, type/title/range, x/y/w/h within 2 px', { name: 'Sheet1', cells: table, charts: eight }));
+  await check('plain numbers round trip', () => roundTrip('plain numbers round trip', { name: 'Sheet1', cells: { B2: '1', C2: '2', B3: '3', C3: '4', B4: '5', C4: '6' }, charts: [{ type: 'col', range: 'B2:C4', x: 400, y: 50, w: 300, h: 200, title: '' }] }));
+  await check('position with custom widths', () => roundTrip('position with custom widths', { name: 'Sheet1', cells: table, colW: { 1: 150, 2: 150, 3: 150 }, charts: [{ ...chart('col'), x: 44 + 450 + 72 + 10 }] }));
+  await check('quoted sheet name', () => roundTrip("quoted sheet name: round trip on Bob's Q1", { name: "Bob's Q1", cells: table, charts: [chart('line'), chart('pie', 1)] }));
+
+  await check('foreign types', async () => {
+    await setBook([{ name: 'Sheet1', cells: table, charts: eight }]);
+    const { charts } = await reopen(`async z => {
+      const ed = async (n, a, b) => z.file(n, (await z.file(n).async('string')).split(a).join(b));
+      await ed('xl/charts/chart1.xml', 'c:barChart>', 'c:bar3DChart>');
+      await ed('xl/charts/chart3.xml', 'c:barChart>', 'c:radarChart>');
+    }`);
+    eq('foreign types: bar3D -> col, radar -> col', charts[0].map(c => c.type), ['col', 'stacked', 'col', 'line', 'area', 'scatter', 'pie', 'doughnut']);
+  });
+
+  await check('other-sheet chart skipped', async () => {
+    await setBook([{ name: 'Sheet1', cells: table, charts: eight }]);
+    const r = await reopen(`async z => z.file('xl/charts/chart2.xml', (await z.file('xl/charts/chart2.xml').async('string')).split("'Sheet1'!").join("'Sheet2'!"))`);
+    eq('other-sheet chart skipped: others open, 1 skipped, message', [r.charts[0].map(c => c.type), r.skipped.length, r.msg.includes('1 chart')], [Object.keys(TYPES).filter(t => t !== 'stacked'), 1, true]);
+  });
+
+  await check('.xlsx without charts still opens', async () => {
+    await setBook([{ name: 'Sheet1', cells: { ...table, D2: '=B2+C2' } }]);
+    const r = await reopen();
+    eq('.xlsx without charts still opens', [r.charts, r.cells[0].B2, r.cells[0].A3, r.cells[0].D2, r.skipped, r.msg], [[[]], '10', 'Feb', '=B2+C2', [], '']);
+  });
+
+  await ev(`undoStack.length = 0; redoStack.length = 0; book = blankBook(); useSheet(0); changed(); 0`);
   console.log(fails ? `\n${fails} FAILED` : '\nall xlsx chart checks OK');
   process.exit(fails ? 1 : 0);
 })().catch(e => { console.log('FAIL ' + e.message); process.exit(1); });
