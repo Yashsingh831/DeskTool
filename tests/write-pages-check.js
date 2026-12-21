@@ -500,17 +500,29 @@ window.T = {
       await check(`cols ${c}: Enter on sheet 1 shifts all`, `T.settle().then(() => [T.textInGaps(), T.fullEq()])`, [0, true]);
       const k = await undoTo(e + 6); eq(`cols ${c}: undo after Enter restores (${k} steps)`, k > 0, true);
     } catch (e) { fails++; console.log(`FAIL cols ${c} Enter on sheet 1 — ${e.message.split('\n')[0]}`); }
-    // Ctrl+Z while the column pass is paused: none of the gaps the undo puts back (relay) may be a stretched seam.
-    try {
+    // Ctrl+Z while the column pass is paused: none of the gaps the undo puts back (relay) may be a stretched seam. The
+    // second puts a 5-row table and an 8-item list two blocks before sheet 1's end: Enter pushes them into the seam's
+    // stretch (the blocks between where the pass stops and the next old gap).
+    const stretch = `(() => { const o = []; for (let b = pager.colsPausedAt; b && !b.classList.contains('pg'); b = b.nextElementSibling) o.push(b.tagName); return o.join(); })()`;
+    for (const v of ['plain', 'table and list']) try {
+      const ps = `Array.from({ length: 600 }, () => '<p>' + T.lorem(1).trim() + '</p>').join('')`;
+      await ev(`T.openCols(${ps}, ${c})`);
+      if (v !== 'plain') await ev(`(async () => { const k = [...page.children].indexOf(page.querySelector('.pg')) - 2; await T.openCols(Array.from({ length: 600 }, (_, i) => (i === k ? '<table>' + '<tr><td>Cell</td><td>' + T.lorem(1) + '</td></tr>'.repeat(5) + '</table><ul>' + '<li>Item text</li>'.repeat(8) + '</ul>' : '') + '<p>' + T.lorem(1).trim() + '</p>').join(''), ${c}); })()`);
       await ev(`(async () => { await T.settle(); window.__m = pager.colMismatch; window.__before = pager.cleanHTML(page); T.caretOn(0); await T.frames(2); })()`);
-      let p = false, e = 0;
-      do { await press('Enter'); e++; p = await ev(`T.frames(1).then(() => pager.colsPaused)`); } while (!p && e < 20);
-      // A key past the paused pass and its undo: the undo puts back the gaps before it, the seam among them.
+      let p = false, e = 0, st = '';
+      do { await press('Enter'); e++; [p, st] = await ev(`T.frames(1).then(() => [pager.colsPaused, ${stretch}])`); } while (!(p && (v === 'plain' || /TABLE/.test(st) && /UL/.test(st))) && e < 30);
+      console.log(`     paused after ${e} Enter, ${c} columns, ${v}: the seam's stretch holds ${st.split(',').length} blocks (${[...new Set(st.split(','))].join(', ')})`);
+      if (v !== 'plain') eq(`cols ${c}, ${v}: the seam's stretch holds the table and the list`, [/TABLE/.test(st), /UL/.test(st)], [true, true]);
+      // A key past the paused pass and its undo: the undo puts back the gaps before it.
       await ev(`T.caretOn(pager.pages() - 4)`); await typeText('x'); p &&= await ev('pager.colsPaused');
+      await ev(`T.frames(2).then(() => { window.__st = document.getElementById('scroll').scrollTop; })`);
       await press('z', 1, CTRL);
-      await check(`cols ${c}: undo while the column pass is paused`, `T.settle().then(() => { const n = pager.pages(), m = pager.colMismatch - __m, g = T.textInGaps(), f = T.fullEq(); return [${p}, m, g, f, n === pager.pages()]; })`, [true, 0, 0, true, true]);
-      await undoTo(e + 2);
-    } catch (e) { fails++; console.log(`FAIL cols ${c} undo while paused — ${e.message.split('\n')[0]}`); }
+      const [t, gaps, still] = await ev(`T.frames(1).then(() => [pager.lastSyncMs, T.textInGapsOnScreen(), document.getElementById('scroll').scrollTop === __st])`);
+      console.log(`     lastSyncMs Ctrl+Z past the paused column pass, ${c} columns, ${v}: ${ms(t)}`);
+      eq(`cols ${c}, ${v}: undo while paused < 30 ms, screen right in the next frame`, [t < 30, gaps, still], [true, 0, true]);
+      await check(`cols ${c}, ${v}: undo while the column pass is paused`, `T.settle().then(() => { const n = pager.pages(), m = pager.colMismatch - __m, g = T.textInGaps(), f = T.fullEq(); return [${p}, m, g, f, n === pager.pages()]; })`, [true, 0, 0, true, true]);
+      const k = await undoTo(e + 2); eq(`cols ${c}, ${v}: undo restores (${k} steps)`, k > 0, true);
+    } catch (e) { fails++; console.log(`FAIL cols ${c} ${v} undo while paused — ${e.message.split('\n')[0]}`); }
   }
   // Taller than a sheet in columns: starts at a sheet's text top and overflows; nothing else lands in a gap.
   const outsideBut = sel => `(() => { const skip = page.querySelector('${sel}'), w = document.createTreeWalker(page, NodeFilter.SHOW_TEXT), r = document.createRange(); let bad = 0; while (w.nextNode()) { if (skip.contains(w.currentNode)) continue; r.selectNodeContents(w.currentNode); for (const q of r.getClientRects()) if (q.height > 0 && T.outside(T.box(q))) bad++; } return bad; })()`;
