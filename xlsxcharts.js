@@ -84,28 +84,34 @@ const XlsxCharts = (() => {
   /* ---------- read ---------- */
   const dom = s => new DOMParser().parseFromString(s, 'application/xml');
   const all = (el, name) => [...el.getElementsByTagNameNS('*', name)];
-  const kid = (el, name) => [...el.children].find(e => e.localName === name);
+  const kids = (el, name) => [...el.children].filter(e => e.localName === name), kid = (el, name) => kids(el, name)[0];
+  const inExt = (el, stop) => { for (let e = el.parentNode; e && e !== stop; e = e.parentNode) if (e.localName === 'extLst') return true; return false; };
   const val = (el, name) => all(el, name)[0]?.getAttribute('val') || '';
   // A part's relationships: id -> { type, path }, targets resolved against the part's folder.
   async function relsOf(zip, part) {
     const dir = part.replace(/[^/]*$/, ''), x = await zip.file(dir + '_rels/' + part.slice(dir.length) + '.rels')?.async('string'), out = {};
-    if (x) for (const r of all(dom(x), 'Relationship')) out[r.getAttribute('Id')] = { type: r.getAttribute('Type').split('/').pop(), path: decodeURIComponent(new URL(r.getAttribute('Target'), 'http://x/' + dir).pathname.slice(1)) };
+    // One bad relationship (a hyperlink with a stray %, no Type) must not hide the rest.
+    if (x) for (const r of all(dom(x), 'Relationship')) try { if (r.getAttribute('TargetMode') !== 'External') out[r.getAttribute('Id')] = { type: r.getAttribute('Type').split('/').pop(), path: decodeURIComponent(new URL(r.getAttribute('Target'), 'http://x/' + dir).pathname.slice(1)) }; } catch {}
     return out;
   }
   // "'Bob''s Q1'!$A$2:$A$7" -> ["Bob's Q1", 'A2:A7']; null for anything that isn't one sheet-qualified range.
   const splitRef = f => { const m = f.trim().match(/^(?:'((?:[^']|'')+)'|([^'!]+))!(\$?[A-Z]+\$?\d+(?::\$?[A-Z]+\$?\d+)?)$/i); return m && [m[1] ? m[1].replace(/''/g, "'") : m[2], m[3].replace(/\$/g, '').toUpperCase()]; };
   const TYPES = { lineChart: 'line', line3DChart: 'line', stockChart: 'line', areaChart: 'area', area3DChart: 'area', scatterChart: 'scatter', bubbleChart: 'scatter', pieChart: 'pie', pie3DChart: 'pie', ofPieChart: 'pie', doughnutChart: 'doughnut' };
   // A Grid chart (without position) from a chart part, or a string saying why it can't be one.
-  function chartOf(doc, sheetName) {
-    const plot = all(doc, 'plotArea')[0], kind = plot && [...plot.children].find(e => /Chart$/.test(e.localName));
+  function chartOf(doc, sheetName, geom) {
+    // Combo charts: type from the first chart element, range over the series of all of them.
+    const plot = all(doc, 'plotArea')[0], kinds = plot ? [...plot.children].filter(e => /Chart$/.test(e.localName)) : [], kind = kinds[0];
     if (!kind) return 'it has no data';
-    const sers = all(kind, 'ser');
+    const sers = kinds.flatMap(k => kids(k, 'ser')); // direct children only: extLst holds filtered series
     if (!sers.length || !sers.every(s => [...s.children].some(c => /^(val|yVal)$/.test(c.localName) && all(c, 'f').length))) return 'its data is not cell ranges';
-    const refs = all(kind, 'f').map(f => splitRef(f.textContent));
+    const fs = sers.flatMap(s => all(s, 'f').filter(f => !inExt(f, s)).map(f => f.textContent));
+    if (fs.some(f => /!\$?[A-Z]+:\$?[A-Z]+$/i.test(f.trim()))) return 'it uses whole columns';
+    const refs = fs.map(splitRef);
     if (refs.some(r => !r)) return 'its data is not cell ranges';
     if (refs.some(r => r[0].toLowerCase() !== sheetName.toLowerCase())) return 'its data is on another sheet';
     // XLSX (SheetJS) is loaded whenever an .xlsx is opened.
     const box = refs.map(r => XLSX.utils.decode_range(r[1])).reduce((a, b) => ({ s: { c: Math.min(a.s.c, b.s.c), r: Math.min(a.s.r, b.s.r) }, e: { c: Math.max(a.e.c, b.e.c), r: Math.max(a.e.r, b.e.r) } }));
+    if (box.e.c >= (geom.cols || Infinity) || box.e.r >= (geom.rows || Infinity)) return "its data is outside Grid's area";
     const bar = /^bar(3D)?Chart$/.test(kind.localName);
     const type = bar ? (val(kind, 'barDir') === 'bar' ? 'bar' : /stacked/i.test(val(kind, 'grouping')) ? 'stacked' : 'col') : TYPES[kind.localName] || 'col';
     const t = kid(plot.parentNode, 'title');
@@ -127,7 +133,9 @@ const XlsxCharts = (() => {
           const c = all(a, 'chart')[0];
           if (!c) continue; // a picture or shape
           try {
-            const ch = chartOf(dom(await text(drels[c.getAttributeNS(NS_R, 'id')].path)), sh.getAttribute('name'));
+            const cr = drels[c.getAttributeNS(NS_R, 'id')];
+            if (cr.type === 'chartEx') { skipped.push("Grid can't show this chart type"); continue; }
+            const ch = chartOf(dom(await text(cr.path)), sh.getAttribute('name'), geom);
             if (typeof ch === 'string') { skipped.push(ch); continue; }
             // Anchor cell + offset -> px from A1's corner (inverse of anchor()).
             const pt = p => { let x = +kid(p, 'colOff').textContent / EMU; for (let i = 0; i < +kid(p, 'col').textContent; i++) x += geom.colW(si, i + 1); return [x, +kid(p, 'row').textContent * geom.rowH + +kid(p, 'rowOff').textContent / EMU]; };

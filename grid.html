@@ -1161,8 +1161,11 @@ async function openBuffer(name, buffer) {
       });
       if (skipped) say('Open', `Part of this workbook is outside Grid's ${colName(COLS)}${ROWS} area and was not loaded.`);
       if (/\.xls[xm]$/i.test(f.name)) {
-        await loadScript(JSZIPLIB);
-        const o = chartOrigin(), r = await XlsxCharts.read(new Uint8Array(f.buffer), { colW: (i, c) => sheets[i]?.colW[c] || DEFW, rowH: o.rowH });
+        // Charts are extra: if reading them fails, the cells still open.
+        const o = chartOrigin();
+        let r = { bySheet: [], skipped: [] };
+        try { await loadScript(JSZIPLIB); r = await XlsxCharts.read(new Uint8Array(f.buffer), { colW: (i, c) => sheets[i]?.colW[c] || DEFW, rowH: o.rowH, cols: COLS, rows: ROWS }); }
+        catch { say('Open', 'The charts in this file could not be read. The cells were opened without them.'); }
         r.bySheet.forEach((cs, i) => { if (sheets[i]) sheets[i].charts = cs.map(ch => ({ ...ch, x: ch.x + o.x0, y: ch.y + o.y0 })); });
         const n = r.skipped.length;
         if (n) say('Open', `${n} chart${n > 1 ? 's were' : ' was'} not opened: ${[...new Set(r.skipped)].join('; ')}.`);

@@ -109,8 +109,9 @@ const TYPES = { col: 'barChart', stacked: 'barChart', bar: 'barChart', line: 'li
   const reopen = (edit = '') => ev(`(async () => {
     const said = [], ask0 = window.ask; window.ask = async (t, f, o) => { said.push(o?.message); return null; }; // records say() text, no dialog
     let bytes = await xlsxBytes();
-    ${edit ? `const z = await JSZip.loadAsync(bytes); await (${edit})(z); bytes = await z.generateAsync({ type: 'uint8array' });` : ''}
-    const { skipped } = await XlsxCharts.read(bytes, { colW: () => 72, rowH: 21 });
+    // edit: statements run with z (the JSZip) and ed(part, from, to), a text replace in one part.
+    ${edit ? `const z = await JSZip.loadAsync(bytes), ed = async (n, a, b) => z.file(n, (await z.file(n).async('string')).split(a).join(b)); ${edit}; bytes = await z.generateAsync({ type: 'uint8array' });` : ''}
+    const { skipped } = await XlsxCharts.read(bytes, { colW: () => 72, rowH: 21, cols: COLS, rows: ROWS });
     try { await openBuffer('t.xlsx', bytes); } finally { window.ask = ask0; }
     const msg = said.join('|');
     return { charts: book.sheets.map(s => s.charts), cells: book.sheets.map(s => s.cells), skipped, msg };
@@ -125,20 +126,59 @@ const TYPES = { col: 'barChart', stacked: 'barChart', bar: 'barChart', line: 'li
   await check('position with custom widths', () => roundTrip('position with custom widths', { name: 'Sheet1', cells: table, colW: { 1: 150, 2: 150, 3: 150 }, charts: [{ ...chart('col'), x: 44 + 450 + 72 + 10 }] }));
   await check('quoted sheet name', () => roundTrip("quoted sheet name: round trip on Bob's Q1", { name: "Bob's Q1", cells: table, charts: [chart('line'), chart('pie', 1)] }));
 
-  await check('foreign types', async () => {
+  // Opens the eight-chart book after an edit; returns [types, ranges, skipped reasons, message, B2 kept].
+  const edited = async edit => {
     await setBook([{ name: 'Sheet1', cells: table, charts: eight }]);
-    const { charts } = await reopen(`async z => {
-      const ed = async (n, a, b) => z.file(n, (await z.file(n).async('string')).split(a).join(b));
-      await ed('xl/charts/chart1.xml', 'c:barChart>', 'c:bar3DChart>');
-      await ed('xl/charts/chart3.xml', 'c:barChart>', 'c:radarChart>');
-    }`);
-    eq('foreign types: bar3D -> col, radar -> col', charts[0].map(c => c.type), ['col', 'stacked', 'col', 'line', 'area', 'scatter', 'pie', 'doughnut']);
+    const r = await reopen(edit);
+    return [r.charts[0].map(c => c.type), r.charts[0].map(c => c.range), r.skipped, r.msg, r.cells[0].B2];
+  };
+  const types8 = Object.keys(TYPES), ranges = n => Array(n).fill('A1:C7');
+
+  await check('foreign types', async () => {
+    const [types] = await edited(`await ed('xl/charts/chart3.xml', 'c:barChart>', 'c:bar3DChart>'); await ed('xl/charts/chart1.xml', 'c:barChart>', 'c:radarChart>')`);
+    eq('foreign types: bar3D (barDir bar) -> bar, radar -> col', types, types8);
   });
 
   await check('other-sheet chart skipped', async () => {
+    const [types, , skipped, msg] = await edited(`await ed('xl/charts/chart2.xml', "'Sheet1'!", "'Sheet2'!")`);
+    eq('other-sheet chart skipped: others open, 1 skipped, message', [types, skipped.length, msg.includes('1 chart')], [types8.filter(t => t !== 'stacked'), 1, true]);
+  });
+
+  await check('outside area', async () => {
+    eq("outside Grid's area: skipped with reason", (await edited(`await ed('xl/charts/chart1.xml', '$B$2:$B$7', '$B$2:$B$501')`)).slice(0, 4), [types8.slice(1), ranges(7), ["its data is outside Grid's area"], "1 chart was not opened: its data is outside Grid's area."]);
+  });
+  await check('whole columns', async () => {
+    eq('whole columns: skipped with reason', (await edited(`await ed('xl/charts/chart1.xml', '$B$2:$B$7', '$B:$B')`)).slice(0, 3), [types8.slice(1), ranges(7), ['it uses whole columns']]);
+  });
+  await check('chartEx', async () => {
+    eq("chartEx: skipped with reason", (await edited(`await ed('xl/drawings/_rels/drawing1.xml.rels', 'relationships/chart" Target="../charts/chart1.xml"', 'relationships/chartEx" Target="../charts/chart1.xml"')`)).slice(0, 3), [types8.slice(1), ranges(7), ["Grid can't show this chart type"]]);
+  });
+  await check('combo chart', async () => {
+    const line = `<c:lineChart><c:grouping val="standard"/><c:ser><c:idx val="2"/><c:order val="2"/><c:val><c:numRef><c:f>'Sheet1'!$D$2:$D$7</c:f></c:numRef></c:val></c:ser><c:axId val="1"/><c:axId val="2"/></c:lineChart>`;
+    const [types, rs] = await edited(`await ed('xl/charts/chart1.xml', '</c:barChart>', ${JSON.stringify('</c:barChart>' + line)})`);
+    eq('combo chart: type from the first, range covers all', [types[0], rs[0]], ['col', 'A1:D7']);
+  });
+  await check('extLst ignored', async () => {
+    const ext = `<c:extLst><c:ext uri="{x}"><c15:filteredBarSeries xmlns:c15="http://schemas.microsoft.com/office/drawing/2012/chart"><c15:ser><c:idx val="9"/><c:val><c:numRef><c:f>'Sheet1'!$F$2:$F$9</c:f></c:numRef></c:val></c15:ser></c15:filteredBarSeries></c:ext></c:extLst>`;
+    const [types, rs, skipped] = await edited(`await ed('xl/charts/chart1.xml', '</c:barChart>', ${JSON.stringify(ext + '</c:barChart>')})`);
+    eq('extLst series ignored', [types, rs, skipped], [types8, ranges(8), []]);
+  });
+  await check('bad relationships', async () => {
+    const add = r => `await ed('xl/worksheets/_rels/sheet1.xml.rels', '</Relationships>', '${r}</Relationships>')`;
+    const want = [types8, ranges(8), [], '', '10'];
+    eq('hyperlink rel with a stray % in Target: opens with cells and charts', await edited(add('<Relationship Id="rId90" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="100%.html" TargetMode="External"/>')), want);
+    eq('rel without Type: opens with cells and charts', await edited(add('<Relationship Id="rId91" Target="x.xml"/>')), want);
+  });
+
+  await check('chart reading throws', async () => {
     await setBook([{ name: 'Sheet1', cells: table, charts: eight }]);
-    const r = await reopen(`async z => z.file('xl/charts/chart2.xml', (await z.file('xl/charts/chart2.xml').async('string')).split("'Sheet1'!").join("'Sheet2'!"))`);
-    eq('other-sheet chart skipped: others open, 1 skipped, message', [r.charts[0].map(c => c.type), r.skipped.length, r.msg.includes('1 chart')], [Object.keys(TYPES).filter(t => t !== 'stacked'), 1, true]);
+    const r = await ev(`(async () => {
+      const bytes = await xlsxBytes(), said = [], ask0 = window.ask, read0 = XlsxCharts.read;
+      window.ask = async (t, f, o) => { said.push(o?.message); return null; }; XlsxCharts.read = async () => { throw new URIError('URI malformed'); };
+      try { await openBuffer('t.xlsx', bytes); } finally { window.ask = ask0; XlsxCharts.read = read0; }
+      return [book.sheets[0].cells.B2, book.sheets[0].charts.length, said.some(m => /could not be read/.test(m))];
+    })()`);
+    eq('chart reading throws: cells open without charts, message', r, ['10', 0, true]);
   });
 
   await check('.xlsx without charts still opens', async () => {
