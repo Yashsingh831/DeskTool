@@ -4,16 +4,19 @@
 // Sheet k's text area spans [k·pitch, k·pitch + textH] in #page coordinates, unzoomed CSS px.
 // After an edit, paginate({from, untilSheet}) redoes the sheets from the edit through the last one on screen at once and
 // the rest in idle slices; done() runs when everything is paginated (pending is true until then).
+// With N > 1 columns every pass runs measured(): #page laid out as one column at column width with N text-area heights
+// per sheet; then the columns go back on, each gap is a column spanner, and each gap's height is corrected so the next
+// sheet starts at its top. A sheet whose balanced columns come out taller than the text area is measured again with less.
 const Pager = {
   create(page, done = () => {}) {
-    let textH = 0, pitch = 0, cols = 1, n = 1, k = 0, z = 1;
+    let textH = 0, pitch = 0, cols = 1, colGap = 0, n = 1, k = 0, z = 1, real = null, cut = new Map(), tries = new Map(), redo = -1;
     let cur = null, stale = new Set(), made = null, lifted = null, seen = [], watch = null, guard = 0, job = 0, pending = false, waiters = [], gapCount = -1, lastSyncMs = 0;
     const isGap = node => node?.nodeType === 1 && node.classList.contains('pg');
     // CSS zoom on an ancestor: rects come back zoomed, style lengths are unzoomed.
     const zoomOf = () => { let f = 1; for (let e = page; e; e = e.parentElement) f *= parseFloat(getComputedStyle(e).zoom) || 1; return f; };
     const y = v => (v - page.getBoundingClientRect().top) / z; // live page top, never cached
     const top = el => y(el.getBoundingClientRect().top);
-    const lim = () => k * pitch + textH, nextTop = () => (k + 1) * pitch;
+    const lim = () => k * pitch + textH - (cut.get(k) || 0), nextTop = () => (k + 1) * pitch;
     const gap = (h, tag) => { const g = document.createElement(tag); g.className = 'pg'; g.contentEditable = 'false'; g.style.height = Math.max(0, h) + 'px'; made?.push(g); return g; };
 
     // Visual lines of a block on the current sheet: [{top, bottom}].
@@ -48,7 +51,7 @@ const Pager = {
     }
     const afterOf = g => (g.tagName === 'SPAN' ? g.nextSibling : g.nextElementSibling);
     const endOf = g => { const a = afterOf(g); return a ? startOf(a) : NaN; };
-    const aligned = g => { const t = endOf(g); return Math.abs(t - Math.round(t / pitch) * pitch) < 1; };
+    const aligned = g => { const t = cols > 1 && !real ? y(g.getBoundingClientRect().bottom) : endOf(g); return Math.abs(t - Math.round(t / pitch) * pitch) < 1; };
     // Layout shifts a little after an insert (margins stop collapsing): correct the gap so `after` starts exactly at the next sheet top.
     function settle(g, after) {
       for (let i = 0; i < 2; i++) {
@@ -69,6 +72,7 @@ const Pager = {
     // b crosses the end of sheet k: split it or push it whole. True when a gap was inserted.
     function breakBlock(b) {
       if (b.tagName === 'TABLE') {
+        if (cols > 1) return push(b); // a table-row spanner is not honoured inside columns: the table moves whole
         const rows = [...b.rows].filter(r => !isGap(r)), i = rows.findIndex(r => y(r.getBoundingClientRect().bottom) > lim());
         if (i <= 0) return push(b);
         const rt = top(rows[i]);
@@ -84,6 +88,7 @@ const Pager = {
       const ls = lines(b);
       let i = ls.findIndex(l => l.bottom > lim());
       if (i < 0) return false;                       // only padding/margin crosses
+      if (cols > 1) return push(b);                  // Chrome lays the first line after a gap inside a paragraph out before the spanner: in columns paragraphs move whole
       if (ls.length - i < 2) i = ls.length - 2;      // widow: carry at least 2 lines over
       if (i < 2) return push(b);                     // orphan: leave at least 2 lines behind
       const pos = posAt(b, ls[i].top);
@@ -144,6 +149,13 @@ const Pager = {
       }
       if (y(r.bottom) <= lim()) return (cur = b.nextElementSibling);
       if (breakBlock(b)) return k++;               // look at the same block again on the next sheet
+      if (cols > 1 && r.height / z > textH && b.nextElementSibling) { // taller than a sheet: in columns it must be alone, so what follows starts a fresh sheet
+        while (stale.has(b.nextElementSibling)) b.nextElementSibling.remove();
+        const bb = y(b.getBoundingClientRect().bottom); while (bb > nextTop()) k++;
+        const g = gap(nextTop() - bb, 'div'); b.after(g);
+        if (g.nextElementSibling) settle(g, g.nextElementSibling);
+        k++; return (cur = g.nextElementSibling);
+      }
       cur = b.nextElementSibling;
     }
     const count = () => { const last = page.lastElementChild; return last ? Math.max(1, Math.floor((y(last.getBoundingClientRect().bottom) - 1) / pitch) + 1) : 1; };
@@ -164,8 +176,9 @@ const Pager = {
       job = 0; z = zoomOf();
       if (cur && !cur.isConnected) { const ms = lastSyncMs; paginate({ from: k, untilSheet: -1 }); lastSyncMs = ms; return; } // the document changed under the pass: restart there
       const t = performance.now(), budget = Math.min(8, dl.timeRemaining() || 8);
-      if (cur) do step(); while (cur && performance.now() - t < budget);
-      if (cur) { seam(cur); n = Math.max(n, count()); job = requestIdleCallback(slice, { timeout: 200 }); } else finish();
+      if (cur) measured(() => { do step(); while (cur && performance.now() - t < budget); if (cur) seam(cur); });
+      if (redo >= 0) { const ms = lastSyncMs; paginate({ from: redo, untilSheet: -1 }); lastSyncMs = ms; return; } // a sheet's columns overflowed: measure it again with less
+      if (cur) { n = Math.max(n, count()); job = requestIdleCallback(slice, { timeout: 200 }); } else finish();
     }
     // What lies past the pass keeps its old sheets: the first stale gap after block c takes up the shift, so that
     // part of the document shows on whole sheets (no text between them) until the pass reaches it.
@@ -233,44 +246,90 @@ const Pager = {
       return true;
     }
 
+    const boxOf = g => (g.tagName === 'TR' ? g.cells[0] : g);
+    // Runs fn in the measuring layout (see top), then puts the columns back and sets every gap's height for them.
+    // Sets redo to the first sheet whose columns overflow its text area (-1: none).
+    function measured(fn) {
+      if (cols === 1) return fn();
+      z = zoomOf();
+      const w = page.getBoundingClientRect().width / z, gs0 = page.querySelectorAll('.pg');
+      page.classList.remove('cols'); page.style.width = (w - (cols - 1) * colGap) / cols + 'px';
+      for (const g of gs0) if (g.mh != null) boxOf(g).style.height = g.mh + 'px';
+      real = { textH, pitch }; textH = cols * textH; pitch = real.pitch + textH - real.textH;
+      try { fn(); } finally {
+        const gs = [...page.querySelectorAll('.pg')];
+        for (const g of gs) { g.mh = parseFloat(boxOf(g).style.height) || 0; g.ms = Math.round(endOf(g) / pitch); }
+        ({ textH, pitch } = real); real = null;
+        page.style.width = ''; page.classList.add('cols');
+        redo = -1;
+        // One read of every gap's place, then all heights at once: a gap's height moves everything after it by as much.
+        // Each gap ends at the top of the sheet after the one its columns end on (content taller than a sheet: past it).
+        for (let pass = 0; pass < 2; pass++) {
+          const at = gs.map(g => { const q = g.getBoundingClientRect(); return [y(q.top), afterOf(g) ? y(q.bottom) : NaN]; }); // a spanner ends at the sheet top: a top margin after it shows in the first column only
+          let shift = 0, sc = 0, sm = 0; // the sheet the current columns start on; the same in the measuring layout
+          const over = (t, s) => { if (!pass && t > sc * pitch + textH + 0.5 && s - sm <= 1) flag(sm, t - sc * pitch - textH); }; // s - sm > 1: taller than a sheet even when measured
+          gs.forEach((g, i) => {
+            const [t, e] = at[i]; if (isNaN(e) || isNaN(g.ms)) return;
+            over(t + shift, g.ms);
+            const to = Math.max(sc + 1, Math.floor((t + shift - 0.5) / pitch) + 1), h = parseFloat(boxOf(g).style.height) || 0, nh = Math.max(0, h + to * pitch - (e + shift));
+            boxOf(g).style.height = nh + 'px'; shift += nh - h; sc = to; sm = g.ms;
+          });
+          const end = page.lastElementChild;
+          if (end) over(y(end.getBoundingClientRect().bottom) + shift, sm + 1);
+        }
+      }
+    }
+    // Sheet s overflowed by d px: measure it again with less flow (capped, so pagination always ends).
+    function flag(s, d) {
+      const c = cut.get(s) || 0, max = (cols - 1) * textH, t = tries.get(s) || 0;
+      if (c >= max || t >= 3) return false;
+      cut.set(s, Math.min(max, c + cols * d + 4)); tries.set(s, t + 1);
+      if (redo < 0 || s < redo) redo = s;
+      return true;
+    }
+
     // Keeps the gaps before sheet `from`, paginates from there through `untilSheet` now and the rest in idle slices.
     // A new call cancels the slices and restarts no later than where they had got to.
     function paginate({ from = 0, untilSheet = Infinity, full = false } = {}) {
-      cancel();
+      cancel(); tries.clear();
       if (!pitch) return n;
       const t0 = performance.now(), sel = getSelection(), keep = sel.rangeCount && page.contains(sel.anchorNode) ? sel.getRangeAt(0).cloneRange() : null;
       z = zoomOf();
-      if (full) { from = 0; untilSheet = Infinity; if (watch) watch.disconnect(); lifted = null; seen = []; unpaginate(); } // full: a fresh layout
+      if (full) { from = 0; untilSheet = Infinity; if (watch) watch.disconnect(); lifted = null; seen = []; cut.clear(); unpaginate(); } // full: a fresh layout
       else if (relay() && keep) from = sheetOf(keep.startContainer, keep.startOffset); // the caller measured the edit without those gaps
       // An edit before where the background pass has got to restarts the pass there. One past it is paginated on its own
       // from the gap before it (the seam keeps that part on whole sheets), and the background pass then goes on.
-      const until = Math.max(from, untilSheet);
+      let until = Math.max(from, untilSheet);
       let behind = pending && cur && k < from ? { cur, k, stale, guard } : null;
       if (pending && cur && !behind) from = Math.min(from, k);
-      if (cols !== 1) { unpaginate(); cur = null; } // shortcut: more than one column is not paginated yet (no gaps); the columns task replaces this.
-      else if (!full && unchanged()) cur = null;    // most keystrokes: no gap moves, so nothing in the document is touched
-      else {
-        if (behind) made = [];
-        restart(from);
-        if (behind && k <= behind.k) behind = null;  // no sound gap between the pass and the edit: this pass takes over
-        while (cur && k <= until) step();
-        if (behind) {
+      if (!full && unchanged()) cur = null;    // most keystrokes: no gap moves, so nothing in the document is touched
+      else for (let i = 0; ; i++) {
+        if (!i) for (const s of cut.keys()) if (s >= from) cut.delete(s); // sheets from the edit on hold other text now
+        measured(() => {
+          if (behind) made = [];
+          restart(from);
+          if (behind && k <= behind.k) behind = null;  // no sound gap between the pass and the edit: this pass takes over
+          while (cur && k <= until) step();
+          if (behind) {
+            if (cur) seam(cur);
+            ({ cur, k, guard } = behind); stale = new Set([...behind.stale, ...made]); // the background pass redoes this part when it gets here
+          }
+          made = null;
           if (cur) seam(cur);
-          ({ cur, k, guard } = behind); stale = new Set([...behind.stale, ...made]); // the background pass redoes this part when it gets here
-        }
-        made = null;
-        if (cur) seam(cur);
+        });
+        if (redo < 0) break;
+        from = redo; until = Math.max(until, from); behind = null; // a sheet's columns overflowed: measure it again with less
       }
       if (keep && !sel.rangeCount) try { sel.addRange(keep); } catch {}
       n = cur ? Math.max(n, count()) : count();
       lastSyncMs = performance.now() - t0;
-      if (full) { while (cur) step(); finish(); }
+      if (full) finish(); // untilSheet is Infinity: the pass is done
       else { if (!cur) gapCount = page.querySelectorAll('.pg').length; pending = true; job = requestIdleCallback(slice, { timeout: 200 }); } // done() and what it does (word count) stay off the keystroke
       return n;
     }
 
     return {
-      geometry(g) { ({ textH, pitch, cols } = g); },
+      geometry(g) { ({ textH, pitch, cols, colGap = 0 } = g); page.classList.toggle('cols', cols > 1); cut.clear(); redo = -1; },
       paginate,
       pages: () => n,
       idle: () => (pending ? new Promise(r => waiters.push(r)) : Promise.resolve()),

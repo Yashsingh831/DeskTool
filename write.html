@@ -38,6 +38,7 @@
   .pg { display: block; user-select: none; }
   tr.pg td { border: none !important; padding: 0 !important; background: none !important; }
   #page.nogaps .pg { display: none; }
+  #page.cols { column-count: var(--cols); column-gap: 1.25cm; } #page.cols .pg { column-span: all; } /* the pager sets .cols */
   #page p { margin: 0 0 8pt; }
   #page h1, #page h2, #page h3, #page h4 { font-family: var(--head, inherit); color: #2b579a; margin: 12pt 0 6pt; font-weight: 600; }
   #page h1 { font-size: 16pt; } #page h2 { font-size: 13pt; } #page h3 { font-size: 12pt; color: #1f3763; }
@@ -214,7 +215,7 @@ function applyLayout() {
   sheetEl.style.setProperty('--pagecolor', layout.pageColor);
   sheetEl.classList.toggle('bordered', layout.border);
   sheetEl.classList.toggle('nohf', !layout.hf);
-  page.style.columnCount = layout.cols; page.style.columnGap = '1.25cm';
+  page.style.setProperty('--cols', layout.cols);
   const [body, head] = FONTSETS[layout.fonts] || FONTSETS['Office (Calibri)'];
   sheetEl.style.setProperty('--body', body); sheetEl.style.setProperty('--head', head);
   document.querySelector('#wm span').textContent = layout.watermark;

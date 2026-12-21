@@ -115,6 +115,15 @@ window.T = {
   // What sheet i shows as its header ('h') or footer ('f'): the copy, or the real one when it sits there; null if none shows.
   hf(i, w) { const s = T.sheets()[i], e = s && [...s.querySelectorAll(w === 'h' ? '.hc, #hdr' : '.fc, #ftr')].find(e => e.checkVisibility()); return e ? e.textContent : null; },
   hfAll: w => T.sheets().map((s, i) => T.hf(i, w)),
+  async openCols(html, cols) { load({ html, layout: { cols } }); await T.settle(); },
+  // Sheets (but the last, and those ending in a manual break) whose text area is less than half used.
+  underfilled() {
+    const P = pager.pitch, used = [];
+    for (const x of [...T.textRects(), ...[...page.querySelectorAll('img')].map(i => T.box(i.getBoundingClientRect()))]) { const s = Math.floor((x.t + 2) / P); used[s] = Math.max(used[s] || 0, x.b - s * P); }
+    const pb = new Set([...page.querySelectorAll('div.pb')].map(b => pager.sheetOf(b)));
+    return Array.from({ length: pager.pages() - 1 }, (_, s) => s).filter(s => !pb.has(s) && (used[s] || 0) < pager.textH / 2);
+  },
+  spanners: () => [...page.querySelectorAll('*')].filter(e => getComputedStyle(e).columnSpan === 'all').length,
 };
 0`;
 
@@ -447,6 +456,32 @@ window.T = {
     const hidden = hdr.checkVisibility(); editHF(hdr); const shown = [document.activeElement === hdr, hdr.checkVisibility()]; hdr.blur(); const after = hdr.checkVisibility(); setLayout('firstPage', false); await T.settle();
     return [pager.pages(), muts, hidden, ...shown, after];
   })()`, [1, 0, false, true, true, false]);
+
+  // Two and three columns: measured at column width, each sheet's gap a column spanner; tables move whole.
+  await ev(`(async () => { load({ html: T.bigDoc(60) }); window.__pre = page.innerHTML; await T.settle(); window.__one = pager.pages(); })()`);
+  for (const c of [2, 3]) {
+    await check(`cols ${c}: no text in gaps`, `(async () => { setLayout('cols', ${c}); await T.settle(); return [T.textInGaps(), page.classList.contains('cols'), page.querySelectorAll('.pg').length > 0, T.spanners() === page.querySelectorAll('.pg').length]; })()`, [0, true, true, true]);
+    await check(`cols ${c}: sheets fill`, `[pager.pages() < __one, T.underfilled()]`, [true, []]);
+    await check(`cols ${c}: tables whole`, `[...page.querySelectorAll('table')].filter(t => { const b = T.box(t.getBoundingClientRect()); return b.b - b.t <= pager.textH && Math.floor((b.t + 2) / pager.pitch) !== Math.floor((b.b - 2) / pager.pitch); }).length`, 0);
+    await check(`cols ${c}: readers see no gaps`, `[/class="pg"|column-span/.test(pager.cleanHTML(page)), pager.cleanHTML(page) === __pre]`, [false, true]);
+    try {
+      await ev(`(async () => { T.caretOn(Math.floor(pager.pages() / 2)); await T.frames(2); })()`);
+      await typeText('x');
+      const t = await ev(`T.frames(2).then(() => pager.lastSyncMs)`);
+      console.log(`     lastSyncMs keystroke on the middle sheet, ${c} columns: ${ms(t)}`);
+      eq(`cols ${c}: keystroke on middle sheet < 16 ms`, t < 16, true);
+      await check(`cols ${c}: after typing`, `T.settle().then(() => [T.textInGaps(), T.underfilled()])`, [0, []]);
+      await press('z', 1, CTRL); await ev('T.settle()');
+    } catch (e) { fails++; console.log(`FAIL cols ${c} keystroke — ${e.message.split('\n')[0]}`); }
+    await check(`cols ${c}: back to one column`, `(async () => { setLayout('cols', 1); await T.settle(); return [T.textInGaps(), T.spanners(), page.classList.contains('cols'), pager.pages() === __one]; })()`, [0, 0, false, true]);
+  }
+  // In columns paragraphs move whole, so the page edges are between paragraphs.
+  const cols2 = `await T.openCols(Array.from({ length: 200 }, (_, i) => '<p>Line ' + i + ' ' + T.lorem(1).trim() + '</p>').join(''), 2); const g = [...page.querySelectorAll('div.pg')].find(g => g.previousElementSibling?.tagName === 'P' && g.nextElementSibling?.tagName === 'P'), a = g.previousElementSibling.lastChild, b = g.nextElementSibling.firstChild; window.__n = page.querySelectorAll('p').length`;
+  await edge('cols 2: backspace at page edge', `${cols2}; window.__i = T.at(b, 0); T.caretAt(b, 0)`, () => press('Backspace', 4),
+    `page.querySelectorAll('p').length === __n - 1 && T.txt() === __txt.slice(0, __i - 3) + __txt.slice(__i) && T.textInGaps() === 0`, 4);
+  await edge('cols 2: typing keys at page end', `${cols2}; window.__i = T.at(a, a.length); T.caretAt(a, a.length)`, async () => { for (const c of 'abc') await press(c); },
+    `T.txt() === __txt.slice(0, __i) + 'abc' + __txt.slice(__i) && ${caretAt(3)} && T.textInGaps() === 0`, 3);
+  await ev(`setLayout('cols', 1)`);
 
   console.log(fails ? `\n${fails} FAILED` : '\nall write pages checks OK');
   process.exit(fails ? 1 : 0);
