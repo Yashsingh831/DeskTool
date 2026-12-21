@@ -45,4 +45,28 @@ assert.strictEqual(F.insertShift('=SUM(A1:A10)+A5', 'row', 5, -1), '=SUM(A1:A9)+
 assert.strictEqual(F.insertShift('=SUM(A1:C1)+D1', 'col', 2, 1), '=SUM(A1:D1)+E1');
 assert.strictEqual(F.colName(28), 'AB');
 assert.strictEqual(F.colNum('AB'), 28);
+// cross-sheet
+function book(sheets) {
+  const find = n => Object.keys(sheets).find(k => k.toLowerCase() === n.toLowerCase());
+  const b = F.createBook((s, id) => { const k = find(s); return k === undefined ? undefined : sheets[k][id] ?? ''; });
+  return (s, id) => b.display(s, id);
+}
+const bk = book({
+  Sheet1: { A1: '=Sheet2!A1*2', A2: '=SUM(Sheet2!B1:B3)', A3: "='Q1 Sales'!A1", A4: "='Bob''s'!A1", A5: '=sheet2!a1+1',
+            A6: '=Nope!A1', A7: '=Sheet2!$A$1', A8: '=Loop!A1', A9: `='x");alert(1)//'!A1`, B1: '=constructor!A1', B2: '=#REF!+1', B3: '=A1+Sheet2!A1' },
+  Sheet2: { A1: '5', B1: '1', B2: '2', B3: '3' },
+  'Q1 Sales': { A1: 'ok' }, "Bob's": { A1: '7' },
+  Loop: { A1: '=Sheet1!A8' },
+});
+assert.deepStrictEqual(
+  ['A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8', 'A9', 'B1', 'B2', 'B3'].map(k => bk('Sheet1', k)),
+  ['10', '6', 'ok', '7', '6', '#REF!', '5', '#CIRC!', '#REF!', '#REF!', '#REF!', '15']);
+// recalculation across sheets after reset
+const bookData = { S1: { A1: '=S2!A1' }, S2: { A1: '1' } };
+const b2 = F.createBook((s, id) => bookData[s]?.[id] ?? (bookData[s] ? '' : undefined));
+assert.strictEqual(b2.display('S1', 'A1'), '1');
+bookData.S2.A1 = '9'; b2.reset();
+assert.strictEqual(b2.forSheet(() => 'S1').display('A1'), '9');
+// the old single-sheet API rejects qualified refs
+assert.strictEqual(F.createSheet(id => ({ A1: '=Other!B1' })[id] ?? '').display('A1'), '#REF!');
 console.log('formula tests passed');

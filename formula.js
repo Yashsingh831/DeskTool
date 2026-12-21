@@ -139,42 +139,50 @@
   const compiled = new Map();
   function compile(src) {
     if (compiled.has(src)) return compiled.get(src);
-    const strs = [];
-    let e = src.slice(1).replace(/"((?:[^"]|"")*)"/g, (_, s) => `__S${strs.push(s.replace(/""/g, '"')) - 1}__`).toUpperCase().replace(/\$/g, '');
+    const strs = [], names = [];
+    // One left-to-right pass: "strings" and sheet prefixes ('quoted'! or Plain!) become placeholders, so no sheet name reaches new Function.
+    let e = src.slice(1).replace(/"((?:[^"]|"")*)"|'((?:[^']|'')+)'!|(?<![\w.])([A-Za-z_][A-Za-z0-9_.]*)!(?=\$?[A-Za-z]{1,3}\$?\d)/g,
+      (_, s, q, p) => (s !== undefined ? `__S${strs.push(s.replace(/""/g, '"')) - 1}__` : `__N${names.push(q !== undefined ? q.replace(/''/g, "'") : p) - 1}__!`));
+    if (e.includes('#REF!')) fail('#REF!');
+    e = e.toUpperCase().replace(/\$/g, '');
     e = e.replace(/<>/g, '!=').replace(/([^<>!=])=(?!=)/g, '$1==').replace(/&/g, '+""+').replace(/\^/g, '**').replace(/(?<![A-Z\d.])(\d+(?:\.\d+)?)%/g, '($1/100)')
       .replace(/\b([A-Z][A-Z0-9]*(?:\.[A-Z0-9]+)?)\s*\(/g, (_, n) => (LAZY[n] ? `${LAZY[n]}(()=>` : FN[n] ? `F["${n}"](` : fail('#NAME?')))
       .replace(/\bTRUE\b/g, 'true').replace(/\bFALSE\b/g, 'false')
-      .replace(/(?<![\w."])([A-Z]{1,3}\d+)(?::([A-Z]{1,3}\d+))?\b/g, (_, a, b) => (b ? `R("${a}","${b}")` : `V("${a}")`));
+      .replace(/(?<![\w."])(?:__N(\d+)__!)?([A-Z]{1,3}\d+)(?::([A-Z]{1,3}\d+))?\b/g, (_, n, a, b) => (b ? `R("${a}","${b}"` : `V("${a}"`) + (n === undefined ? '' : ',' + n) + ')');
     // Allow only our own tokens, numbers and operators, so a formula can never run other code.
-    const rest = e.replace(/F\["[A-Z0-9.]+"\]\(|[EX]\(\(\)=>|[VR]\("[A-Z]{1,3}\d+"(,"[A-Z]{1,3}\d+")?\)|__S\d+__|\btrue\b|\bfalse\b|\+""\+/g, ' ');
+    const rest = e.replace(/F\["[A-Z0-9.]+"\]\(|[EX]\(\(\)=>|[VR]\("[A-Z]{1,3}\d+"(,"[A-Z]{1,3}\d+")?(,\d+)?\)|__S\d+__|\btrue\b|\bfalse\b|\+""\+/g, ' ');
     if (!/^[\d\s.+\-*/%(),<>=!]*$/.test(rest)) fail(/[A-Z]/.test(rest) ? '#NAME?' : '#ERROR!');
     e = e.replace(/__S(\d+)__/g, (_, i) => JSON.stringify(strs[i]));
     let fn;
     try { fn = new Function('F', 'V', 'R', 'E', 'X', 'return (' + e + ');'); } catch { fail('#ERROR!'); }
-    compiled.set(src, fn);
-    return fn;
+    const out = { fn, names };
+    compiled.set(src, out);
+    return out;
   }
   const bad = v => typeof v === 'number' && !isFinite(v);
   const E = (thunk, alt = '') => { try { const v = thunk(); return bad(v) ? alt : v; } catch { return alt; } };
   const X = thunk => { try { return bad(thunk()); } catch { return true; } };
 
-  // getRaw(id) returns what the user typed in a cell ("" if empty).
-  function createSheet(getRaw) {
+  // getRaw(sheet, id) returns what the user typed in a cell ("" if empty), or undefined if there is no such sheet.
+  function createBook(getRaw) {
     let cache = new Map();
     const stack = new Set();
 
-    function value(id) {
-      if (cache.has(id)) { const v = cache.get(id); if (v instanceof Error) throw v; return v; }
-      if (stack.has(id)) fail('#CIRC!');
-      stack.add(id);
+    function value(sheet, id) {
+      const key = sheet.toLowerCase() + '!' + id;
+      if (cache.has(key)) { const v = cache.get(key); if (v instanceof Error) throw v; return v; }
+      if (stack.has(key)) fail('#CIRC!');
+      const raw = getRaw(sheet, id);
+      if (raw === undefined) fail('#REF!');
+      stack.add(key);
       let v;
-      try { v = compute(getRaw(id) ?? ''); } catch (err) { v = err; } finally { stack.delete(id); }
-      cache.set(id, v);
+      try { v = compute(raw, sheet); } catch (err) { v = err; } finally { stack.delete(key); }
+      cache.set(key, v);
       if (v instanceof Error) throw v;
       return v;
     }
 
-    function compute(raw) {
+    function compute(raw, sheet) {
       raw = String(raw);
       if (raw[0] !== '=') {
         const t = raw.trim();
@@ -183,35 +191,42 @@
         if (/^TRUE$|^FALSE$/i.test(t)) return t.toUpperCase() === 'TRUE';
         return raw;
       }
-      let v = compile(raw)(FN, id => { const x = value(id); return x === '' ? 0 : x; }, range, E, X);
+      const { fn, names } = compile(raw), at = i => (i === undefined ? sheet : names[i]);
+      let v = fn(FN, (id, i) => { const x = value(at(i), id); return x === '' ? 0 : x; }, (a, b, i) => range(a, b, at(i)), E, X);
       if (Array.isArray(v)) v = v[0] ?? '';
       if (bad(v)) fail('#DIV/0!');
       return v;
     }
 
-    function range(a, b) {
+    function range(a, b, sheet) {
       const [c1, r1] = splitId(a), [c2, r2] = splitId(b);
       const out = [];
       for (let r = Math.min(r1, r2); r <= Math.max(r1, r2); r++)
-        for (let c = Math.min(c1, c2); c <= Math.max(c1, c2); c++) out.push(value(colName(c) + r));
+        for (let c = Math.min(c1, c2); c <= Math.max(c1, c2); c++) out.push(value(sheet, colName(c) + r));
       out.w = Math.abs(c2 - c1) + 1;
       return out;
     }
 
+    // Text to show in the cell (before number formatting).
+    function display(sheet, id) {
+      try {
+        const v = value(sheet, id);
+        if (typeof v === 'boolean') return v ? 'TRUE' : 'FALSE';
+        if (typeof v === 'number') return String(Number(v.toPrecision(12)));
+        return v;
+      } catch (err) { return String(err.message).startsWith('#') ? err.message : '#ERROR!'; }
+    }
+    const reset = () => { cache = new Map(); };
+
     return {
-      reset() { cache = new Map(); },
-      value,
-      // Text to show in the cell (before number formatting).
-      display(id) {
-        try {
-          const v = value(id);
-          if (typeof v === 'boolean') return v ? 'TRUE' : 'FALSE';
-          if (typeof v === 'number') return String(Number(v.toPrecision(12)));
-          return v;
-        } catch (err) { return String(err.message).startsWith('#') ? err.message : '#ERROR!'; }
-      },
+      reset, value, display,
+      // A view of one sheet; reset() clears the whole workbook cache.
+      forSheet: getName => ({ value: id => value(getName(), id), display: id => display(getName(), id), reset }),
     };
   }
+
+  // Single-sheet engine: a workbook with one unnamed sheet.
+  const createSheet = getRaw => createBook((s, id) => (s === '' ? getRaw(id) ?? '' : undefined)).forSheet(() => '');
 
   // Rewrites cell references in a formula. fn(col, row, absCol, absRow, part) returns [col, row] or null (#REF!).
   // part is 'one', 'start' or 'end' (of a range). Text inside quotes is left alone.
@@ -239,6 +254,6 @@
     });
   }
 
-  const api = { createSheet, colName, colNum, splitId, mapRefs, shiftFormula, insertShift, fmtDate, toSerial, FUNCTIONS: Object.keys(FN).concat(Object.keys(LAZY)).sort() };
+  const api = { createSheet, createBook, colName, colNum, splitId, mapRefs, shiftFormula, insertShift, fmtDate, toSerial, FUNCTIONS: Object.keys(FN).concat(Object.keys(LAZY)).sort() };
   if (typeof module !== 'undefined') module.exports = api; else root.Formula = api;
 })(this);
