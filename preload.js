@@ -1,4 +1,4 @@
-// The only bridge between Desk pages and the main process: a few Claude calls, nothing else.
+// The only bridge between Desk pages and the main process: a few Claude calls, nothing else (and, for the checks only, a PDF).
 const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('deskAI', {
   ask: req => ipcRenderer.invoke('ai:ask', req),
@@ -13,3 +13,4 @@ contextBridge.exposeInMainWorld('deskAI', {
   setKey: key => ipcRenderer.invoke('ai:setKey', key),
   clearKey: () => ipcRenderer.invoke('ai:clearKey'),
 });
+if (process.env.DESK_TEST === '1') contextBridge.exposeInMainWorld('deskTest', { pdf: () => ipcRenderer.invoke('test:pdf') });

@@ -49,6 +49,8 @@ else {
   app.on('second-instance', (_e, argv) => openWindow(appFromArgs(argv)));
   app.whenReady().then(() => {
     require('./ai').register();
+    // Checks only (tests/write-pages-check.js, DESK_TEST=1): the page as Save as PDF makes it. Not there in normal runs.
+    if (process.env.DESK_TEST === '1') require('electron').ipcMain.handle('test:pdf', e => e.sender.printToPDF({ preferCSSPageSize: true, printBackground: true }).then(b => b.toString('base64')));
     app.setAppUserModelId('Desk');
     // "Save" in the apps shows the normal Windows Save dialog, starting in Documents.
     session.defaultSession.on('will-download', (_e, item) => {

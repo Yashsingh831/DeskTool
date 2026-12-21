@@ -1,8 +1,9 @@
 // Drives a running Desk Write window (--remote-debugging-port=9223) over CDP.
 // DESTRUCTIVE: replaces the open document, wipes undo history, and the app autosaves to localStorage.
 // Only run it against a throwaway profile, never the installed Desk:
-//   electron . --open=write --remote-debugging-port=9223 --user-data-dir=<scratch dir>
+//   DESK_TEST=1 electron . --open=write --remote-debugging-port=9223 --user-data-dir=<scratch dir>
 //   DESK_TEST=1 node tests/write-pages-check.js
+// (DESK_TEST=1 on the app gives the print checks their PDF: deskTest.pdf(), Electron's printToPDF; CDP's has none.)
 // A covered or minimised window runs no animation frames and the checks stall: keep it visible, or add to electron:
 //   --disable-features=CalculateNativeWinOcclusion --disable-renderer-backgrounding --disable-backgrounding-occluded-windows
 if (process.env.DESK_TEST !== '1') { console.error('Refusing to run: set DESK_TEST=1 and point CDP_PORT at a dev app started with a scratch --user-data-dir (see header).'); process.exit(2); }
@@ -31,6 +32,26 @@ const press = async (key, n = 1, mods = 0) => {
 const typeText = s => cdp('Input.insertText', { text: s });
 const CTRL = 2;
 const click = async (x, y) => { for (const type of ['mousePressed', 'mouseReleased']) await cdp('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 }); };
+// The text of each page of a PDF (Chromium's): content streams inflated, glyph codes mapped back through the fonts' ToUnicode maps.
+const pdfText = buf => {
+  const s = buf.toString('latin1'), obj = {}, h = x => parseInt(x, 16);
+  for (const m of s.matchAll(/(\d+) 0 obj([\s\S]*?)endobj/g)) obj[m[1]] = m[2];
+  const ref = (o, k) => (o.match(new RegExp('/' + k + '\\s*(\\d+) 0 R')) || [])[1];
+  const data = n => { const o = obj[n], a = o.indexOf('stream') + 6; return require('zlib').inflateSync(Buffer.from(o.slice(a, o.lastIndexOf('endstream')).replace(/^\r?\n/, ''), 'latin1')).toString('latin1'); };
+  const uni = n => {
+    const m = {}, c = data(n), u = x => String.fromCharCode(...x.match(/..../g).map(h));
+    for (const b of c.matchAll(/beginbfchar([\s\S]*?)endbfchar/g)) for (const [, a, d] of b[1].matchAll(/<(\w+)>\s*<(\w+)>/g)) m[h(a)] = u(d);
+    for (const b of c.matchAll(/beginbfrange([\s\S]*?)endbfrange/g)) for (const [, a, z, d] of b[1].matchAll(/<(\w+)>\s*<(\w+)>\s*<(\w+)>/g)) for (let i = h(a); i <= h(z); i++) m[i] = String.fromCharCode(h(d) + i - h(a));
+    return m;
+  };
+  const pages = n => (/\/Kids/.test(obj[n]) ? [...obj[n].match(/\/Kids\s*\[([^\]]*)\]/)[1].matchAll(/(\d+) 0 R/g)].flatMap(k => pages(k[1])) : [n]);
+  return pages(ref(obj[Object.keys(obj).find(k => /\/Type\s*\/Catalog/.test(obj[k]))], 'Pages')).map(p => {
+    const fonts = {}; let font = {}, out = '';
+    for (const [, f, n] of (obj[p].match(/\/Font\s*<<([^>]*)>>/)?.[1] || '').matchAll(/\/(\w+)\s*(\d+) 0 R/g)) fonts[f] = ref(obj[n], 'ToUnicode') ? uni(ref(obj[n], 'ToUnicode')) : {};
+    for (const [, f, x] of data(ref(obj[p], 'Contents')).matchAll(/\/(\w+) [\d.]+ Tf|<([0-9A-Fa-f]+)>/g)) if (f) font = fonts[f] || {}; else out += (x.match(/..../g) || []).map(g => font[h(g)] || '').join('');
+    return out;
+  });
+};
 // Ctrl+Z one step at a time until the document equals __before; returns the steps taken, or -1.
 const undoTo = async n => { for (let i = 1; i <= n; i++) { await press('z', 1, CTRL); if (await ev(`T.settle().then(() => pager.cleanHTML(page) === __before)`)) return i; } return -1; };
 
@@ -539,6 +560,42 @@ window.T = {
   await edge('cols 2: typing keys at page end', `${cols2}; window.__i = T.at(a, a.length); T.caretAt(a, a.length)`, async () => { for (const c of 'abc') await press(c); },
     `T.txt() === __txt.slice(0, __i) + 'abc' + __txt.slice(__i) && ${caretAt(3)} && T.textInGaps() === 0`, 3);
   await ev(`setLayout('cols', 1)`);
+
+  // Print and PDF: while printing the sheets sit edge to edge (pitch = paper height, in whole px), so printed page k is sheet k with
+  // its own footer and number. The PDF comes from Electron's printToPDF (the app's DESK_TEST-only bridge), which fires
+  // beforeprint and afterprint itself.
+  // One column at 150% zoom: printing paginates at 100%, where lines break as on paper.
+  // In two columns bigDoc's 25-row tables are taller than a sheet and overflow (text in gaps by design), so "restored"
+  // there means the same gaps as before printing.
+  for (const c of [1, 2]) try {
+    const paperH = await ev(`(async () => { setZoom(${c === 1 ? 150 : 100}); await T.openCols(T.bigDoc(30), ${c}); insertPageNumber('bottom', 'right', 'pageof'); await T.settle();
+      window.__gl = JSON.stringify(T.gapList()); window.__pr = null; addEventListener('beforeprint', () => { __pr = [pager.pitch, pager.pages()]; }, { once: true }); return pageDims()[1] * CM; })()`);
+    const pdf = Buffer.from(await ev('deskTest.pdf()'), 'base64'), text = pdfText(pdf).map(t => t.replace(/\s/g, ''));
+    const [pr, n, pitch, gaps, same] = await ev(`T.settle().then(() => [__pr, pager.pages(), pager.pitch, ${c} === 1 ? T.textInGaps() : 0, JSON.stringify(T.gapList()) === __gl && T.zoom() === ${c === 1 ? 1.5 : 1}])`);
+    eq(`cols ${c}: PDF pages match sheets (${n})`, [(pdf.toString('latin1').match(/\/Type\s*\/Page(?!s)/g) || []).length, pr?.[1], n > 10], [n, n, true]);
+    eq(`cols ${c}: sheets edge to edge while printing`, pr?.[0] >= paperH && pr?.[0] < paperH + 1, true); // rounded up to whole px (see the 150-sheet check)
+    eq(`cols ${c}: numbers in PDF`, [text[1]?.includes('Page2of' + n), text.every((t, i) => t.includes(`Page${i + 1}of${n}`))], [true, true]);
+    eq(`cols ${c}: screen restored`, [Math.abs(pitch - paperH - 24) < 0.01, gaps, same], [true, 0, true]);
+  } catch (e) { fails++; console.log(`FAIL cols ${c} print — ${e.message.split('\n')[0]}`); }
+  try { // Web layout prints the Print layout's pages, then is Web layout again (no gaps).
+    const n = await ev(`(async () => { await T.open(T.bigDoc(10)); const n = pager.pages(); setWeb(true); await T.settle(); return n; })()`);
+    const pdf = Buffer.from(await ev('deskTest.pdf()'), 'base64');
+    eq('Web layout: PDF pages match sheets', [(pdf.toString('latin1').match(/\/Type\s*\/Page(?!s)/g) || []).length, ...await ev(`T.settle().then(() => [document.body.classList.contains('web'), page.querySelectorAll('.pg').length])`)], [n, true, 0]);
+    await ev(`setWeb(false); T.settle()`);
+  } catch (e) { fails++; console.log(`FAIL Web layout print — ${e.message.split('\n')[0]}`); }
+  try { // Chromium prints pages a whole number of px tall (A4: 1123 for a 1122.52 sheet): over 150 sheets nothing drifts onto the page before.
+    const n = await ev(`(async () => { await T.open(Array.from({ length: 150 }, (_, i) => '<p>Para ' + i + '</p>').join('<div class="pb" contenteditable="false"></div>')); insertPageNumber('top', 'center', 'pageof'); await T.settle(); return pager.pages(); })()`);
+    const text = pdfText(Buffer.from(await ev('deskTest.pdf()'), 'base64')).map(t => t.replace(/\s/g, ''));
+    eq(`${n} sheets: PDF page k is sheet k`, [text.length, text.every((t, i) => t.includes(`Page${i + 1}of${n}`) && t.includes(`Para${i}`) && !t.includes(`Page${i}of`))], [150, true]);
+  } catch (e) { fails++; console.log(`FAIL 150 sheets print — ${e.message.split('\n')[0]}`); }
+  await check('.docx fields', `(async () => {
+    load({ html: T.bigDoc(3), footer: 'Confidential' }); await T.settle(); insertPageNumber('bottom', 'right', 'pageof'); setLayout('firstPage', true); setLayout('startAt', 5); await T.settle();
+    await loadScript('vendor/jszip.min.js'); const z = await JSZip.loadAsync(await T.capture(() => saveDocx()));
+    const feet = await Promise.all(Object.keys(z.files).filter(f => /^word\\/footer\\d*\\.xml$/.test(f)).map(f => z.file(f).async('string')));
+    const doc = await z.file('word/document.xml').async('string'), sp = doc.slice(doc.lastIndexOf('<w:sectPr'));
+    const f = feet.find(x => x.includes('Confidential')) || '', paras = f.match(/<w:p[ >][\\s\\S]*?<\\/w:p>/g) || [];
+    return [/<w:instrText[^>]*>\\s*PAGE\\s*</.test(f), /<w:instrText[^>]*>\\s*NUMPAGES\\s*</.test(f), sp.includes('<w:titlePg/>'), sp.includes('<w:pgNumType w:start="5"/>'), paras.length, paras.some(p => p.includes('Confidential') && !p.includes('PAGE'))];
+  })()`, [true, true, true, true, 2, true]);
 
   console.log(fails ? `\n${fails} FAILED` : '\nall write pages checks OK');
   process.exit(fails ? 1 : 0);

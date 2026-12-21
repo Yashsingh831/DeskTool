@@ -65,17 +65,16 @@
   body.read .ribbon, body.read #nav, body.read #comments { display: none !important; }
   body.read #scroll { background: #f7f3ea; }
   body.web #sheet { width: auto !important; margin: 0 24px; }
+  /* Print prints the sheets themselves, edge to edge (the pitch is the paper height while printing): page k is sheet k. */
   @media print {
-    main { display: block; } #nav, #comments { display: none !important; }
-    #scroll { padding: 0; overflow: visible; }
-    #sheet { box-shadow: none; width: auto !important; min-height: 0 !important; padding: 0 !important; zoom: 1 !important; }
-    #page .pg { display: none !important; } /* shortcut: print ignores sheets until the print task */
-    #sheets, .sheet { display: contents; } .sheet > :not(#hdr, #ftr), .sheet::after { display: none; }
-    #hdr { position: fixed; top: -1.2cm; left: 0; right: 0; } #ftr { position: fixed; bottom: -1.2cm; left: 0; right: 0; }
-    #hdr:empty, #ftr:empty { display: none; }
-    #wm { position: fixed; }
-    #page .pb { border: none; break-after: page; margin: 0; } #page .pb::after { display: none; }
-    #page .cmt { background: none; border: none; }
+    body > :not(main), main > :not(#scroll) { display: none !important; }
+    body { padding: 0 !important; }
+    main { display: block; } #scroll { padding: 0; overflow: visible; }
+    #sheet { background: none; box-shadow: none; } .sheet { box-shadow: none; } #wm { display: none; }
+    :is(#hdr, #ftr, .hc, .fc):empty::before { content: none; }
+    /* Nothing here may change a box's size: the sheets were paginated with the screen's layout. */
+    #page .pb { border-top-color: transparent; } #page .pb::after { display: none; }
+    #page .cmt { background: none; border-bottom-color: transparent; }
     * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   }
 </style>
@@ -221,10 +220,16 @@ function applyLayout() {
   sheetEl.style.setProperty('--body', body); sheetEl.style.setProperty('--head', head);
   document.querySelector('#wm span').textContent = layout.watermark;
   hfVer++;
-  document.getElementById('pagecss').textContent = `@page { size: ${layout.size} ${layout.orient}; margin: ${mt}cm ${ms}cm; }`;
-  pager.geometry({ textH: (h - 2 * mt) * CM, pitch: h * CM + SHEET_GAP, cols: layout.cols, colGap: 1.25 * CM, width: (w - 2 * ms) * CM });
+  document.getElementById('pagecss').textContent = `@page { size: ${layout.size} ${layout.orient}; margin: 0 }`;
+  setGeometry(false);
   repaginate({ full: true });
   changed();
+}
+// On screen a grey gap separates the sheets. Printing puts them edge to edge at the printed page's height, which
+// Chromium rounds up to whole px (A4: 1123 for 1122.52; unrounded, 100 sheets would drift 48px off their pages).
+function setGeometry(print) {
+  const [w, h] = pageDims(), [mt, ms] = MARGINS[layout.margin];
+  pager.geometry({ textH: (h - 2 * mt) * CM, pitch: print ? Math.ceil(h * CM - 1e-6) : h * CM + SHEET_GAP, cols: layout.cols, colGap: 1.25 * CM, width: (w - 2 * ms) * CM });
 }
 
 /* ---------- sheets ---------- */
@@ -248,7 +253,7 @@ function repaginate(opts = {}) {
     showPage();
   });
 }
-// Readers that show pages (Word count, .docx, print) first finish any background pagination.
+// Readers that show pages (Word count, .docx) first finish any background pagination.
 const paginateNow = () => document.body.classList.contains('web') || pager.paginate({ full: true });
 function showWords() {
   if (!wordsDirty) return;
@@ -508,15 +513,16 @@ async function saveDocx() {
   paginateNow();
   const hex = c => { const m = String(c).match(/[\d.]+/g); return m && !(m.length === 4 && +m[3] === 0) ? m.slice(0, 3).map(x => Math.round(+x).toString(16).padStart(2, '0')).join('') : undefined; };
   const align = el => ({ center: D.AlignmentType.CENTER, right: D.AlignmentType.RIGHT, justify: D.AlignmentType.JUSTIFIED }[getComputedStyle(el).textAlign]);
+  const look = el => { const cs = getComputedStyle(el); return { bold: +cs.fontWeight >= 600, italics: cs.fontStyle === 'italic', underline: cs.textDecorationLine.includes('underline') ? {} : undefined, strike: cs.textDecorationLine.includes('line-through'), color: hex(cs.color), size: Math.round(parseFloat(cs.fontSize) * 1.5), font: cs.fontFamily.split(',')[0].replace(/["']/g, ''), superScript: cs.verticalAlign === 'super', subScript: cs.verticalAlign === 'sub' }; };
   function runs(node) {
     const out = [];
     node.childNodes.forEach(n => {
       if (n.nodeType === 3) {
         if (!n.nodeValue) return;
-        const cs = getComputedStyle(n.parentElement);
         let bg; for (let e = n.parentElement; e && e !== page; e = e.parentElement) { const b = hex(getComputedStyle(e).backgroundColor); if (b) { bg = b; break; } if (/^(P|LI|TD|TH|H\d)$/.test(e.tagName)) break; }
-        out.push(new D.TextRun({ text: n.nodeValue, bold: +cs.fontWeight >= 600, italics: cs.fontStyle === 'italic', underline: cs.textDecorationLine.includes('underline') ? {} : undefined, strike: cs.textDecorationLine.includes('line-through'), color: hex(cs.color), size: Math.round(parseFloat(cs.fontSize) * 1.5), font: cs.fontFamily.split(',')[0].replace(/["']/g, ''), shading: bg ? { fill: bg } : undefined, superScript: cs.verticalAlign === 'super', subScript: cs.verticalAlign === 'sub' }));
-      } else if (n.nodeName === 'BR') out.push(new D.TextRun({ break: 1 }));
+        out.push(new D.TextRun({ text: n.nodeValue, ...look(n.parentElement), shading: bg ? { fill: bg } : undefined }));
+      } else if (n.classList?.contains('fld')) out.push(new D.TextRun({ children: [n.dataset.f === 'pages' ? D.PageNumber.TOTAL_PAGES : D.PageNumber.CURRENT], ...look(n) })); // a real page-number field
+      else if (n.nodeName === 'BR') out.push(new D.TextRun({ break: 1 }));
       else if (n.nodeName === 'IMG') { const img = imageRun(n); if (img) out.push(img); }
       else if (n.nodeName === 'A' && /^(https?|mailto):/.test(n.getAttribute('href') || '')) out.push(new D.ExternalHyperlink({ link: n.href, children: [new D.TextRun({ text: n.innerText, style: 'Hyperlink' })] }));
       else if (n.nodeType === 1 && !/^(UL|OL|TABLE)$/.test(n.nodeName) && !pager.isGap(n)) out.push(...runs(n));
@@ -553,14 +559,21 @@ async function saveDocx() {
   }
   const [w, h] = pageDims(), [mt, ms] = MARGINS[layout.margin];
   const tw = cm => Math.round(cm * 567);
-  const textOf = el => (el.innerText.trim() ? [new D.Paragraph({ children: runs(el) })] : []);
+  // Header/footer: one paragraph per line (each block, and the text between blocks), with its own alignment.
+  function lines(el) {
+    const out = [], line = [], flush = () => { const ns = line.splice(0); if (ns.some(n => n.textContent.trim())) out.push(new D.Paragraph({ children: runs({ childNodes: ns }), alignment: align(el) })); };
+    el.childNodes.forEach(n => { if (n.nodeType === 1 && getComputedStyle(n).display === 'block') { flush(); out.push(new D.Paragraph({ children: runs(n), alignment: align(n) })); } else line.push(n); });
+    flush();
+    return el.textContent.trim() ? out : [];
+  }
   const doc = new D.Document({
     creator: 'Desk Write', title: docname.value,
     numbering: { config: [{ reference: 'num', levels: Array.from({ length: 9 }, (_, i) => ({ level: i, format: [D.LevelFormat.DECIMAL, D.LevelFormat.LOWER_LETTER, D.LevelFormat.LOWER_ROMAN][i % 3], text: `%${i + 1}.`, alignment: D.AlignmentType.START, style: { paragraph: { indent: { left: 720 * (i + 1), hanging: 360 } } } })) }] },
     sections: [{
-      properties: { page: { size: { width: tw(w), height: tw(h) }, margin: { top: tw(mt), bottom: tw(mt), left: tw(ms), right: tw(ms) } }, column: layout.cols > 1 ? { count: layout.cols, space: 708 } : undefined },
-      headers: { default: new D.Header({ children: textOf(hdr) }) },
-      footers: { default: new D.Footer({ children: textOf(ftr) }) },
+      properties: { titlePage: layout.firstPage || undefined, page: { size: { width: tw(w), height: tw(h) }, margin: { top: tw(mt), bottom: tw(mt), left: tw(ms), right: tw(ms) }, pageNumbers: { start: layout.startAt } }, column: layout.cols > 1 ? { count: layout.cols, space: 708 } : undefined },
+      // Different first page: sheet 1 gets an empty header and footer.
+      headers: { default: new D.Header({ children: lines(hdr) }), first: layout.firstPage ? new D.Header({ children: [new D.Paragraph('')] }) : undefined },
+      footers: { default: new D.Footer({ children: lines(ftr) }), first: layout.firstPage ? new D.Footer({ children: [new D.Paragraph('')] }) : undefined },
       children: blocks(page),
     }],
   });
@@ -777,7 +790,11 @@ function clip(e) {
   if (e.type === 'cut') { keepSel(); exec('delete'); }
 }
 page.addEventListener('copy', clip); page.addEventListener('cut', clip);
-addEventListener('beforeprint', paginateNow);
+// Print and Save as PDF: the sheets edge to edge, paginated at once (Web layout prints as Print layout); then back to the screen.
+// At 100% zoom, so lines break as they will on paper.
+let printWeb = false, printZoom = '';
+addEventListener('beforeprint', () => { printWeb = document.body.classList.contains('web'); printZoom = sheetEl.style.zoom; document.body.classList.remove('web'); sheetEl.style.zoom = ''; setGeometry(true); pager.paginate({ full: true }); });
+addEventListener('afterprint', () => { document.body.classList.toggle('web', printWeb); sheetEl.style.zoom = printZoom; setGeometry(false); repaginate({ full: true }); });
 page.addEventListener('load', () => repaginate({ full: true }), true); // images change height when they finish loading
 document.fonts.addEventListener('loadingdone', () => repaginate({ full: true }));
 docname.addEventListener('input', changed);
