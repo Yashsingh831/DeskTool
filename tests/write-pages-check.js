@@ -258,6 +258,7 @@ window.T = {
   const kept = `T.settle().then(() => new Promise(r => setTimeout(r, 800))).then(async () => { const a = [T.txt().includes('Keep me'), pager.cleanText(page).includes('Keep me'), pager.cleanHTML(page).includes('Keep me'), JSON.parse(localStorage.getItem(KEY)).html.includes('Keep me'), T.textInGaps()]; repaginate({ full: true }); await T.settle(); return [...a, T.txt().includes('Keep me')]; })`;
   await check('opened class "pg" is kept', `T.open(T.words(2000) + '<p class="pg">Keep me</p>' + T.words(2000)).then(() => ${kept})`, [true, true, true, true, 0, true]);
   await check('opened class "pg" around an image is kept', `(async () => { await T.open(T.words(2000) + '<p class="pg" contenteditable="false">' + T.img() + '</p>' + T.words(2000)); const a = [page.querySelectorAll('img').length, pager.cleanHTML(page).includes('<img')]; repaginate({ full: true }); await T.settle(); return [...a, page.querySelectorAll('img').length, pager.cleanHTML(page).includes('<img'), T.textInGaps()]; })()`, [1, true, 1, true, 0]);
+  await check('opened image with class "pg" is kept', `(async () => { await T.open(T.words(2000) + '<p>' + T.img().replace('<img', '<img class="pg" contenteditable="false"') + '</p>' + T.words(2000)); repaginate({ full: true }); await T.settle(); return [page.querySelectorAll('img').length, pager.cleanHTML(page).includes('<img'), T.textInGaps()]; })()`, [1, true, 0]);
   try {
     await ev(`(async () => { await T.open(T.words(2000) + '<p><br></p>' + T.words(2000)); T.caretAt(page.children[[...page.children].findIndex(p => p.tagName === 'P' && !p.textContent)], 0); await navigator.clipboard.write([new ClipboardItem({ 'text/html': new Blob(['<p>a</p><p class="pg">Keep me</p><p>b</p>'], { type: 'text/html' }), 'text/plain': new Blob(['a Keep me b'], { type: 'text/plain' }) })]); })()`);
     await press('v', 1, CTRL);
@@ -267,6 +268,13 @@ window.T = {
   const across = `await T.open(T.words(4000)); const g = T.spanGap(), r = T.span(g.previousSibling, g.previousSibling.length - 10, g.nextSibling, 10); page.focus(); getSelection().removeAllRanges(); getSelection().addRange(r); savedRange = r.cloneRange()`;
   await edge('font size across a span gap', across, () => ev('setFontSize(20)'), `pager.cleanHTML(page) !== __before`, 3); // not textInGaps: a sheet's first line that grows mid-line sticks up by the extra height (the gap aligns its first character)
   await edge('Ctrl+B across a span gap', across, () => press('b', 1, CTRL), `pager.cleanHTML(page) !== __before && T.textInGaps() === 0`, 3);
+  // Two size changes, then undo: the first undo steps back to the first size, the rest to the start.
+  try {
+    await ev(`(async () => { ${across}; window.__before = pager.cleanHTML(page); await T.frames(1); setFontSize(20); await T.settle(); window.__mid = pager.cleanHTML(page); setFontSize(28); await T.settle(); window.__after = pager.cleanHTML(page); })()`);
+    let k = 0; while (k < 3 && !(await ev(`T.settle().then(() => pager.cleanHTML(page) === __mid)`))) { await press('z', 1, CTRL); k++; }
+    await check('font size twice: undo reaches the first size', `T.settle().then(() => [pager.cleanHTML(page) === __mid, __mid !== __before, __mid !== __after])`, [true, true, true]);
+    const j = await undoTo(4); eq('font size twice: undo reaches the start', j > 0, true);
+  } catch (e) { fails++; console.log(`FAIL font size twice — ${e.message.split('\n')[0]}`); }
 
   // Everything that reads the document sees it without gaps.
   await check('readers: doc with every gap kind', `(async () => { await T.open(T.bigDoc(10)); window.__web = await T.webText(); return ['div', 'span', 'tr', 'li'].map(t => !!page.querySelector(t + '.pg')); })()`, [true, true, true, true]);

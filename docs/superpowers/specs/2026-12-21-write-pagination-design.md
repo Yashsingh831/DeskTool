@@ -109,7 +109,7 @@ the same pages, the same page ends, the right numbers.
 - Positions are always measured relative to `#page`'s current box (never a cached top), and scroll anchoring is
   turned off on the scrolling container (`overflow-anchor: none`); otherwise inserting a gap above the visible
   part makes the browser scroll and every later measurement is off by that amount. (Both found in the test.)
-- Removing gaps: remove every `.pg`, then `normalize()` each parent they were in, so split text nodes merge back.
+- Removing gaps: remove every gap (a `.pg` the pager made: a `div`/`span`/`li`/`tr`, not editable and empty), then `normalize()` each parent they were in, so split text nodes merge back.
 - Before the browser performs a delete (`beforeinput` with `inputType` starting `delete`), remove all gaps, so
   Backspace/Delete at a page edge reach real text instead of the gap; the `input` that follows repaginates.
   (Script-driven `execCommand` does not fire `beforeinput`; app code that deletes through `exec()` must strip
@@ -191,10 +191,10 @@ the same pages, the same page ends, the right numbers.
 
 ### Saving and everything that reads the document
 
-- One helper returns the document HTML without gaps (clone, remove `.pg`, normalize). Autosave, .docx/.doc/.html
+- One helper returns the document HTML without gaps (clone, remove the gaps, normalize). Autosave, .docx/.doc/.html
   export and copy use it; a matching text helper serves .txt, word count and the Claude panel's context.
 - Copy and cut put gap-free content on the clipboard.
-- Paste: anything with class `pg` coming in is removed by the next pagination (pagination removes all `.pg`).
+- Paste and open: a user's element that happens to have class `pg` is not a gap; the class is taken off and the element is kept.
 - .docx: header/footer fields map to `PageNumber.CURRENT` / `PageNumber.TOTAL_PAGES`; `titlePage: true` when
   Different first page is on (with empty first-page header/footer); section `pageNumbers: { start: startAt }`.
   The block converter skips `.pg` elements. Manual page breaks export as today.
