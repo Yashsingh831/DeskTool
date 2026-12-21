@@ -7,14 +7,14 @@
 const Pager = {
   create(page, done = () => {}) {
     let textH = 0, pitch = 0, cols = 1, n = 1, k = 0, z = 1;
-    let cur = null, stale = new Set(), lifted = null, seen = [], watch = null, guard = 0, job = 0, pending = false, waiters = [], gapCount = -1, lastSyncMs = 0;
+    let cur = null, stale = new Set(), made = null, lifted = null, seen = [], watch = null, guard = 0, job = 0, pending = false, waiters = [], gapCount = -1, lastSyncMs = 0;
     const isGap = node => node?.nodeType === 1 && node.classList.contains('pg');
     // CSS zoom on an ancestor: rects come back zoomed, style lengths are unzoomed.
     const zoomOf = () => { let f = 1; for (let e = page; e; e = e.parentElement) f *= parseFloat(getComputedStyle(e).zoom) || 1; return f; };
     const y = v => (v - page.getBoundingClientRect().top) / z; // live page top, never cached
     const top = el => y(el.getBoundingClientRect().top);
     const lim = () => k * pitch + textH, nextTop = () => (k + 1) * pitch;
-    const gap = (h, tag) => { const g = document.createElement(tag); g.className = 'pg'; g.contentEditable = 'false'; g.style.height = Math.max(0, h) + 'px'; return g; };
+    const gap = (h, tag) => { const g = document.createElement(tag); g.className = 'pg'; g.contentEditable = 'false'; g.style.height = Math.max(0, h) + 'px'; made?.push(g); return g; };
 
     // Visual lines of a block on the current sheet: [{top, bottom}].
     function lines(b) {
@@ -165,7 +165,31 @@ const Pager = {
       if (cur && !cur.isConnected) { const ms = lastSyncMs; paginate({ from: k, untilSheet: -1 }); lastSyncMs = ms; return; } // the document changed under the pass: restart there
       const t = performance.now(), budget = Math.min(8, dl.timeRemaining() || 8);
       if (cur) do step(); while (cur && performance.now() - t < budget);
-      if (cur) { n = Math.max(n, count()); job = requestIdleCallback(slice, { timeout: 200 }); } else finish();
+      if (cur) { seam(cur); n = Math.max(n, count()); job = requestIdleCallback(slice, { timeout: 200 }); } else finish();
+    }
+    // What lies past the pass keeps its old sheets: the first stale gap after block c takes up the shift, so that
+    // part of the document shows on whole sheets (no text between them) until the pass reaches it.
+    function seam(c) {
+      for (const g of page.querySelectorAll('.pg')) {
+        if (!stale.has(g) || !(c.contains(g) || c.compareDocumentPosition(g) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+        const box = g.tagName === 'TR' ? g.cells[0] : g, h = parseFloat(box.style.height) || 0, t = endOf(g);
+        if (isNaN(t)) return;
+        const to = Math.ceil((t - h - 0.5) / pitch) * pitch; // the nearest sheet top the gap can reach
+        if (Math.abs(to - t) >= 0.5) box.style.height = h + to - t + 'px';
+        return;
+      }
+    }
+    // Restart after the last gap that ends at or before sheet `from` and still ends exactly at a sheet top.
+    function restart(from) {
+      const gs = [...page.querySelectorAll('.pg')];
+      let lo = 0, hi = gs.length;
+      while (lo < hi) { const m = (lo + hi) >> 1; endOf(gs[m]) <= from * pitch + 1 ? lo = m + 1 : hi = m; }
+      let i = lo - 1;
+      while (i >= 0 && !aligned(gs[i])) i--;
+      stale = new Set(gs.slice(i + 1));
+      if (i < 0) { k = 0; cur = page.firstElementChild; }
+      else { const g = gs[i], a = afterOf(g); k = Math.round(startOf(a) / pitch); cur = g.parentNode === page ? a : g; while (cur.parentNode !== page) cur = cur.parentNode; }
+      guard = 0;
     }
 
     // lift(): before a native edit whose extent is unknown (undo, redo, Replace All), every gap comes out so the edit sees
@@ -174,13 +198,15 @@ const Pager = {
       if (lifted) return strip(); // a second native edit before the next pass: the first snapshot and its records still apply
       const gs = [...page.querySelectorAll('.pg')].filter(g => !stale.has(g));
       const topOf = nd => { while (nd && nd.parentNode !== page) nd = nd.parentNode; return nd; };
-      lifted = gs.map(g => ({ g, parent: g.parentNode, prev: g.previousSibling, len: g.previousSibling?.length ?? -1, next: g.nextSibling, at: g.parentNode === page ? g.previousElementSibling : topOf(g) }));
+      lifted = !gs.length ? null : gs.map(g => ({ g, parent: g.parentNode, prev: g.previousSibling, len: g.previousSibling?.length ?? -1, next: g.nextSibling, at: g.parentNode === page ? g.previousElementSibling : topOf(g) }));
       strip();
-      if (lifted.length) (watch ||= new MutationObserver(rs => seen.push(...rs))).observe(page, { subtree: true, childList: true, characterData: true });
+      if (lifted) (watch ||= new MutationObserver(rs => seen.push(...rs))).observe(page, { subtree: true, childList: true, characterData: true, attributes: true });
     }
     function relay() {
-      if (!watch) return; seen.push(...watch.takeRecords()); watch.disconnect();
-      const gs = lifted, rs = seen; lifted = null; seen = [];
+      const gs = lifted; lifted = null;
+      if (!watch) return false;
+      seen.push(...watch.takeRecords()); watch.disconnect();
+      const rs = seen; seen = [];
       if (!gs?.length) return false;
       // First top-level block the edit touched; unknown (a node no longer in the page) puts nothing back.
       let first = null;
@@ -193,8 +219,12 @@ const Pager = {
       }
       const stop = first && first.previousElementSibling;
       if (first && !stop) return false;
-      for (const { g, parent, prev, len, next, at } of gs) {
+      let last = null;
+      for (const { g, parent, prev: was, len, next, at } of gs) {
         if (stop && !(at && at.compareDocumentPosition(stop) & Node.DOCUMENT_POSITION_FOLLOWING)) break;
+        // A second gap in one text: normalize() merged the text before it into the first piece, which the previous gap now ends.
+        const prev = was && was.parentNode !== parent && last?.parent === parent ? last.g.nextSibling : was;
+        last = { g, parent };
         if (prev?.nodeType === 3 && prev.parentNode === parent) { if (prev.length < len) break; if (prev.length > len) prev.splitText(len); prev.after(g); }
         else if (next?.parentNode === parent) next.before(g);
         else if (!prev && parent.isConnected) parent.prepend(g);
@@ -212,23 +242,24 @@ const Pager = {
       z = zoomOf();
       if (full) { from = 0; untilSheet = Infinity; if (watch) watch.disconnect(); lifted = null; seen = []; unpaginate(); } // full: a fresh layout
       else if (relay() && keep) from = sheetOf(keep.startContainer, keep.startOffset); // the caller measured the edit without those gaps
-      // An edit past where the background pass has got to is left to it; one before it restarts there.
-      let until = Math.max(from, untilSheet);
-      if (pending && cur) { if (k < from) until = -1; from = Math.min(from, k); }
+      // An edit before where the background pass has got to restarts the pass there. One past it is paginated on its own
+      // from the gap before it (the seam keeps that part on whole sheets), and the background pass then goes on.
+      const until = Math.max(from, untilSheet);
+      let behind = pending && cur && k < from ? { cur, k, stale, guard } : null;
+      if (pending && cur && !behind) from = Math.min(from, k);
       if (cols !== 1) { unpaginate(); cur = null; } // shortcut: more than one column is not paginated yet (no gaps); the columns task replaces this.
       else if (!full && unchanged()) cur = null;    // most keystrokes: no gap moves, so nothing in the document is touched
       else {
-        // Restart after the last gap that ends at or before sheet `from` and still ends exactly at a sheet top.
-        const gs = [...page.querySelectorAll('.pg')];
-        let lo = 0, hi = gs.length;
-        while (lo < hi) { const m = (lo + hi) >> 1; endOf(gs[m]) <= from * pitch + 1 ? lo = m + 1 : hi = m; }
-        let i = lo - 1;
-        while (i >= 0 && !aligned(gs[i])) i--;
-        stale = new Set(gs.slice(i + 1));
-        if (i < 0) { k = 0; cur = page.firstElementChild; }
-        else { const g = gs[i], a = afterOf(g); k = Math.round(startOf(a) / pitch); cur = g.parentNode === page ? a : g; while (cur.parentNode !== page) cur = cur.parentNode; }
-        guard = 0;
+        if (behind) made = [];
+        restart(from);
+        if (behind && k <= behind.k) behind = null;  // no sound gap between the pass and the edit: this pass takes over
         while (cur && k <= until) step();
+        if (behind) {
+          if (cur) seam(cur);
+          ({ cur, k, guard } = behind); stale = new Set([...behind.stale, ...made]); // the background pass redoes this part when it gets here
+        }
+        made = null;
+        if (cur) seam(cur);
       }
       if (keep && !sel.rangeCount) try { sel.addRange(keep); } catch {}
       n = cur ? Math.max(n, count()) : count();
