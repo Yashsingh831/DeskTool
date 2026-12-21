@@ -349,7 +349,7 @@ function startEdit(initial) {
     input.value = initial ?? S().cells[k] ?? '';
     input.spellcheck = false;
   }
-  editing = { td, input, k };
+  editing = { td, input, k, home: book.active };
   td.textContent = ''; td.className = ''; td.appendChild(input); input.focus();
   if (input.setSelectionRange) input.setSelectionRange(input.value.length, input.value.length);
   $('mode').textContent = 'Edit';
@@ -362,7 +362,7 @@ function startEdit(initial) {
     else if (['ArrowUp', 'ArrowDown'].includes(e.key) && initial !== undefined && input.tagName === 'INPUT' && !input.value.startsWith('=')) { e.preventDefault(); commit(input.value); move(0, e.key === 'ArrowUp' ? -1 : 1); }
     e.stopPropagation();
   };
-  input.onblur = () => setTimeout(() => { if (editing?.input === input && !refPicking) commit(input.value); }, 0);
+  input.onblur = () => setTimeout(() => { if (editing?.input === input && !refPicking && editing.home === book.active) commit(input.value); }, 0);
 }
 function cancelEdit() { editing = null; $('mode').textContent = 'Ready'; render(); wrap.focus(); }
 function commit(raw) {
@@ -371,9 +371,13 @@ function commit(raw) {
   if ((S().cells[k] ?? '') !== raw) { snapshot(); setCell(k, raw); }
   changed(); wrap.focus();
 }
-// While typing a formula, clicking a cell inserts its address.
+// While typing a formula, clicking a cell inserts its address; the sheet tabs stay clickable so other sheets' cells can be picked.
+function goHome() { // back to the sheet the edit started on, with that cell selected
+  if (!editing || editing.home === book.active) return;
+  const c = splitId(editing.k); useSheet(editing.home); cur = [...c]; anchor = [...c];
+}
 let refPicking = false;
-function formulaInput() { const el = editing?.input || (document.activeElement === fx ? fx : null); return el && el.tagName === 'INPUT' && el.value.startsWith('=') && /[=(,+\-*/^&<>:]\s*$/.test(el.value.slice(0, el.selectionStart)) ? el : null; }
+function formulaInput() { const el = editing && editing.home !== book.active ? fx : editing?.input || (document.activeElement === fx ? fx : null); return el && el.tagName === 'INPUT' && el.value.startsWith('=') && /[=(,+\-*/^&<>:]\s*$/.test(el.value.slice(0, el.selectionStart)) ? el : null; }
 
 /* ---------- mouse ---------- */
 grid.addEventListener('mousedown', e => {
@@ -383,14 +387,16 @@ grid.addEventListener('mousedown', e => {
   const fIn = formulaInput();
   if (fIn && td) {
     e.preventDefault(); refPicking = true;
+    const pre = editing && book.active !== editing.home ? Formula.quoteSheet(S().name) + '!' : '';
     const start = td.dataset.id, pos = fIn.selectionStart, before = fIn.value.slice(0, pos), after = fIn.value.slice(fIn.selectionEnd);
     const put = ref => { fIn.value = before + ref + after; fIn.setSelectionRange(before.length + ref.length, before.length + ref.length); (fIn === fx ? editing?.input : fx) && ((fIn === fx ? editing?.input : fx).value = fIn.value); };
-    put(start);
-    const over = ev => { const t = ev.target.closest?.('td'); if (t) put(t.dataset.id === start ? start : `${start}:${t.dataset.id}`); };
+    put(pre + start);
+    const over = ev => { const t = ev.target.closest?.('td'); if (t) put(pre + (t.dataset.id === start ? start : `${start}:${t.dataset.id}`)); };
     grid.addEventListener('mouseover', over);
     addEventListener('mouseup', () => { grid.removeEventListener('mouseover', over); refPicking = false; fIn.focus(); }, { once: true });
     return;
   }
+  if (editing && editing.home !== book.active) return e.preventDefault(); // nothing to pick here: don't commit to the wrong sheet
   if (editing) commit(editing.input.value);
   if (th) {
     e.preventDefault();
@@ -519,10 +525,10 @@ fx.addEventListener('keydown', e => {
   if (e.key === 'Enter') {
     e.preventDefault();
     const k = id(...cur), v = editing ? editing.input.value : fx.value;
-    if (editing) { commit(v); } else if ((S().cells[k] ?? '') !== v) { snapshot(); setCell(k, v); changed(); }
+    if (editing) { goHome(); commit(v); } else if ((S().cells[k] ?? '') !== v) { snapshot(); setCell(k, v); changed(); }
     wrap.focus(); move(0, 1);
   }
-  if (e.key === 'Escape') { if (editing) cancelEdit(); fx.value = S().cells[id(...cur)] ?? ''; wrap.focus(); }
+  if (e.key === 'Escape') { if (editing) { goHome(); cancelEdit(); } fx.value = S().cells[id(...cur)] ?? ''; wrap.focus(); }
 });
 fx.addEventListener('blur', () => setTimeout(() => { if (!refPicking && !editing) $('mode').textContent = 'Ready'; }, 0));
 addr.addEventListener('keydown', e => {
@@ -993,6 +999,16 @@ function renderTabs() {
   const t = $('tabs');
   t.innerHTML = book.sheets.map((s, i) => `<button class="${i === book.active ? 'on' : ''}" data-i="${i}" title="Right-click for options, double-click to rename">${escapeHtml(s.name)}</button>`).join('') + '<button data-add title="New sheet">＋</button>';
 }
+$('tabs').addEventListener('mousedown', e => {
+  const b = e.target.closest('button[data-i]'); if (!editing || !b) return;
+  const i = +b.dataset.i, away = editing.home !== book.active;
+  if (!away && (i === book.active || !formulaInput())) return; // ordinary edit: the blur commit and click handle it
+  e.preventDefault();
+  if (i === book.active) return;
+  if (i === editing.home) { goHome(); commit(editing.input.value); return; }
+  if (!away) { editing.input.remove(); fx.value = editing.input.value; fx.focus(); } // typing continues in the formula bar
+  useSheet(i);
+});
 $('tabs').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
   if (b.hasAttribute('data-add')) { snapshot(); let n = book.sheets.length + 1; while (book.sheets.some(s => s.name === 'Sheet' + n)) n++; book.sheets.push(blankSheet('Sheet' + n)); useSheet(book.sheets.length - 1); changed(); }

@@ -66,6 +66,23 @@ const check = async (name, expr, want) => { try { eq(name, await ev(expr), want)
   await ev(`useSheet(0); anchor = [1,1]; cur = [1,1]; doCopy(false); anchor = [3,3]; cur = [3,3]; pasteInternal(true); 0`);
   await check('paste values resolves cross-sheet formula', `S().cells.C3`, '14');
 
+
+  // Pick cells on another sheet while typing a formula, with real DOM events.
+  await ev(`window.__ui = {
+    fire: (el, type, o = {}) => el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, ...o })),
+    tab: i => document.querySelector('#tabs button[data-i="' + i + '"]'),
+    td: k => document.querySelector('#grid td[data-id="' + k + '"]'),
+    key: (el, key) => el.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })),
+    type: (el, v) => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); },
+    begin: () => { const u = __ui; useSheet(0); book.sheets[1].cells = { B1: '1', B2: '2', B3: '3' }; book.sheets[0].cells.C1 = 'orig'; changed(); cur = [3,1]; anchor = [3,1]; startEdit('=SUM('); u.fire(u.tab(1), 'mousedown'); u.fire(u.td('B1'), 'mousedown'); u.fire(u.td('B3'), 'mouseover'); u.fire(window, 'mouseup'); },
+  }; book.sheets[1].name = 'Sheet2'; 0`);
+  await check('formula bar takes over on other sheet', `(__ui.begin(), [book.active, document.activeElement === fx, fx.value, !!editing])`, [1, true, '=SUM(Sheet2!B1:B3', true]);
+  await ev(`__ui.type(fx, fx.value + ')'); __ui.key(fx, 'Enter'); 0`);
+  await check('Enter commits to home sheet', `[book.active, book.sheets[0].cells.C1, engine.display('C1'), !!editing]`, [0, '=SUM(Sheet2!B1:B3)', '6', false]);
+  await ev(`__ui.begin(); __ui.key(fx, 'Escape'); 0`);
+  await check('Escape cancels and returns home', `[book.active, book.sheets[0].cells.C1, !!editing]`, [0, 'orig', false]);
+  await ev(`__ui.begin(); __ui.fire(__ui.tab(0), 'mousedown'); 0`);
+  await check('home tab commits and returns', `[book.active, book.sheets[0].cells.C1, !!editing]`, [0, '=SUM(Sheet2!B1:B3', false]);
   console.log(fails ? `\n${fails} FAILED` : '\nall xsheet checks OK');
   process.exit(fails ? 1 : 0);
 })().catch(e => { console.log('FAIL ' + e.message); process.exit(1); });
