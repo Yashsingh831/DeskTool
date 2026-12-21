@@ -254,6 +254,18 @@ window.T = {
     `T.txt() === __txt.slice(0, __i) + '日本語' + __txt.slice(__i) && ${caretAt(3)} && T.textInGaps() === 0`);
   await edge('paste at page end', `${words}; T.caretAt(a, a.length); await T.frames(1); exec('insertHTML', T.bigDoc(3))`, async () => {},
     `(() => { if (T.textInGaps() !== 0 || !page.querySelector('table')) return false; page.focus(); const r = document.createRange(); r.selectNodeContents(page); getSelection().removeAllRanges(); getSelection().addRange(r); const dt = new DataTransfer(); page.dispatchEvent(new ClipboardEvent('copy', { clipboardData: dt, bubbles: true, cancelable: true })); const h = dt.getData('text/html'); return h.includes('Section 3') && h.includes('<table') && !/class="[^"]*\\bpg\\b/.test(h) && !dt.getData('text/plain').includes('\\n\\n\\n'); })()`);
+  // The user's own class="pg" is not a gap: opened or pasted, its text stays (on the page, for readers, in autosave).
+  const kept = `T.settle().then(() => new Promise(r => setTimeout(r, 800))).then(async () => { const a = [T.txt().includes('Keep me'), pager.cleanText(page).includes('Keep me'), pager.cleanHTML(page).includes('Keep me'), JSON.parse(localStorage.getItem(KEY)).html.includes('Keep me'), T.textInGaps()]; repaginate({ full: true }); await T.settle(); return [...a, T.txt().includes('Keep me')]; })`;
+  await check('opened class "pg" is kept', `T.open(T.words(2000) + '<p class="pg">Keep me</p>' + T.words(2000)).then(() => ${kept})`, [true, true, true, true, 0, true]);
+  try {
+    await ev(`(async () => { await T.open(T.words(2000) + '<p><br></p>' + T.words(2000)); T.caretAt(page.children[[...page.children].findIndex(p => p.tagName === 'P' && !p.textContent)], 0); await navigator.clipboard.write([new ClipboardItem({ 'text/html': new Blob(['<p>a</p><p class="pg">Keep me</p><p>b</p>'], { type: 'text/html' }), 'text/plain': new Blob(['a Keep me b'], { type: 'text/plain' }) })]); })()`);
+    await press('v', 1, CTRL);
+    await check('pasted class "pg" is kept', kept, [true, true, true, true, 0, true]);
+  } catch (e) { fails++; console.log(`FAIL pasted class "pg" is kept — ${e.message.split('\n')[0]}`); }
+  // Formatting a selection across a gap: native undo puts the document back exactly.
+  const across = `await T.open(T.words(4000)); const g = T.spanGap(), r = T.span(g.previousSibling, g.previousSibling.length - 10, g.nextSibling, 10); page.focus(); getSelection().removeAllRanges(); getSelection().addRange(r); savedRange = r.cloneRange()`;
+  await edge('font size across a span gap', across, () => ev('setFontSize(20)'), `pager.cleanHTML(page) !== __before`, 3); // not textInGaps: a sheet's first line that grows mid-line sticks up by the extra height (the gap aligns its first character)
+  await edge('Ctrl+B across a span gap', across, () => press('b', 1, CTRL), `pager.cleanHTML(page) !== __before && T.textInGaps() === 0`, 3);
 
   // Everything that reads the document sees it without gaps.
   await check('readers: doc with every gap kind', `(async () => { await T.open(T.bigDoc(10)); window.__web = await T.webText(); return ['div', 'span', 'tr', 'li'].map(t => !!page.querySelector(t + '.pg')); })()`, [true, true, true, true]);
@@ -324,7 +336,24 @@ window.T = {
       eq(`keystroke on ${name} < 16 ms`, t < 16, true);
     } catch (e) { fails++; console.log(`FAIL keystroke on ${name} — ${e.message.split('\n')[0]}`); }
   }
-  await check('background result equals full pass', `T.settle().then(() => [T.textInGaps(), T.fullEq()])`, [0, true]);
+  // A whole keystroke at a sheet edge, middle sheet: keydown to the end of the next frame with its layout (pager part: lastSyncMs).
+  for (const [name, find] of [['block before a div gap', `[...page.querySelectorAll('div.pg')].map(g => g.previousElementSibling).find(b => b?.tagName === 'P' && b.lastChild?.nodeType === 3 && T.box(b.getBoundingClientRect()).t > s * pager.pitch)?.lastChild`],
+    ['span-split paragraph', `[...page.querySelectorAll('span.pg')].find(g => g.previousSibling?.nodeType === 3 && T.box(g.getBoundingClientRect()).t > s * pager.pitch)?.previousSibling`]]) {
+    try {
+      await ev(`(async () => {
+        const s = Math.floor(pager.pages() / 2), n = ${find}; T.caretAt(n, n.length);
+        const sc = document.getElementById('scroll'), sb = sc.getBoundingClientRect(), r = T.span(n, n.length - 1, n, n.length); sc.scrollTop += r.getClientRects()[0].top - (sb.top + sb.height / 2); await T.frames(2);
+        window.__ks = null; let t0, t1;
+        addEventListener('keydown', () => { t0 = performance.now(); }, { capture: true, once: true });
+        page.addEventListener('input', () => { t1 = performance.now(); requestAnimationFrame(v => { page.offsetHeight; __ks = [performance.now() - t0, t1 - t0, v - t1, performance.now() - v]; }); }, { once: true }); // after the app's frame callback
+      })()`);
+      await press('x');
+      const [[t, edit, wait, frame], sync] = await ev(`T.frames(2).then(() => [__ks, pager.lastSyncMs])`); await ev('T.settle()');
+      console.log(`     whole keystroke, ${name}, middle sheet: ${ms(t)} = keydown to input ${ms(edit)} + wait for the frame ${ms(wait)} + frame ${ms(frame)} (pager ${ms(sync)})${t < 33 ? '' : ' (over 33 ms: measured, see the final-fixes report)'}`);
+      eq(`whole keystroke, ${name}: pager < 16 ms`, sync < 16, true);
+    } catch (e) { fails++; console.log(`FAIL whole keystroke, ${name} — ${e.message.split('\n')[0]}`); }
+  }
+  await check('background result equals full pass',`T.settle().then(() => [T.textInGaps(), T.fullEq()])`, [0, true]);
   try {
     await ev(`(async () => { T.caretOn(0); await T.frames(2); })()`);
     await press('Enter');
@@ -364,8 +393,10 @@ window.T = {
       if (doc) await ev(`T.open(${doc})`);
       await ev(`(async () => { T.caretOn(${sheet}); await T.frames(2); window.__before = pager.cleanHTML(page); })()`);
       await typeText('x'); await ev('T.settle()');
+      await ev(`window.__st = document.getElementById('scroll').scrollTop`);
       await press('z', 1, CTRL);
-      const t = await ev(`T.frames(2).then(() => pager.lastSyncMs)`);
+      eq(`undo on the ${name}: screen still in the next frame`, await ev(`T.frames(1).then(() => document.getElementById('scroll').scrollTop === __st)`), true);
+      const t = await ev(`T.frames(1).then(() => pager.lastSyncMs)`);
       console.log(`     lastSyncMs Ctrl+Z on the ${name}: ${ms(t)}${t < 16 ? '' : ' (over 16 ms: measured; see the task 3 report)'}`);
       eq(`undo on the ${name} < 30 ms (gaps put back)`, t < 30, true);
       await check(`undo on the ${name}: result`, `T.settle().then(() => [pager.cleanHTML(page) === __before, T.textInGaps(), T.fullEq()])`, [true, 0, true]);
@@ -381,7 +412,7 @@ window.T = {
       const p2 = force(); pager.isGap = g => (first ??= pager.pending, ig(g)); await T.capture(() => save('docx')); pager.isGap = ig;
       const p3 = force(); dispatchEvent(new Event('beforeprint')); const p4 = pager.pending;
       return [p1, seen[0], p2, first, p3, p4, T.textInGaps()];
-    } finally { pager.cleanText = ct; pager.isGap = ig; await T.settle(); }
+    } finally { pager.cleanText = ct; pager.isGap = ig; dispatchEvent(new Event('afterprint')); await T.settle(); }
   })()`, [true, false, true, false, true, false, 0]);
   try {
     await ev(`T.open(T.bigDoc(3) + '<p>' + Array.from({ length: 8000 }, (_, i) => i % 9 ? 'lorem' : 'ipsum,').join(' ') + '</p>' + T.bigDoc(3))`);
@@ -528,7 +559,8 @@ window.T = {
     for (const v of ['plain', 'table and list']) try {
       const ps = `Array.from({ length: 600 }, () => '<p>' + T.lorem(1).trim() + '</p>').join('')`;
       await ev(`T.openCols(${ps}, ${c})`);
-      if (v !== 'plain') await ev(`(async () => { const k = [...page.children].indexOf(page.querySelector('.pg')) - 2; await T.openCols(Array.from({ length: 600 }, (_, i) => (i === k ? '<table>' + '<tr><td>Cell</td><td>' + T.lorem(1) + '</td></tr>'.repeat(5) + '</table><ul>' + '<li>Item text</li>'.repeat(8) + '</ul>' : '') + '<p>' + T.lorem(1).trim() + '</p>').join(''), ${c}); })()`);
+      if (v !== 'plain') await ev(`(async () => { const k = [...page.children].indexOf(page.querySelector('.pg')) - 2; await T.openCols(Array.from({ length: 600 }, (_, i) => (i === k ? '<table>' + ('<tr><td>Cell</td><td>' + T.lorem(1) + '</td></tr>').repeat(5) + '</table><ul>' + '<li>Item text</li>'.repeat(8) + '</ul>' : '') + '<p>' + T.lorem(1).trim() + '</p>').join(''), ${c}); })()`);
+      if (v !== 'plain') await check(`cols ${c}, ${v}: the table has 5 rows`, `[...page.querySelector('table').rows].filter(r => !pager.isGap(r)).length`, 5);
       await ev(`(async () => { await T.settle(); window.__m = pager.colMismatch; window.__before = pager.cleanHTML(page); T.caretOn(0); await T.frames(2); })()`);
       let p = false, e = 0, st = '';
       do { await press('Enter'); e++; [p, st] = await ev(`T.frames(1).then(() => [pager.colsPaused, ${stretch}])`); } while (!(p && (v === 'plain' || /TABLE/.test(st) && /UL/.test(st))) && e < 30);
@@ -583,11 +615,14 @@ window.T = {
     eq('Web layout: PDF pages match sheets', [(pdf.toString('latin1').match(/\/Type\s*\/Page(?!s)/g) || []).length, ...await ev(`T.settle().then(() => [document.body.classList.contains('web'), page.querySelectorAll('.pg').length])`)], [n, true, 0]);
     await ev(`setWeb(false); T.settle()`);
   } catch (e) { fails++; console.log(`FAIL Web layout print — ${e.message.split('\n')[0]}`); }
-  try { // Chromium prints pages a whole number of px tall (A4: 1123 for a 1122.52 sheet): over 150 sheets nothing drifts onto the page before.
-    const n = await ev(`(async () => { await T.open(Array.from({ length: 150 }, (_, i) => '<p>Para ' + i + '</p>').join('<div class="pb" contenteditable="false"></div>')); insertPageNumber('top', 'center', 'pageof'); await T.settle(); return pager.pages(); })()`);
+  // Chromium prints pages a whole number of px tall (A4: 1123 for a 1122.52 sheet): over 150 sheets nothing drifts onto the page before.
+  // A3 portrait (1587.40) and A5 landscape (559.37) tell rounding up from rounding to nearest.
+  for (const [size, orient] of [['A4', 'portrait'], ['A3', 'portrait'], ['A5', 'landscape']]) try {
+    const n = await ev(`(async () => { load({ html: Array.from({ length: 150 }, (_, i) => '<p>Para ' + i + '</p>').join('<div class="pb" contenteditable="false"></div>'), layout: { size: '${size}', orient: '${orient}' } }); insertPageNumber('top', 'center', 'pageof'); await T.settle(); return pager.pages(); })()`);
     const text = pdfText(Buffer.from(await ev('deskTest.pdf()'), 'base64')).map(t => t.replace(/\s/g, ''));
-    eq(`${n} sheets: PDF page k is sheet k`, [text.length, text.every((t, i) => t.includes(`Page${i + 1}of${n}`) && t.includes(`Para${i}`) && !t.includes(`Page${i}of`))], [150, true]);
-  } catch (e) { fails++; console.log(`FAIL 150 sheets print — ${e.message.split('\n')[0]}`); }
+    const bad = text.findIndex((t, i) => !(t.includes(`Page${i + 1}of${n}`) && t.includes(`Para${i}`) && !t.includes(`Page${i}of`)));
+    eq(`${size} ${orient}, ${n} sheets: PDF page k is sheet k`, [text.length, bad], [150, -1]);
+  } catch (e) { fails++; console.log(`FAIL 150 sheets print ${size} ${orient} — ${e.message.split('\n')[0]}`); }
   await check('.docx fields', `(async () => {
     load({ html: T.bigDoc(3), footer: 'Confidential' }); await T.settle(); insertPageNumber('bottom', 'right', 'pageof'); setLayout('firstPage', true); setLayout('startAt', 5); await T.settle();
     await loadScript('vendor/jszip.min.js'); const z = await JSZip.loadAsync(await T.capture(() => saveDocx()));

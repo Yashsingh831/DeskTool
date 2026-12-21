@@ -151,12 +151,14 @@ const eachBlock = fn => { blocksInSel().forEach(fn); changed(); };
 function curCell() { return elAt(savedRange?.startContainer)?.closest('td,th'); }
 
 function setFontSize(pt) {
+  if (savedRange) pager.stripAround(savedRange); // a script execCommand fires no beforeinput
   restoreSel();
   document.execCommand('styleWithCSS', false, false);
   document.execCommand('fontSize', false, 7);
   document.execCommand('styleWithCSS', false, true);
   let first = null, last = null;
-  [page, hdr, ftr].forEach(root => root.querySelectorAll('font[size="7"]').forEach(f => { const s = document.createElement('span'); s.style.fontSize = pt + 'pt'; s.append(...f.childNodes); f.replaceWith(s); first ||= s; last = s; }));
+  // The command's own <font> elements keep the size (as a style), so native undo takes them out exactly.
+  [page, hdr, ftr].forEach(root => root.querySelectorAll('font[size="7"]').forEach(f => { f.removeAttribute('size'); f.style.fontSize = pt + 'pt'; first ||= f; last = f; }));
   if (last) { const r = document.createRange(); r.setStartBefore(first); r.setEndAfter(last); getSelection().removeAllRanges(); getSelection().addRange(r); savedRange = r.cloneRange(); }
   changed();
 }
@@ -366,7 +368,7 @@ function setLayout(k, v) { layout[k] = v; applyLayout(); }
 
 function load(d) {
   docname.value = d.name || 'Document1';
-  page.innerHTML = d.html || '<p><br></p>';
+  page.innerHTML = d.html || '<p><br></p>'; pager.scrub();
   hdr.innerHTML = d.header || ''; ftr.innerHTML = d.footer || '';
   layout = { ...defaultLayout(), ...(d.layout || {}) }; // older documents: new keys get their defaults
   applyLayout();
@@ -757,7 +759,7 @@ function updateState() {
 document.getElementById('ribbon').addEventListener('tabchange', updateState);
 
 /* ---------- events ---------- */
-page.addEventListener('input', changed);
+page.addEventListener('input', e => { if (/^insertFrom(Paste|Drop)$|^insertHTML$/.test(e.inputType)) pager.scrub(); changed(); });
 [hdr, ftr].forEach(el => el.addEventListener('input', hfChanged)); // the body's layout does not depend on them
 // Gaps near an edit come out before the browser works out the edit, which it does before beforeinput: Backspace/Delete
 // at a page edge reach real text, and the edit sees only whole text nodes, never a piece a gap split off (normalize
@@ -792,9 +794,9 @@ function clip(e) {
 page.addEventListener('copy', clip); page.addEventListener('cut', clip);
 // Print and Save as PDF: the sheets edge to edge, paginated at once (Web layout prints as Print layout); then back to the screen.
 // At 100% zoom, so lines break as they will on paper.
-let printWeb = false, printZoom = '';
-addEventListener('beforeprint', () => { printWeb = document.body.classList.contains('web'); printZoom = sheetEl.style.zoom; document.body.classList.remove('web'); sheetEl.style.zoom = ''; setGeometry(true); pager.paginate({ full: true }); });
-addEventListener('afterprint', () => { document.body.classList.toggle('web', printWeb); sheetEl.style.zoom = printZoom; setGeometry(false); repaginate({ full: true }); });
+let printWeb = false, printZoom = '', printing = false;
+addEventListener('beforeprint', () => { if (printing) return; printing = true; printWeb = document.body.classList.contains('web'); printZoom = sheetEl.style.zoom; document.body.classList.remove('web'); sheetEl.style.zoom = ''; setGeometry(true); pager.paginate({ full: true }); });
+addEventListener('afterprint', () => { if (!printing) return; printing = false; document.body.classList.toggle('web', printWeb); sheetEl.style.zoom = printZoom; setGeometry(false); repaginate({ full: true }); });
 page.addEventListener('load', () => repaginate({ full: true }), true); // images change height when they finish loading
 document.fonts.addEventListener('loadingdone', () => repaginate({ full: true }));
 docname.addEventListener('input', changed);
@@ -843,7 +845,7 @@ registerClaude({
   actions: [
     ['Replace selection', t => { if (!selText()) throw new Error('Select the text to replace first.'); exec('insertHTML', cleanHtml(mdToHtml(t))); }],
     ['Insert at cursor', t => exec('insertHTML', cleanHtml(mdToHtml(t)))],
-    ['Add to end', t => { page.insertAdjacentHTML('beforeend', cleanHtml(mdToHtml(t))); changed(); page.lastElementChild?.scrollIntoView({ block: 'nearest' }); }],
+    ['Add to end', t => { page.insertAdjacentHTML('beforeend', cleanHtml(mdToHtml(t))); pager.scrub(); changed(); page.lastElementChild?.scrollIntoView({ block: 'nearest' }); }],
   ],
 });
 </script>

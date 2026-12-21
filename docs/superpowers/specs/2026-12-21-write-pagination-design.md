@@ -156,10 +156,13 @@ the same pages, the same page ends, the right numbers.
 - Measure first as one column at column width, with each page holding two text-area heights of flow; then switch
   the columns on and make each page's gap a column spanner (`column-span: all`), correcting each gap's height so
   the next page starts at the sheet top.
+  *(As built: each sheet is measured on a per-sheet copy of its blocks laid out in real N columns, one text-area
+  height tall; see pager.js colsPass/sheetEnd.)*
 - Each page's two columns are balanced by the browser. Full pages look the same as Word; on the **last page**
   Desk balances the two columns where Word fills the left column first. (Accepted.)
 - In two-column layout, **tables do not split across pages**: a table that doesn't fit moves whole to the next
-  page (a table-row spanner is not honoured inside multi-column; found in the test).
+  page (a table-row spanner is not honoured inside multi-column; found in the test). *(As built: paragraphs and
+  lists move whole too, in N columns; a block taller than a sheet starts a sheet and overflows.)*
 - Speed: the first version measured ~1.5 s for 64 two-column pages. The incremental rule above applies; the plan
   must bring a two-column keystroke within the same 16 ms target or report what it reaches.
 
@@ -181,6 +184,8 @@ the same pages, the same page ends, the right numbers.
 - Before printing, repaginate with the visual gap between sheets set to 0 and print the sheets themselves:
   `@page { size: <paper>; margin: 0 }`, every sheet exactly the paper size, so printed page *k* is sheet *k*,
   with its own header, footer and number. After printing, restore the screen gap and repaginate.
+  *(As built: Chromium prints each page a whole number of px tall, rounded up (A4 1122.52 → 1123, A3 1587.40 →
+  1588, A5 landscape 559.37 → 560; checked over 150 sheets), so the print pitch is the paper height rounded up.)*
 - The current print rules (fixed-position header/footer, `break-after` on page breaks) are replaced by this.
 - Gap elements print as empty space (they are already where the page ends).
 

@@ -9,9 +9,12 @@ const Pager = {
   create(page, done = () => {}) {
     let textH = 0, pitch = 0, cols = 1, colGap = 0, n = 1, k = 0, z = 1, width = 0, box = null, cp = null, held = null, seams = new Set(), cn = 0, colMismatch = 0, less = new WeakMap();
     let cur = null, stale = new Set(), made = null, lifted = null, seen = [], watch = null, guard = 0, job = 0, pending = false, waiters = [], gapCount = -1, lastSyncMs = 0;
-    const isGap = node => node?.nodeType === 1 && node.classList.contains('pg');
+    // A gap is ours: class pg, not editable and empty (as gap() makes it, and as a clone, relay() or undo puts it back).
+    // A user's element with class pg is not one, and scrub() takes the class off it.
+    const isGap = node => node?.nodeType === 1 && node.classList.contains('pg') && node.getAttribute('contenteditable') === 'false' && !node.textContent;
+    const gaps = (root = page) => [...root.querySelectorAll('.pg')].filter(isGap);
     // Edits since the last pass (our own gap writes aside): records come to the callback at each microtask checkpoint.
-    const user = rs => rs.some(r => !(r.type === 'attributes' ? isGap(r.target) : r.type === 'childList' && [...r.addedNodes, ...r.removedNodes].every(isGap)));
+    const user = rs => rs.some(r => !(r.type === 'attributes' ? isGap(r.target) || r.target === page /* cleanText's nogaps */ : r.type === 'childList' && [...r.addedNodes, ...r.removedNodes].every(isGap)));
     let edited = false;
     const edits = new MutationObserver(rs => { edited ||= user(rs); });
     edits.observe(page, { subtree: true, childList: true, characterData: true, attributes: true });
@@ -103,7 +106,7 @@ const Pager = {
     function strip(from) { cancel(); cur = cp = null; seams.clear(); stale = new Set(); pending = false; waiters.splice(0).forEach(r => r()); unpaginate(from); }
     function unpaginate(from = 0) {
       z = zoomOf();
-      const gone = [...page.querySelectorAll('.pg')].filter(g => !from || y(g.getBoundingClientRect().bottom) > from * pitch + 1), ps = new Set();
+      const gone = gaps().filter(g => !from || y(g.getBoundingClientRect().bottom) > from * pitch + 1), ps = new Set();
       gone.forEach(g => { ps.add(g.parentNode); g.remove(); });
       ps.forEach(p => p.isConnected && p.normalize());
     }
@@ -117,7 +120,7 @@ const Pager = {
       const out = (nd, dir) => { let s = nd[dir]; while (isGap(s)) s = s[dir]; return s || nd; };
       const last = out(top(range.endContainer, range.endOffset), 'nextElementSibling'), gone = [], ps = new Set();
       for (let b = out(top(range.startContainer, range.startOffset), 'previousElementSibling'); b; b = b.nextElementSibling) {
-        if (isGap(b)) gone.push(b); else if (b.nodeType === 1) gone.push(...b.querySelectorAll('.pg'));
+        if (isGap(b)) gone.push(b); else if (b.nodeType === 1) gone.push(...gaps(b));
         if (b === last) break;
       }
       gone.forEach(g => { ps.add(g.parentNode); g.remove(); });
@@ -155,7 +158,7 @@ const Pager = {
     const count = () => { const last = page.lastElementChild; return last ? Math.max(1, Math.floor((y(last.getBoundingClientRect().bottom) - 1) / pitch) + 1) : 1; };
     // Nothing moved since the last complete pass: same gaps, each still ending exactly at a sheet top, and the text after the last one fits its sheet.
     function unchanged() {
-      const gs = page.querySelectorAll('.pg'); if (cur || gs.length !== gapCount) return false; // cur: a pass is still under way
+      const gs = gaps(); if (cur || gs.length !== gapCount) return false; // cur: a pass is still under way
       let last = 0;
       for (const g of gs) { if (!aligned(g)) return false; last = Math.round(endOf(g) / pitch); }
       const end = page.lastElementChild;
@@ -168,7 +171,7 @@ const Pager = {
       edited ||= user(edits.takeRecords());
       for (let i = 0, bad; cols > 1 && !edited && (bad = align()) && i < 3; i++) { less.set(bad.S, (less.get(bad.S) || 0) + bad.d + 2); colsPass(bad, () => false); }
       less = new WeakMap(); // for this rerun only: a later edit measures afresh
-      cancel(); cur = null; stale = new Set(); n = count(); gapCount = page.querySelectorAll('.pg').length; pending = false;
+      cancel(); cur = null; stale = new Set(); n = count(); gapCount = gaps().length; pending = false;
       done(n); waiters.splice(0).forEach(r => r());
     }
     function slice(dl) {
@@ -188,7 +191,7 @@ const Pager = {
     // What lies past the pass keeps its old sheets: the first stale gap after block c takes up the shift, so that
     // part of the document shows on whole sheets (no text between them) until the pass reaches it.
     function seam(c) {
-      for (const g of page.querySelectorAll('.pg')) {
+      for (const g of gaps()) {
         if (!stale.has(g) || !(c.contains(g) || c.compareDocumentPosition(g) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
         const box = g.tagName === 'TR' ? g.cells[0] : g, h = parseFloat(box.style.height) || 0, t = endOf(g);
         if (isNaN(t)) return;
@@ -199,7 +202,7 @@ const Pager = {
     }
     // Restart after the last gap that ends at or before sheet `from` and still ends exactly at a sheet top.
     function restart(from) {
-      const gs = [...page.querySelectorAll('.pg')];
+      const gs = gaps();
       let lo = 0, hi = gs.length;
       while (lo < hi) { const m = (lo + hi) >> 1; endOf(gs[m]) <= from * pitch + 1 ? lo = m + 1 : hi = m; }
       let i = lo - 1;
@@ -214,7 +217,7 @@ const Pager = {
     // whole text nodes; the next pass puts back, as they were, the gaps before the block in front of the first change.
     function lift() {
       if (lifted) { held = null; return strip(); } // a second native edit before the next pass: the first snapshot and its records still apply
-      const gs = [...page.querySelectorAll('.pg')].filter(g => !stale.has(g));
+      const gs = gaps().filter(g => !stale.has(g));
       held = cp && { cp, seams: new Set(seams) }; // a paused column pass: relay() hands it back if the edit is past where it stopped
       const topOf = nd => { while (nd && nd.parentNode !== page) nd = nd.parentNode; return nd; };
       lifted = !gs.length ? null : gs.map(g => ({ g, parent: g.parentNode, prev: g.previousSibling, len: g.previousSibling?.length ?? -1, next: g.nextSibling, at: g.parentNode === page ? g.previousElementSibling : topOf(g) }));
@@ -230,6 +233,7 @@ const Pager = {
       // First top-level block the edit touched; unknown (a node no longer in the page) puts nothing back.
       let first = null;
       for (const r of rs) {
+        if (r.type === 'attributes' && r.target === page) continue; // cleanText's nogaps, not an edit
         let nd = r.target === page ? r.previousSibling : r.target;
         if (r.target === page && !nd) return false;
         while (nd && nd.parentNode !== page) nd = nd.parentNode;
@@ -264,12 +268,12 @@ const Pager = {
     // and the pass state { S, s } is returned for the idle slices. #page is only written here, not read, but Chrome still
     // lays it out again when sheetOf() or the next frame reads it (18-34 ms in two columns on a 60-sheet document).
     function colsStart(from) {
-      const gs = [...page.querySelectorAll('.pg')];
+      const gs = gaps();
       let a = -1; while (a + 1 < gs.length && gs[a + 1].sheet <= from) a++;
       return { S: a < 0 ? page.firstElementChild : gs[a].nextElementSibling, s: a < 0 ? 0 : gs[a].sheet };
     }
     function colsPass({ S, s }, stop) {
-      const queue = [...page.querySelectorAll('.pg')].filter(g => S && S.compareDocumentPosition(g) & Node.DOCUMENT_POSITION_FOLLOWING), ops = [];
+      const queue = gaps().filter(g => S && S.compareDocumentPosition(g) & Node.DOCUMENT_POSITION_FOLLOWING), ops = [];
       let rest = null;
       if (!box) { box = page.cloneNode(false); box.removeAttribute('contenteditable'); box.setAttribute('aria-hidden', 'true'); box.className = 'cols'; }
       box.style.cssText = `position:absolute;visibility:hidden;left:0;top:0;contain:layout paint style;width:${width}px;--cols:${cols}`;
@@ -345,7 +349,7 @@ const Pager = {
     // moves everything after it by as much). Returns the first block of the first sheet whose live columns end below its
     // text area, though the copy said they fit (counted in colMismatch), or null.
     function align() {
-      const gs = [...page.querySelectorAll('.pg')], at = gs.map(g => { const q = g.getBoundingClientRect(); return [y(q.top), g.nextElementSibling ? y(q.bottom) : NaN]; });
+      const gs = gaps(), at = gs.map(g => { const q = g.getBoundingClientRect(); return [y(q.top), g.nextElementSibling ? y(q.bottom) : NaN]; });
       const end = page.lastElementChild, eb = end && !isGap(end) ? y(end.getBoundingClientRect().bottom) : NaN;
       let shift = 0, sc = 0, bad = null, start = page.firstElementChild;
       const over = (t, g) => { if (!bad && !(g ? g.alone : start === end) && t > sc * pitch + textH + 1) { bad = { S: start, s: sc, d: t - sc * pitch - textH }; colMismatch++; } };
@@ -402,7 +406,7 @@ const Pager = {
       n = cn || (cur ? Math.max(n, count()) : count()); // columns: counted without laying #page out (finish() counts again)
       lastSyncMs = performance.now() - t0;
       if (full) { while (cur) step(); finish(); }
-      else { if (!cur) gapCount = page.querySelectorAll('.pg').length; pending = true; job = requestIdleCallback(slice, { timeout: 200 }); } // done() and what it does (word count) stay off the keystroke
+      else { if (!cur) gapCount = gaps().length; pending = true; job = requestIdleCallback(slice, { timeout: 200 }); } // done() and what it does (word count) stay off the keystroke
       return n;
     }
 
@@ -421,7 +425,9 @@ const Pager = {
       strip,
       lift,
       isGap,
-      cleanHTML(root) { const c = root.cloneNode(true); c.querySelectorAll('.pg').forEach(g => g.remove()); c.normalize(); return c.innerHTML; },
+      // After an open, paste or drop: the user's own class pg comes off, so the element is kept and shown as text.
+      scrub(root = page) { for (const e of root.querySelectorAll('.pg')) if (!isGap(e)) { e.classList.remove('pg'); if (!e.classList.length) e.removeAttribute('class'); } },
+      cleanHTML(root) { const c = root.cloneNode(true); gaps(c).forEach(g => g.remove()); c.normalize(); return c.innerHTML; },
       // root: an element, or a Selection (its text as the user sees it, without gap line breaks).
       cleanText(root) { page.classList.add('nogaps'); try { return root.innerText ?? root.toString(); } finally { page.classList.remove('nogaps'); } },
       stripAround,
