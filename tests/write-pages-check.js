@@ -3,6 +3,8 @@
 // Only run it against a throwaway profile, never the installed Desk:
 //   electron . --open=write --remote-debugging-port=9223 --user-data-dir=<scratch dir>
 //   DESK_TEST=1 node tests/write-pages-check.js
+// A covered or minimised window runs no animation frames and the checks stall: keep it visible, or add to electron:
+//   --disable-features=CalculateNativeWinOcclusion --disable-renderer-backgrounding --disable-backgrounding-occluded-windows
 if (process.env.DESK_TEST !== '1') { console.error('Refusing to run: set DESK_TEST=1 and point CDP_PORT at a dev app started with a scratch --user-data-dir (see header).'); process.exit(2); }
 const PORT = process.env.CDP_PORT || 9223;
 let fails = 0, ws, nid = 0; const pend = new Map();
@@ -24,9 +26,13 @@ const check = async (name, expr, want) => { try { eq(name, await ev(expr), want)
 // Real keyboard input, so beforeinput/input fire like a user's typing.
 const KEYS = { Backspace: 8, Tab: 9, Enter: 13, Delete: 46, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Home: 36, End: 35 };
 const press = async (key, n = 1, mods = 0) => {
-  for (let i = 0; i < n; i++) for (const type of ['keyDown', 'keyUp']) await cdp('Input.dispatchKeyEvent', { type, key, code: key.length === 1 ? 'Key' + key.toUpperCase() : key, windowsVirtualKeyCode: KEYS[key] || key.toUpperCase().charCodeAt(0), modifiers: mods });
+  for (let i = 0; i < n; i++) for (const type of ['keyDown', 'keyUp']) await cdp('Input.dispatchKeyEvent', { type, key, code: key.length === 1 ? 'Key' + key.toUpperCase() : key, windowsVirtualKeyCode: KEYS[key] || key.toUpperCase().charCodeAt(0), modifiers: mods, ...(type === 'keyDown' && !mods && (key === 'Enter' || key.length === 1) ? { text: key === 'Enter' ? '\r' : key } : {}) });
 };
 const typeText = s => cdp('Input.insertText', { text: s });
+const CTRL = 2;
+const click = async (x, y) => { for (const type of ['mousePressed', 'mouseReleased']) await cdp('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 }); };
+// Ctrl+Z one step at a time until the document equals __before; returns the steps taken, or -1.
+const undoTo = async n => { for (let i = 1; i <= n; i++) { await press('z', 1, CTRL); if (await ev(`T.settle().then(() => pager.cleanHTML(page) === __before)`)) return i; } return -1; };
 
 // In-page helpers shared by every check.
 const HELPERS = `
@@ -64,6 +70,17 @@ window.T = {
   },
   caretAt(node, off) { page.focus(); const r = document.createRange(); r.setStart(node, off); r.collapse(true); getSelection().removeAllRanges(); getSelection().addRange(r); },
   async open(html) { load({ html }); await T.settle(); },
+  // One paragraph of unique words, so any lost or duplicated text shows.
+  words: n => '<p>' + Array.from({ length: n }, (_, i) => 'word' + i).join(' ') + '</p>',
+  txt: () => page.textContent.replace(/\\u00a0/g, ' '),
+  // Offset of a DOM position in page.textContent (gaps hold no text).
+  at(node, off) { const r = document.createRange(); r.setStart(page, 0); r.setEnd(node, off); return r.toString().length; },
+  // First span gap with at least 10 characters of plain text on both sides.
+  spanGap: () => [...page.querySelectorAll('span.pg')].find(g => g.previousSibling?.nodeType === 3 && g.previousSibling.length >= 10 && g.nextSibling?.nodeType === 3 && g.nextSibling.length >= 10),
+  anchorInGap() { const a = getSelection().anchorNode; return !page.contains(a) || !!(a.nodeType === 1 ? a : a.parentElement).closest('.pg'); },
+  // Captures what download() is given while fn runs.
+  async capture(fn) { const d = window.download; let got; window.download = (n, c) => (got = c); try { await fn(); } finally { window.download = d; } return got; },
+  async webText() { setWeb(true); await T.settle(); const t = page.innerText; setWeb(false); await T.settle(); return t; },
 };
 0`;
 
@@ -75,6 +92,7 @@ window.T = {
   await new Promise(r => (ws.onopen = r));
   ws.onmessage = e => { const m = JSON.parse(e.data); pend.get(m.id)?.(m); };
   await ev(HELPERS);
+  await ev('setWeb(false); setZoom(100)'); // start from Print layout at 100%, whatever an earlier run left
 
   // A long mixed document: nothing in the gaps, one sheet box per page, readers see no gaps.
   await check('60 sections', `(async () => { load({ html: T.bigDoc(60) }); window.__pre = page.innerHTML; await T.settle(); return [T.textInGaps(), pager.pages() >= 40, document.querySelectorAll('#sheets .sheet').length === pager.pages()]; })()`, [0, true, true]);
@@ -128,6 +146,76 @@ window.T = {
   // Zoom: measurements are converted to unzoomed px.
   await check('zoom doc', `T.open(T.bigDoc(30)).then(() => pager.pages() > 1)`, true);
   for (const z of [50, 150, 100]) await check(`zoom ${z}% no text in gaps`, `(async () => { setZoom(${z}); await T.settle(); return T.textInGaps(); })()`, 0);
+
+  // Editing at page edges: real keys, so beforeinput fires; native undo puts the document back exactly.
+  await cdp('Emulation.setFocusEmulationEnabled', { enabled: true });
+  const edge = async (name, setup, keys, want, steps) => {
+    try {
+      await ev(`(async () => { ${setup}; window.__before = pager.cleanHTML(page); window.__txt = T.txt(); await T.frames(1); })()`);
+      await keys();
+      await check(name, `T.settle().then(() => ${want})`, true);
+      if (steps) { const k = await undoTo(steps); eq(`undo restores (${name}, ${k} step${k === 1 ? '' : 's'})`, k > 0, true); }
+    } catch (e) { fails++; console.log(`FAIL ${name} — ${e.message.split('\n')[0]}`); }
+  };
+  const words = `await T.open(T.words(4000)); const g = T.spanGap(), a = g.previousSibling, b = g.nextSibling`;
+  await edge('backspace at page edge', `${words}; window.__i = T.at(b, 0); T.caretAt(b, 0)`, () => press('Backspace', 4),
+    `T.txt() === __txt.slice(0, __i - 4) + __txt.slice(__i) && T.textInGaps() === 0`, 4);
+  await edge('delete at page edge', `${words}; window.__i = T.at(a, a.length); T.caretAt(a, a.length)`, () => press('Delete', 3),
+    `T.txt() === __txt.slice(0, __i) + __txt.slice(__i + 3) && T.textInGaps() === 0`, 3);
+  await edge('backspace merges across block gap', `await T.open(Array.from({ length: 120 }, (_, i) => '<p>Line ' + i + '</p>').join('')); const g = [...page.querySelectorAll('div.pg')].find(g => g.previousElementSibling?.tagName === 'P' && g.nextElementSibling?.tagName === 'P'); window.__n = page.querySelectorAll('p').length; T.caretAt(g.nextElementSibling.firstChild, 0)`,
+    () => press('Backspace'), `page.querySelectorAll('p').length === __n - 1 && T.txt() === __txt`, 1);
+  const P = ' New words typed at the very end of a page.', caretAt = n => `T.at(getSelection().anchorNode, getSelection().anchorOffset) === __i + ${n}`;
+  await edge('typing keys at page end', `${words}; window.__i = T.at(a, a.length); T.caretAt(a, a.length)`, async () => { for (const c of 'abc') await press(c); },
+    `T.txt() === __txt.slice(0, __i) + 'abc' + __txt.slice(__i) && ${caretAt(3)} && T.textInGaps() === 0`, 3);
+  await edge('typed text at page end', `${words}; window.__i = T.at(a, a.length); T.caretAt(a, a.length)`, () => typeText(P),
+    `T.txt() === __txt.slice(0, __i) + ${JSON.stringify(P)} + __txt.slice(__i) && ${caretAt(P.length)} && T.textInGaps() === 0`, 2);
+  await edge('typing and Enter at page end', `${words}; T.caretAt(a, a.length)`, async () => { await typeText(P); await press('Enter', 3); },
+    `T.textInGaps() === 0 && T.txt().split(${JSON.stringify(P)}).length === 2 && page.querySelectorAll('p').length === 4`);
+  await check('exec(undo) after typing', `(async () => { for (let i = 0; i < 10 && pager.cleanHTML(page) !== __before; i++) { exec('undo'); await T.settle(); } return pager.cleanHTML(page) === __before; })()`, true);
+  await edge('delete selection across edge', `${words}; window.__i = T.at(a, a.length - 10); page.focus(); const r = document.createRange(); r.setStart(a, a.length - 10); r.setEnd(b, 10); getSelection().removeAllRanges(); getSelection().addRange(r)`,
+    () => press('Backspace'), `T.txt() === __txt.slice(0, __i) + __txt.slice(__i + 20) && T.textInGaps() === 0`, 2);
+  await edge('cut across edge', `${words}; window.__i = T.at(a, a.length - 10); page.focus(); const r = document.createRange(); r.setStart(a, a.length - 10); r.setEnd(b, 10); getSelection().removeAllRanges(); getSelection().addRange(r)`,
+    () => ev(`(() => { const dt = new DataTransfer(); page.dispatchEvent(new ClipboardEvent('cut', { clipboardData: dt, bubbles: true, cancelable: true })); window.__dt = [dt.getData('text/plain'), dt.getData('text/html')]; })()`),
+    `__dt[0] === __txt.slice(__i, __i + 20) && !/class="[^"]*\\bpg\\b/.test(__dt[1]) && T.txt() === __txt.slice(0, __i) + __txt.slice(__i + 20)`, 2);
+  await edge('arrow keys cross gaps', `await T.open(T.words(4000)); const a = page.querySelector('span.pg').previousSibling; T.caretAt(a, a.length - 2)`,
+    async () => { await press('ArrowDown'); await ev(`T.settle().then(() => (window.__down = [pager.sheetOf(getSelection().anchorNode, getSelection().anchorOffset), T.anchorInGap()]))`); await press('ArrowUp'); },
+    `JSON.stringify([__down, pager.sheetOf(getSelection().anchorNode, getSelection().anchorOffset), T.anchorInGap()]) === JSON.stringify([[1, false], 0, false])`);
+  await edge('click in gap', `await T.open(T.words(4000)); T.caretAt(page.firstElementChild.firstChild, 0); const s = document.getElementById('scroll'), z = T.zoom(); s.scrollTop += page.getBoundingClientRect().top + (pager.pitch - 12) * z - s.getBoundingClientRect().top - s.clientHeight / 2; await T.frames(2); const p = page.getBoundingClientRect(); window.__xy = [p.left + p.width / 2, p.top + (pager.pitch - 12) * z]`,
+    async () => { const [x, y] = await ev('__xy'); await click(x, y); }, `!T.anchorInGap() && getSelection().anchorNode !== page.firstElementChild.firstChild && pager.sheetOf(getSelection().anchorNode, getSelection().anchorOffset) <= 1`);
+  await edge('IME at page end', `${words}; window.__i = T.at(a, a.length); T.caretAt(a, a.length)`, async () => { await cdp('Input.imeSetComposition', { text: '日本', selectionStart: 2, selectionEnd: 2 }); await ev('T.frames(2)'); await typeText('日本語'); },
+    `T.txt() === __txt.slice(0, __i) + '日本語' + __txt.slice(__i) && ${caretAt(3)} && T.textInGaps() === 0`);
+  await edge('paste at page end', `${words}; T.caretAt(a, a.length); await T.frames(1); exec('insertHTML', T.bigDoc(3))`, async () => {},
+    `(() => { if (T.textInGaps() !== 0 || !page.querySelector('table')) return false; page.focus(); const r = document.createRange(); r.selectNodeContents(page); getSelection().removeAllRanges(); getSelection().addRange(r); const dt = new DataTransfer(); page.dispatchEvent(new ClipboardEvent('copy', { clipboardData: dt, bubbles: true, cancelable: true })); const h = dt.getData('text/html'); return h.includes('Section 3') && h.includes('<table') && !/class="[^"]*\\bpg\\b/.test(h) && !dt.getData('text/plain').includes('\\n\\n\\n'); })()`);
+
+  // Everything that reads the document sees it without gaps.
+  await check('readers: doc with every gap kind', `(async () => { await T.open(T.bigDoc(10)); window.__web = await T.webText(); return ['div', 'span', 'tr', 'li'].map(t => !!page.querySelector(t + '.pg')); })()`, [true, true, true, true]);
+  await check('readers: autosave', `new Promise(r => setTimeout(r, 800)).then(() => { const h = JSON.parse(localStorage.getItem(KEY)).html; return [h.includes('class="pg"'), h.includes('Section 10')]; })`, [false, true]);
+  await check('readers: save html/txt', `(async () => { const h = await T.capture(() => save('html')), t = await T.capture(() => save('txt')); return [/class="pg"/.test(h), h.includes('Section 10'), t === __web]; })()`, [false, true, true]);
+  await check('readers: word count', `(async () => { wordCount(); await T.frames(1); const d = document.querySelector('dialog[open]'), m = d.textContent; d.close(); const t = pager.cleanText(page), w = t.trim().split(/\\s+/).length; return [+m.match(/Words: (\\d+)/)[1] === w, +m.match(/with spaces\\): (\\d+)/)[1] === __web.length]; })()`, [true, true]);
+  await check('readers: Claude context', `(() => { T.caretAt(page.firstElementChild.firstChild, 0); savedRange = getSelection().getRangeAt(0).cloneRange(); return claudeCtx().text === __web.trim(); })()`, true);
+  await check('readers: blocksInSel skips gaps', `(() => { const g = page.querySelector('div.pg'), r = document.createRange(); r.setStartBefore(g.previousElementSibling); r.setEndAfter(g.nextElementSibling); savedRange = r; return blocksInSel().filter(b => pager.isGap(b)).length; })()`, 0);
+  await check('readers: replace all across a gap', `(async () => {
+    const g = T.spanGap(), find = g.previousSibling.data.match(/\\S+\\s+$/)[0] + g.nextSibling.data.match(/^\\S+/)[0];
+    const c = page.cloneNode(true); c.querySelectorAll('.pg').forEach(x => x.remove()); c.normalize();
+    const re = new RegExp(find.replace(/[.*+?^\${}()|[\\]\\\\]/g, '\\\\$&'), 'gi'), w = document.createTreeWalker(c, NodeFilter.SHOW_TEXT); let want = 0;
+    while (w.nextNode()) want += (w.currentNode.data.match(re) || []).length;
+    const p = findReplace(true); await T.frames(1);
+    const d = document.querySelector('dialog[open]'); d.querySelector('[name=f]').value = find; d.querySelector('[name=r]').value = 'ZZQ'; d.querySelector('.primary').click();
+    await p; document.querySelector('dialog[open]')?.close(); await T.settle();
+    return [want > 0, (page.textContent.match(/ZZQ/g) || []).length === want, T.textInGaps()];
+  })()`, [true, true, 0]);
+  await check('readers: tableOp rowBelow before a gap row', `(() => {
+    const tr = page.querySelector('tr.pg').previousElementSibling, table = tr.closest('table'), n = table.querySelectorAll('tr:not(.pg)').length;
+    T.caretAt(tr.cells[0].firstChild, 0); savedRange = getSelection().getRangeAt(0).cloneRange();
+    tableOp('rowBelow'); let next = tr.nextElementSibling; while (next && pager.isGap(next)) next = next.nextElementSibling;
+    return [table.querySelectorAll('tr:not(.pg)').length === n + 1, !!next && !pager.isGap(next) && next.textContent === ''];
+  })()`, [true, true]);
+  await check('.docx has no gap paragraphs', `(async () => {
+    await loadScript('vendor/jszip.min.js'); await T.open(T.bigDoc(10));
+    const paras = async () => { const b = await T.capture(() => saveDocx()); const x = await (await JSZip.loadAsync(b)).file('word/document.xml').async('string'); return (x.match(/<w:p[ >]/g) || []).length; };
+    const paged = await paras(); setWeb(true); await T.settle(); const web = await paras(); setWeb(false); await T.settle();
+    return [page.querySelectorAll('.pg').length > 0, paged === web];
+  })()`, [true, true]);
 
   console.log(fails ? `\n${fails} FAILED` : '\nall write pages checks OK');
   process.exit(fails ? 1 : 0);

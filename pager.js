@@ -90,6 +90,30 @@ const Pager = {
       gone.forEach(g => { ps.add(g.parentNode); g.remove(); });
       ps.forEach(p => p.isConnected && p.normalize());
     }
+    // Before an edit: remove every gap in the top-level blocks the range touches and in the real block either side,
+    // so Backspace/Delete at a page edge reach real text, and the edit (which may move all of a block's children, or
+    // merge the next block in) only ever sees whole text nodes. A text piece a gap split off is merged away by the next
+    // strip; if an edit had captured it, undoing that edit would put stale text back.
+    function stripAround(range) {
+      if (!page.contains(range.commonAncestorContainer) || range.commonAncestorContainer === page && !page.childNodes.length) return;
+      const top = (nd, off) => { if (nd === page) nd = page.childNodes[Math.min(off, page.childNodes.length - 1)]; while (nd.parentNode !== page) nd = nd.parentNode; return nd; };
+      const out = (nd, dir) => { let s = nd[dir]; while (isGap(s)) s = s[dir]; return s || nd; };
+      const last = out(top(range.endContainer, range.endOffset), 'nextElementSibling'), gone = [], ps = new Set();
+      for (let b = out(top(range.startContainer, range.startOffset), 'previousElementSibling'); b; b = b.nextElementSibling) {
+        if (isGap(b)) gone.push(b); else if (b.nodeType === 1) gone.push(...b.querySelectorAll('.pg'));
+        if (b === last) break;
+      }
+      gone.forEach(g => { ps.add(g.parentNode); g.remove(); });
+      ps.forEach(p => p.isConnected && p.normalize());
+      return gone.length;
+    }
+    function sheetOf(node, off = 0) {
+      z = zoomOf();
+      const r = document.createRange(); r.setStart(node, off); r.collapse(true);
+      let q = r.getClientRects()[0];
+      if (!q) { r.selectNode(node.nodeType === 1 ? node.childNodes[off] || node : node); q = r.getBoundingClientRect(); }
+      return Math.max(0, Math.min(n - 1, Math.floor((y(q.top) + 2) / pitch)));
+    }
 
     function paginate() {
       if (!pitch) return n;
@@ -124,14 +148,10 @@ const Pager = {
       strip,
       isGap,
       cleanHTML(root) { const c = root.cloneNode(true); c.querySelectorAll('.pg').forEach(g => g.remove()); c.normalize(); return c.innerHTML; },
-      cleanText(root) { page.classList.add('nogaps'); try { return root.innerText; } finally { page.classList.remove('nogaps'); } },
-      sheetOf(node, off = 0) {
-        z = zoomOf();
-        const r = document.createRange(); r.setStart(node, off); r.collapse(true);
-        let q = r.getClientRects()[0];
-        if (!q) { r.selectNode(node.nodeType === 1 ? node.childNodes[off] || node : node); q = r.getBoundingClientRect(); }
-        return Math.max(0, Math.min(n - 1, Math.floor((y(q.top) + 2) / pitch)));
-      },
+      // root: an element, or a Selection (its text as the user sees it, without gap line breaks).
+      cleanText(root) { page.classList.add('nogaps'); try { return root.innerText ?? root.toString(); } finally { page.classList.remove('nogaps'); } },
+      stripAround,
+      sheetOf,
     };
   },
 };
