@@ -311,6 +311,7 @@ window.T = {
       await ev(`(async () => { await T.open(T.bigDoc(10)); setWeb(${web}); await T.settle(); const calm = b => b && !pager.isGap(b) && !b.querySelector('.pg'), b = [...page.children].find(b => b.tagName === 'P' && b.firstChild?.nodeType === 3 && b.firstChild.length > 20 && calm(b) && calm(b.previousElementSibling) && calm(b.nextElementSibling) && T.box(b.getBoundingClientRect()).t > pager.pitch); T.caretAt(b.firstChild, 10); b.scrollIntoView({ block: 'center' }); await T.frames(2); window.__before = pager.cleanHTML(page); window.__len = T.txt().length; })()`);
       for (const c of 'hello world') { await press(c); await ev('T.settle()'); }
       const typed = await ev('T.txt().length - __len');
+      await check(`status-bar words after idle (${web ? 'Web' : 'Print'} layout)`, `T.settle().then(() => { const t = pager.cleanText(page).trim(); return document.getElementById('stWords').textContent === t.split(/\\s+/).length + ' words'; })`, true);
       await press('z', 1, CTRL); const undone = await ev('T.settle().then(() => __len + 11 - T.txt().length)');
       const left = (await ev('pager.cleanHTML(page) === __before')) ? 0 : await undoTo(11);
       console.log(`     undo groups typing (${web ? 'Web' : 'Print'} layout): one Ctrl+Z undid ${undone} of ${typed} typed characters`);

@@ -229,7 +229,7 @@ function repaginate(opts = {}) {
   if (pageFrame) return;
   pageFrame = requestAnimationFrame(() => {
     const full = pageFull; pageFrame = 0; pageFull = false;
-    if (document.body.classList.contains('web')) { pager.strip(); renderSheets(0); requestIdleCallback(showWords); }
+    if (document.body.classList.contains('web')) { pager.strip(); renderSheets(0); showWords(); } // no gaps: counting relays out nothing
     else if (full) pager.paginate({ full: true });
     else {
       const s = getSelection(), r = s.rangeCount && page.contains(s.anchorNode) ? s.getRangeAt(0) : savedRange;

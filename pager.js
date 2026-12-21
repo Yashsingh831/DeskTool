@@ -146,9 +146,9 @@ const Pager = {
       cur = b.nextElementSibling;
     }
     const count = () => { const last = page.lastElementChild; return last ? Math.max(1, Math.floor((y(last.getBoundingClientRect().bottom) - 1) / pitch) + 1) : 1; };
-    // Nothing moved since the last finished pass: same gaps, each still ending exactly at a sheet top, and the text after the last one fits its sheet.
+    // Nothing moved since the last complete pass: same gaps, each still ending exactly at a sheet top, and the text after the last one fits its sheet.
     function unchanged() {
-      const gs = page.querySelectorAll('.pg'); if (pending || gs.length !== gapCount) return false;
+      const gs = page.querySelectorAll('.pg'); if (cur || gs.length !== gapCount) return false; // cur: a pass is still under way
       let last = 0;
       for (const g of gs) { if (!aligned(g)) return false; last = Math.round(endOf(g) / pitch); }
       const end = page.lastElementChild;
@@ -195,7 +195,7 @@ const Pager = {
       n = cur ? Math.max(n, count()) : count();
       lastSyncMs = performance.now() - t0;
       if (full) { while (cur) step(); finish(); }
-      else { pending = true; job = requestIdleCallback(slice, { timeout: 200 }); } // done() and what it does (word count) stay off the keystroke
+      else { if (!cur) gapCount = page.querySelectorAll('.pg').length; pending = true; job = requestIdleCallback(slice, { timeout: 200 }); } // done() and what it does (word count) stay off the keystroke
       return n;
     }
 
