@@ -39,11 +39,11 @@ const HELPERS = `
 window.T = {
   lorem: n => Array.from({ length: n }, (_, i) => 'Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua' + (i % 3 ? '. ' : ' — <b>bold</b> and <i>italic</i>. ')).join(''),
   img: (w = 500, h = 320) => '<img src="data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="' + w + '" height="' + h + '"><rect width="' + w + '" height="' + h + '" fill="#9cc"/></svg>') + '">',
-  bigDoc(n) {
+  bigDoc(n, rows = 25) {
     let h = '';
     for (let i = 0; i < n; i++) {
       h += '<h1>Section ' + (i + 1) + '</h1><p>' + T.lorem(6) + '</p><p>' + T.lorem(14) + '</p>';
-      if (i % 4 === 1) h += '<table>' + Array.from({ length: 25 }, (_, r) => '<tr><td>Row ' + (r + 1) + '</td><td>' + T.lorem(1) + '</td></tr>').join('') + '</table>';
+      if (i % 4 === 1) h += '<table>' + Array.from({ length: rows }, (_, r) => '<tr><td>Row ' + (r + 1) + '</td><td>' + T.lorem(1) + '</td></tr>').join('') + '</table>';
       if (i % 5 === 2) h += '<p>' + T.img() + '</p>';
       if (i % 7 === 3) h += '<ul>' + Array.from({ length: 8 }, () => '<li>' + T.lorem(1) + '</li>').join('') + '</ul>';
       if (i % 9 === 8) h += '<div class="pb" contenteditable="false"></div>';
@@ -458,7 +458,8 @@ window.T = {
   })()`, [1, 0, false, true, true, false]);
 
   // Two and three columns: measured at column width, each sheet's gap a column spanner; tables move whole.
-  await ev(`(async () => { load({ html: T.bigDoc(60) }); window.__pre = page.innerHTML; await T.settle(); window.__one = pager.pages(); })()`);
+  // 5-row tables: in three columns a 25-row one is taller than a sheet, and a 12-row one than a column (checked on its own below).
+  await ev(`(async () => { load({ html: T.bigDoc(60, 5) }); window.__pre = page.innerHTML; await T.settle(); window.__one = pager.pages(); })()`);
   for (const c of [2, 3]) {
     await check(`cols ${c}: no text in gaps`, `(async () => { setLayout('cols', ${c}); await T.settle(); return [T.textInGaps(), page.classList.contains('cols'), page.querySelectorAll('.pg').length > 0, T.spanners() === page.querySelectorAll('.pg').length]; })()`, [0, true, true, true]);
     await check(`cols ${c}: sheets fill`, `[pager.pages() < __one, T.underfilled()]`, [true, []]);
@@ -475,6 +476,13 @@ window.T = {
     } catch (e) { fails++; console.log(`FAIL cols ${c} keystroke — ${e.message.split('\n')[0]}`); }
     await check(`cols ${c}: back to one column`, `(async () => { setLayout('cols', 1); await T.settle(); return [T.textInGaps(), T.spanners(), page.classList.contains('cols'), pager.pages() === __one]; })()`, [0, 0, false, true]);
   }
+  // Taller than a sheet in columns: starts at a sheet's text top and overflows; nothing else lands in a gap.
+  const outsideBut = sel => `(() => { const skip = page.querySelector('${sel}'), w = document.createTreeWalker(page, NodeFilter.SHOW_TEXT), r = document.createRange(); let bad = 0; while (w.nextNode()) { if (skip.contains(w.currentNode)) continue; r.selectNodeContents(w.currentNode); for (const q of r.getClientRects()) if (q.height > 0 && T.outside(T.box(q))) bad++; } return bad; })()`;
+  const atTop = sel => `(() => { const t = T.box(page.querySelector('${sel}').getBoundingClientRect()).t; return Math.abs(t - Math.round(t / pager.pitch) * pager.pitch) <= 2; })()`;
+  await check('oversize table in columns', `(async () => { await T.openCols('<p>' + T.lorem(8) + '</p><table>' + Array.from({ length: 40 }, (_, r) => '<tr><td>Row ' + r + '</td><td>' + T.lorem(1) + '</td></tr>').join('') + '</table><p>' + T.lorem(8) + '</p>', 2); return [pager.pages() > 1, ${atTop('table')}, ${outsideBut('table')}]; })()`, [true, true, 0]);
+  await check('one huge paragraph in columns', `(async () => { await T.openCols('<p>' + T.lorem(8) + '</p><p id="huge">' + Array.from({ length: 12000 }, (_, i) => i % 9 ? 'lorem' : 'ipsum,').join(' ') + '</p><p>' + T.lorem(8) + '</p>', 2); return [pager.pages() > 1, ${atTop('#huge')}, ${outsideBut('#huge')}]; })()`, [true, true, 0]);
+  await ev(`T.openCols(T.bigDoc(60, 5), 2)`);
+  for (const z of [50, 150, 100]) await check(`cols 2: zoom ${z}% no text in gaps`, `(async () => { setZoom(${z}); await T.settle(); return T.textInGaps(); })()`, 0);
   // In columns paragraphs move whole, so the page edges are between paragraphs.
   const cols2 = `await T.openCols(Array.from({ length: 200 }, (_, i) => '<p>Line ' + i + ' ' + T.lorem(1).trim() + '</p>').join(''), 2); const g = [...page.querySelectorAll('div.pg')].find(g => g.previousElementSibling?.tagName === 'P' && g.nextElementSibling?.tagName === 'P'), a = g.previousElementSibling.lastChild, b = g.nextElementSibling.firstChild; window.__n = page.querySelectorAll('p').length`;
   await edge('cols 2: backspace at page edge', `${cols2}; window.__i = T.at(b, 0); T.caretAt(b, 0)`, () => press('Backspace', 4),
