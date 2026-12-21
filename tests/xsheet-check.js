@@ -60,9 +60,7 @@ const check = async (name, expr, want) => { try { eq(name, await ev(expr), want)
 
   // xlsx round trip keeps the sheet-qualified formula.
   const rt = await ev(`(async () => {
-    await loadScript(SHEETJS); let wb; const w = XLSX.writeFile; XLSX.writeFile = b => (wb = b);
-    try { await save('xlsx'); } finally { XLSX.writeFile = w; }
-    const back = XLSX.read(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }), { cellFormula: true });
+    const bytes = await xlsxBytes(), back = XLSX.read(bytes, { cellFormula: true });
     return [back.SheetNames, back.Sheets.Sheet1.A1.f, back.Sheets.Sheet1.A1.v];
   })()`);
   eq('xlsx round trip keeps Sheet!ref formula', rt, [['Sheet1', 'Q1 Sales'], "'Q1 Sales'!A3*2", 14]);

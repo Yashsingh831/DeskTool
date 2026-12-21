@@ -35,6 +35,7 @@
       "pager.js",
       "common.css",
       "formula.js",
+      "xlsxcharts.js",
       "vendor/**",
       "icons/*.png"
     ],

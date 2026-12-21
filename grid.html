@@ -87,6 +87,7 @@
 
 <script src="common.js"></script>
 <script src="formula.js"></script>
+<script src="xlsxcharts.js"></script>
 <script>
 const COLS = 52, ROWS = 500, KEY = 'desk.grid', DEFW = 72;
 const $ = s => document.getElementById(s);
@@ -884,17 +885,22 @@ function clearCond(all) { snapshot(); S().cond = all ? [] : S().cond.filter(c =>
 /* ---------- charts ---------- */
 let selChart = null;
 const PALETTE = ['#4472c4', '#ed7d31', '#a5a5a5', '#ffc000', '#5b9bd5', '#70ad47', '#264478', '#9e480e', '#636363', '#997300'];
-function chartData(ch) {
+function chartData(ch, eng = engine) {
   const [c1, r1, c2, r2] = rangeBounds(ch.range);
-  const v = (c, r) => valOf(id(c, r));
+  const v = (c, r) => { try { return eng.value(id(c, r)); } catch { return null; } };
   const hasHdr = [...Array(c2 - c1 + 1)].some((_, i) => { const x = v(c1 + i, r1); return typeof x === 'string' && x !== ''; }) && r2 > r1;
   const catCol = c2 > c1 && [...Array(r2 - r1 + 1)].slice(hasHdr ? 1 : 0).some((_, i) => typeof v(c1, r1 + (hasHdr ? 1 : 0) + i) === 'string');
   const start = hasHdr ? r1 + 1 : r1;
   const cats = []; for (let r = start; r <= r2; r++) cats.push(catCol ? String(v(c1, r) ?? '') : String(r - start + 1));
-  const series = [];
-  for (let c = catCol ? c1 + 1 : c1; c <= c2; c++) { const vals = []; for (let r = start; r <= r2; r++) { const x = v(c, r); vals.push(typeof x === 'number' ? x : 0); } series.push({ name: hasHdr ? String(v(c, r1)) : `Series ${series.length + 1}`, vals }); }
-  return { cats, series };
+  const series = [], refs = { cats: catCol ? `${id(c1, start)}:${id(c1, r2)}` : null, names: [], values: [] };
+  for (let c = catCol ? c1 + 1 : c1; c <= c2; c++) {
+    const vals = []; for (let r = start; r <= r2; r++) { const x = v(c, r); vals.push(typeof x === 'number' ? x : 0); }
+    series.push({ name: hasHdr ? String(v(c, r1)) : `Series ${series.length + 1}`, vals });
+    refs.names.push(hasHdr ? id(c, r1) : null); refs.values.push(`${id(c, start)}:${id(c, r2)}`);
+  }
+  return { cats, series, refs };
 }
+const chartRefs = (ch, eng) => chartData(ch, eng).refs;
 function niceScale(min, max) {
   if (min === max) { max = min + 1; min = Math.min(0, min); }
   const raw = (max - min) / 5, mag = 10 ** Math.floor(Math.log10(raw)), step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => s >= raw);
@@ -1051,7 +1057,7 @@ $('tabs').addEventListener('contextmenu', e => {
 });
 
 /* ---------- files ---------- */
-const SHEETJS = 'vendor/xlsx.full.min.js';
+const SHEETJS = 'vendor/xlsx.full.min.js', JSZIPLIB = 'vendor/jszip.min.js';
 function usedRange(sh) { let mr = 0, mc = 0; for (const k of Object.keys(sh.cells)) { const [c, r] = splitId(k); mr = Math.max(mr, r); mc = Math.max(mc, c); } return [mc, mr]; }
 const XLSXFMT = f => { if (!f?.n) return f?.dec != null ? (f.dec ? '0.' + '0'.repeat(f.dec) : '0') : undefined; const d = f.dec ?? 2; const dp = d ? '.' + '0'.repeat(d) : ''; return { number: (f.comma === false ? '0' : '#,##0') + dp, currency: `"${f.cur || '$'}"#,##0${dp}`, accounting: `"${f.cur || '$'}"#,##0${dp};("${f.cur || '$'}"#,##0${dp})`, pct: '0' + (f.dec ? '.' + '0'.repeat(f.dec) : '') + '%', sci: '0.00E+00', date: 'yyyy-mm-dd', longdate: 'd mmmm yyyy', time: 'hh:mm', datetime: 'yyyy-mm-dd hh:mm', text: '@' }[f.n]; };
 async function save(kind) {
@@ -1064,28 +1070,40 @@ async function save(kind) {
     return download(name + '.csv', '\ufeff' + lines.join('\r\n'), 'text/csv');
   }
   if (kind === 'xlsx') {
-    try { await loadScript(SHEETJS); } catch (err) { return say('Save', err.message + '\nYou can still save as .csv or as a Grid file.'); }
-    const wb = XLSX.utils.book_new();
-    book.sheets.forEach(s => {
-      const eng = bookEngine.forSheet(() => s.name), ws = {};
-      let [mc, mr] = usedRange(s); mc = Math.max(mc, 1); mr = Math.max(mr, 1);
-      for (const k in s.cells) {
-        const raw = s.cells[k], shown = eng.display(k);
-        const v = shown !== '' && !isNaN(shown) ? Number(shown) : shown === 'TRUE' || shown === 'FALSE' ? shown === 'TRUE' : shown;
-        ws[k] = { t: typeof v === 'number' ? 'n' : typeof v === 'boolean' ? 'b' : 's', v };
-        if (raw[0] === '=') ws[k].f = raw.slice(1);
-        const z = XLSXFMT(s.fmt[k] || (isDateFormula(raw) ? { n: isDateFormula(raw) } : null)); if (z) ws[k].z = z;
-        if (s.notes[k]) ws[k].c = [{ a: 'Desk', t: s.notes[k] }];
-      }
-      ws['!ref'] = 'A1:' + id(mc, mr);
-      if (s.merges.length) ws['!merges'] = s.merges.map(m => XLSX.utils.decode_range(m));
-      ws['!cols'] = Array.from({ length: mc }, (_, i) => ({ wpx: s.colW[i + 1] || DEFW }));
-      if (s.filter) ws['!autofilter'] = { ref: s.filter.range };
-      XLSX.utils.book_append_sheet(wb, ws, s.name.slice(0, 31));
-    });
-    XLSX.writeFile(wb, name + '.xlsx');
+    try { await loadScript(SHEETJS); await loadScript(JSZIPLIB); } catch (err) { return say('Save', err.message + '\nYou can still save as .csv or as a Grid file.'); }
+    download(name + '.xlsx', await xlsxBytes(), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     $('saved').textContent = 'Saved to Downloads';
   }
+}
+// The whole .xlsx save: SheetJS writes cells, XlsxCharts adds the charts.
+async function xlsxBytes() {
+  await loadScript(SHEETJS); await loadScript(JSZIPLIB);
+  const wb = XLSX.utils.book_new();
+  book.sheets.forEach(s => {
+    const eng = bookEngine.forSheet(() => s.name), ws = {};
+    let [mc, mr] = usedRange(s); mc = Math.max(mc, 1); mr = Math.max(mr, 1);
+    for (const k in s.cells) {
+      const raw = s.cells[k], shown = eng.display(k);
+      const v = shown !== '' && !isNaN(shown) ? Number(shown) : shown === 'TRUE' || shown === 'FALSE' ? shown === 'TRUE' : shown;
+      ws[k] = { t: typeof v === 'number' ? 'n' : typeof v === 'boolean' ? 'b' : 's', v };
+      if (raw[0] === '=') ws[k].f = raw.slice(1);
+      const z = XLSXFMT(s.fmt[k] || (isDateFormula(raw) ? { n: isDateFormula(raw) } : null)); if (z) ws[k].z = z;
+      if (s.notes[k]) ws[k].c = [{ a: 'Desk', t: s.notes[k] }];
+    }
+    ws['!ref'] = 'A1:' + id(mc, mr);
+    if (s.merges.length) ws['!merges'] = s.merges.map(m => XLSX.utils.decode_range(m));
+    ws['!cols'] = Array.from({ length: mc }, (_, i) => ({ wpx: s.colW[i + 1] || DEFW }));
+    if (s.filter) ws['!autofilter'] = { ref: s.filter.range };
+    XLSX.utils.book_append_sheet(wb, ws, s.name.slice(0, 31));
+  });
+  // Chart x/y are #area px, headers included; the drawing anchor counts from A1's corner.
+  // shortcut: origin and row height come from row 1 / column A, wrong if row 1 is hidden by a filter; upgrade if that matters.
+  const A1 = cellEl.A1, rowH = A1.offsetHeight;
+  const sheets = book.sheets.map(s => {
+    const eng = bookEngine.forSheet(() => s.name);
+    return { name: s.name.slice(0, 31), charts: s.charts.map(ch => { const { cats, series, refs } = chartData(ch, eng); return { ch: { ...ch, x: ch.x - A1.offsetLeft, y: ch.y - A1.offsetTop }, data: { cats, series: series.map(x => ({ name: x.name, values: x.vals })) }, refs }; }) };
+  });
+  return XlsxCharts.write(new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' })), sheets, { colW: (i, c) => book.sheets[i].colW[c] || DEFW, rowH });
 }
 function parseCsv(text) {
   const rows = [[]]; let f = '', q = false;
