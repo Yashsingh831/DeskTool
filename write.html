@@ -35,7 +35,7 @@
   #wm span { transform: rotate(-40deg); font-size: 80pt; font-weight: 700; color: rgba(0,0,0,.07); white-space: nowrap; }
   #page { position: relative; display: flow-root; outline: none; font: 11pt/1.15 var(--body, Calibri, Carlito, "Segoe UI", sans-serif); }
   .pg { display: block; user-select: none; }
-  tr.pg td { border: none !important; padding: 0 !important; }
+  tr.pg td { border: none !important; padding: 0 !important; background: none !important; }
   #page.nogaps .pg { display: none; }
   #page p { margin: 0 0 8pt; }
   #page h1, #page h2, #page h3, #page h4 { font-family: var(--head, inherit); color: #2b579a; margin: 12pt 0 6pt; font-weight: 600; }
@@ -44,7 +44,7 @@
   #page p.subtitle { font-size: 14pt; color: #5a5a5a; }
   #page table { border-collapse: collapse; width: 100%; margin: 6pt 0; }
   #page td, #page th { border: 1px solid #999; padding: 4px 6px; min-width: 30px; vertical-align: top; }
-  #page table.striped tr:nth-child(even) td { background: #f1f4f9; }
+  #page table.striped tr:nth-child(even of :not(.pg)) td { background: #f1f4f9; }
   #page table.header tr:first-child td { background: #2b579a; color: #fff; font-weight: 600; }
   #page table.plain td { border-color: transparent; }
   #page img { max-width: 100%; }

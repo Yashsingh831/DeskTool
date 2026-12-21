@@ -109,6 +109,13 @@ window.T = {
     setLayout('orient', 'portrait'); await T.settle(); r.push(T.textInGaps(), pager.pages() === p); return r;
   })()`, [0, true, true, 0, true]);
 
+  await check('striped table split', `(async () => {
+    load({ html: '<p>' + T.lorem(30) + '</p><table class="striped">' + Array.from({ length: 60 }, (_, r) => '<tr><td>Row ' + (r + 1) + '</td><td>x</td></tr>').join('') + '</table>' });
+    const bg = () => [...page.querySelectorAll('tr:not(.pg) td:first-child')].map(td => getComputedStyle(td).backgroundColor), before = bg();
+    await T.settle();
+    const gaps = [...page.querySelectorAll('tr.pg td')];
+    return [gaps.length > 0, gaps.every(td => getComputedStyle(td).backgroundColor === 'rgba(0, 0, 0, 0)'), JSON.stringify(bg()) === JSON.stringify(before)];
+  })()`, [true, true, true]);
   await check('oversize image', `(async () => { await T.open('<p>' + T.lorem(30) + '</p><p>' + T.img(500, 2000) + '</p><p>' + T.lorem(5) + '</p>'); const t = T.box(page.querySelector('img').getBoundingClientRect()).t; return [t > 0, Math.abs(t - Math.round(t / pager.pitch) * pager.pitch) <= 2]; })()`, [true, true]);
   await check('empty doc', `(async () => { await T.open('<p><br></p>'); return [pager.pages(), document.getElementById('stPages').textContent]; })()`, [1, 'Page 1 of 1']);
   await check('one huge paragraph', `(async () => { await T.open('<p>' + Array.from({ length: 12000 }, (_, i) => i % 9 ? 'lorem' : 'ipsum,').join(' ') + '</p>'); return [pager.pages() >= 5, T.textInGaps(), page.querySelectorAll('span.pg').length === pager.pages() - 1]; })()`, [true, 0, true]);
