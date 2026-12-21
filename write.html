@@ -22,17 +22,18 @@
   .sheet { position: absolute; left: 0; right: 0; height: var(--ph); background: var(--pagecolor, #fff); box-shadow: 0 1px 4px rgba(0,0,0,.18); }
   @media screen {
     body:not(.web) #sheet { background: none; box-shadow: none; }
-    body:not(.web) #ftr { top: calc(var(--ph) - var(--mt) / 2 - .6em); bottom: auto; }
-    body:not(.web) #wm { bottom: auto; height: var(--ph); }
+    body:not(.web) #wm { display: none; } /* each sheet has its own */
   }
   body.web #sheets { display: none; }
   #sheet.bordered .sheet::after, body.web #sheet.bordered::after { content: ''; position: absolute; inset: 1.2cm; border: 2px solid #444; pointer-events: none; }
-  #hdr, #ftr { position: absolute; left: var(--m); right: var(--m); font-size: 10pt; color: #555; outline: none; min-height: 1.2em; }
-  #hdr { top: calc(var(--mt) / 2 - .6em); } #ftr { bottom: calc(var(--mt) / 2 - .6em); }
-  #hdr:empty::before { content: 'Header'; opacity: .3; } #ftr:empty::before { content: 'Footer'; opacity: .3; }
-  #sheet.nohf #hdr, #sheet.nohf #ftr { display: none; }
-  #wm { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; overflow: hidden; }
-  #wm span { transform: rotate(-40deg); font-size: 80pt; font-weight: 700; color: rgba(0,0,0,.07); white-space: nowrap; }
+  /* The real #hdr/#ftr sit in one sheet (in #sheet in Web layout); every other sheet shows a copy (.hc/.fc). */
+  #hdr, #ftr, .hc, .fc { position: absolute; z-index: 1; left: var(--m); right: var(--m); font-size: 10pt; color: #555; outline: none; min-height: 1.2em; }
+  #hdr, .hc { top: calc(var(--mt) / 2 - .6em); } #ftr, .fc { bottom: calc(var(--mt) / 2 - .6em); }
+  .hc, .fc { cursor: text; }
+  #hdr:empty::before, .hc:empty::before { content: 'Header'; opacity: .3; } #ftr:empty::before, .fc:empty::before { content: 'Footer'; opacity: .3; }
+  #sheet.nohf :is(#hdr, #ftr, .hc, .fc), .sheet.blank > :is(#hdr, #ftr, .hc, .fc) { display: none; }
+  #wm, .wmc { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; overflow: hidden; }
+  :is(#wm, .wmc) span { transform: rotate(-40deg); font-size: 80pt; font-weight: 700; color: rgba(0,0,0,.07); white-space: nowrap; }
   #page { position: relative; display: flow-root; outline: none; font: 11pt/1.15 var(--body, Calibri, Carlito, "Segoe UI", sans-serif); }
   .pg { display: block; user-select: none; }
   tr.pg td { border: none !important; padding: 0 !important; background: none !important; }
@@ -66,7 +67,8 @@
     main { display: block; } #nav, #comments { display: none !important; }
     #scroll { padding: 0; overflow: visible; }
     #sheet { box-shadow: none; width: auto !important; min-height: 0 !important; padding: 0 !important; zoom: 1 !important; }
-    #sheets, #page .pg { display: none !important; } /* shortcut: print ignores sheets until the print task */
+    #page .pg { display: none !important; } /* shortcut: print ignores sheets until the print task */
+    #sheets, .sheet { display: contents; } .sheet > :not(#hdr, #ftr) { display: none; }
     #hdr { position: fixed; top: -1.2cm; left: 0; right: 0; } #ftr { position: fixed; bottom: -1.2cm; left: 0; right: 0; }
     #hdr:empty, #ftr:empty { display: none; }
     #wm { position: fixed; }
@@ -117,7 +119,7 @@ const SIZES = { A4: [21, 29.7], Letter: [21.59, 27.94], Legal: [21.59, 35.56], A
 const MARGINS = { Normal: [2.54, 2.54], Narrow: [1.27, 1.27], Moderate: [2.54, 1.91], Wide: [2.54, 5.08] };
 const FONTSETS = { 'Office (Calibri)': ['Calibri, Carlito, sans-serif', '"Calibri Light", Calibri, sans-serif'], 'Classic (Times)': ['"Times New Roman", serif', '"Times New Roman", serif'], 'Georgia': ['Georgia, serif', 'Georgia, serif'], 'Arial': ['Arial, sans-serif', 'Arial, sans-serif'], 'Modern (Segoe)': ['"Segoe UI", sans-serif', '"Segoe UI Semibold", "Segoe UI", sans-serif'], 'Garamond': ['Garamond, serif', 'Garamond, serif'] };
 let layout = null;
-const defaultLayout = () => ({ size: 'A4', orient: 'portrait', margin: 'Normal', cols: 1, pageColor: '#ffffff', border: false, watermark: '', fonts: 'Office (Calibri)', hf: true });
+const defaultLayout = () => ({ size: 'A4', orient: 'portrait', margin: 'Normal', cols: 1, pageColor: '#ffffff', border: false, watermark: '', fonts: 'Office (Calibri)', hf: true, firstPage: false, startAt: 1 });
 
 /* ---------- selection handling ---------- */
 let savedRange = null, lastEditable = page;
@@ -194,6 +196,9 @@ function changed() {
   wordsDirty = true; // counted once pagination is done, off the keystroke path
   repaginate();
   renderNav(); renderComments();
+  autosave();
+}
+function autosave() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
     try { localStorage.setItem(KEY, JSON.stringify({ name: docname.value, html: pager.cleanHTML(page), header: hdr.innerHTML, footer: ftr.innerHTML, layout })); document.getElementById('saved').textContent = 'Saved on this computer'; }
@@ -213,6 +218,7 @@ function applyLayout() {
   const [body, head] = FONTSETS[layout.fonts] || FONTSETS['Office (Calibri)'];
   sheetEl.style.setProperty('--body', body); sheetEl.style.setProperty('--head', head);
   document.querySelector('#wm span').textContent = layout.watermark;
+  hfVer++;
   document.getElementById('pagecss').textContent = `@page { size: ${layout.size} ${layout.orient}; margin: ${mt}cm ${ms}cm; }`;
   pager.geometry({ textH: (h - 2 * mt) * CM, pitch: h * CM + SHEET_GAP, cols: layout.cols, colGap: 1.25 * CM });
   repaginate({ full: true });
@@ -262,13 +268,70 @@ function countWords(root) {
   }
   return n;
 }
+// Each sheet shows copies of the header and footer with its own numbers, the watermark, border and colour. A copy is
+// redrawn only when its number, the sheet count (if shown) or the header/footer/layout (hfVer) changed.
+let hfVer = 0;
 function renderSheets(n) {
   const box = document.getElementById('sheets');
-  while (box.children.length < n) box.appendChild(document.createElement('div')).className = 'sheet';
+  while (box.children.length < n) { const s = box.appendChild(document.createElement('div')); s.className = 'sheet'; s.innerHTML = '<div class="hc"></div><div class="wmc"><span></span></div><div class="fc"></div>'; }
   while (box.children.length > n) box.lastChild.remove();
-  [...box.children].forEach((s, i) => (s.style.top = i * pager.pitch + 'px'));
+  const sheets = [...box.children], home = sheets[layout.firstPage && n > 1 ? 1 : 0];
+  // The real header/footer stay in the sheet they were clicked on, unless it went or shows none; Web layout: in #sheet.
+  for (const real of [hdr, ftr]) {
+    const at = real.parentNode;
+    if (!home) { if (at !== sheetEl) sheetEl.insertBefore(real, real === hdr ? sheetEl.querySelector('#wm') : null); }
+    else if (at.parentNode !== box || (layout.firstPage && at === sheets[0])) { home.append(real); delete home._k; }
+  }
+  const counts = !!(hdr.querySelector('[data-f=pages]') || ftr.querySelector('[data-f=pages]'));
+  sheets.forEach((s, i) => {
+    s.style.top = i * pager.pitch + 'px';
+    const k = hfVer + ' ' + i + (counts ? ' ' + n : '');
+    if (s._k === k) return;
+    s._k = k;
+    s.classList.toggle('blank', layout.firstPage && i === 0);
+    s.querySelector('.wmc span').textContent = layout.watermark;
+    for (const [real, c] of [[hdr, s.children[0]], [ftr, s.children[2]]]) { // the copies; a real one sits after them
+      c.hidden = real.parentNode === s;
+      if (c.hidden) c.textContent = ''; else c.innerHTML = real.innerHTML;
+      fillFields(c.hidden ? real : c, i, n);
+    }
+  });
   sheetEl.style.minHeight = n ? n * pager.pitch - SHEET_GAP + 'px' : '';
 }
+const fillFields = (el, i, n) => el.querySelectorAll('.fld').forEach(f => { const v = String(f.dataset.f === 'pages' ? n : layout.startAt + i); if (f.textContent !== v) f.textContent = v; });
+const sheetCount = () => document.getElementById('sheets').children.length;
+function hfChanged() { hfVer++; renderSheets(sheetCount()); autosave(); }
+// A click in a sheet's copy moves the real (editable, with its own undo) header/footer there.
+document.getElementById('sheets').addEventListener('mousedown', e => {
+  const c = e.target.closest('.hc, .fc'); if (!c || document.body.classList.contains('read')) return;
+  e.preventDefault();
+  const real = c.classList.contains('hc') ? hdr : ftr, from = real.parentNode;
+  c.parentNode.append(real); delete from._k; delete c.parentNode._k; renderSheets(sheetCount());
+  real.focus();
+  const r = document.caretRangeFromPoint(e.clientX, e.clientY);
+  if (r && real.contains(r.startContainer)) { getSelection().removeAllRanges(); getSelection().addRange(r); }
+});
+function insertPageNumber(pos, align, style) {
+  removePageNumbers();
+  const f = k => `<span class="fld" data-f="${k}" contenteditable="false">1</span>`, d = document.createElement('div');
+  d.className = 'pnum'; d.style.textAlign = align;
+  d.innerHTML = (style === 'n' ? '' : 'Page ') + f('page') + (style === 'pageof' ? ' of ' + f('pages') : '');
+  (pos === 'top' ? hdr : ftr).append(d);
+  if (!layout.hf) setLayout('hf', true); else hfChanged();
+}
+function removePageNumbers() { [hdr, ftr].forEach(el => el.querySelectorAll('.pnum').forEach(p => p.remove())); hfChanged(); }
+const pageNumberMenu = () => [
+  ...['Top', 'Bottom'].flatMap(p => [['left', 'left'], ['center', 'centre'], ['right', 'right']].map(([a, name]) => [`${p} ${name}`, async () => {
+    const r = await ask('Page number', [{ name: 's', label: 'Style', type: 'select', options: [['n', '1'], ['page', 'Page 1'], ['pageof', 'Page 1 of 5']] }]);
+    if (r) insertPageNumber(p.toLowerCase(), a, r.s);
+  }])),
+  '-', [(layout.firstPage ? '✓ ' : '') + 'Different first page', () => setLayout('firstPage', !layout.firstPage)],
+  ['Start at…', async () => {
+    const r = await ask('Start page numbers at', [{ name: 'n', label: 'First page number', type: 'number', value: layout.startAt }]); if (!r) return;
+    const v = +r.n; if (Number.isInteger(v) && v >= 1) setLayout('startAt', v); else say('Start at', 'Enter a whole number, 1 or more.');
+  }],
+  '-', ['Remove page numbers', removePageNumbers],
+];
 function showPage() {
   const st = document.getElementById('stPages');
   if (document.body.classList.contains('web')) return (st.textContent = '');
@@ -282,7 +345,7 @@ function load(d) {
   docname.value = d.name || 'Document1';
   page.innerHTML = d.html || '<p><br></p>';
   hdr.innerHTML = d.header || ''; ftr.innerHTML = d.footer || '';
-  layout = { ...defaultLayout(), ...(d.layout || {}) };
+  layout = { ...defaultLayout(), ...(d.layout || {}) }; // older documents: new keys get their defaults
   applyLayout();
 }
 
@@ -576,7 +639,7 @@ const ribbon = buildRibbon(document.getElementById('ribbon'), [
     ] },
   ] },
   { name: 'Insert', groups: [
-    { name: 'Pages', items: [{ label: 'Page break', icon: '⤓', big: true, title: 'Ctrl+Enter', on: pageBreak }, { label: 'Contents', icon: '📑', big: true, title: 'Table of contents from your headings', on: insertToc }] },
+    { name: 'Pages', items: [{ label: 'Page break', icon: '⤓', big: true, title: 'Ctrl+Enter', on: pageBreak }, { t: 'menu', label: 'Page number', icon: '#', big: true, items: pageNumberMenu }, { label: 'Contents', icon: '📑', big: true, title: 'Table of contents from your headings', on: insertToc }] },
     { name: 'Tables', items: [
       { label: 'Table', icon: '▦', big: true, on: insertTable },
       { t: 'menu', label: 'Table tools', icon: '⊞', big: true, items: [['Insert row above', () => tableOp('rowAbove')], ['Insert row below', () => tableOp('rowBelow')], ['Insert column left', () => tableOp('colLeft')], ['Insert column right', () => tableOp('colRight')], '-', ['Merge with cell to the right', () => tableOp('merge')], ['Shade cell light blue', () => tableOp('shade:#dde8f6')], ['Shade cell yellow', () => tableOp('shade:#fff2b3')], ['Remove cell shading', () => tableOp('shade:')], '-', ['Style: grid', () => tableOp('style:')], ['Style: header row', () => tableOp('style:header')], ['Style: header + banded', () => tableOp('style:header striped')], ['Style: no borders', () => tableOp('style:plain')], '-', ['Delete row', () => tableOp('delRow')], ['Delete column', () => tableOp('delCol')], ['Delete table', () => tableOp('delTable')]] },
@@ -591,6 +654,7 @@ const ribbon = buildRibbon(document.getElementById('ribbon'), [
       { label: 'Header', icon: '▔', big: true, on: () => { setLayout('hf', true); hdr.focus(); } },
       { label: 'Footer', icon: '▁', big: true, on: () => { setLayout('hf', true); ftr.focus(); } },
       { label: 'Show/hide', icon: '👁', big: true, title: 'Show or hide the header and footer', on: () => setLayout('hf', !layout.hf) },
+      { t: 'menu', label: 'Page number', icon: '#', big: true, items: pageNumberMenu },
     ] },
     { name: 'Text', items: [
       { label: 'Drop cap', icon: '🅰', big: true, on: () => eachBlock(b => b.classList.toggle('dropcap')) },
@@ -662,7 +726,8 @@ function updateState() {
 document.getElementById('ribbon').addEventListener('tabchange', updateState);
 
 /* ---------- events ---------- */
-[page, hdr, ftr].forEach(el => el.addEventListener('input', changed));
+page.addEventListener('input', changed);
+[hdr, ftr].forEach(el => el.addEventListener('input', hfChanged)); // the body's layout does not depend on them
 // Gaps near an edit come out before the browser works out the edit, which it does before beforeinput: Backspace/Delete
 // at a page edge reach real text, and the edit sees only whole text nodes, never a piece a gap split off (normalize
 // detaches those, so an edit recorded against one could not be undone). Undo and redo get every text node whole.

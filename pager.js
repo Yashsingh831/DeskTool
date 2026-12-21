@@ -175,7 +175,7 @@ const Pager = {
         const box = g.tagName === 'TR' ? g.cells[0] : g, h = parseFloat(box.style.height) || 0, t = endOf(g);
         if (isNaN(t)) return;
         const to = Math.ceil((t - h - 0.5) / pitch) * pitch; // the nearest sheet top the gap can reach
-        if (Math.abs(to - t) >= 0.5) box.style.height = h + to - t + 'px';
+        if (Math.abs(to - t) >= 0.5) box.style.height = Math.max(0, h + to - t) + 'px';
         return;
       }
     }

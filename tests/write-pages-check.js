@@ -111,6 +111,10 @@ window.T = {
   gapList: () => [...page.querySelectorAll('.pg')].map(g => [Math.floor((T.box(g.getBoundingClientRect()).t + 2) / pager.pitch), g.tagName, T.at(g.parentNode, [...g.parentNode.childNodes].indexOf(g))]),
   // The gaps as they are equal those of a full pass over the document with every gap removed first.
   fullEq() { const a = JSON.stringify(T.gapList()); pager.strip(); pager.paginate({ full: true }); const b = JSON.stringify(T.gapList()); return a === b || a.length + ' vs ' + b.length; },
+  sheets: () => [...document.querySelectorAll('#sheets .sheet')],
+  // What sheet i shows as its header ('h') or footer ('f'): the copy, or the real one when it sits there; null if none shows.
+  hf(i, w) { const s = T.sheets()[i], e = s && [...s.querySelectorAll(w === 'h' ? '.hc, #hdr' : '.fc, #ftr')].find(e => e.checkVisibility()); return e ? e.textContent : null; },
+  hfAll: w => T.sheets().map((s, i) => T.hf(i, w)),
 };
 0`;
 
@@ -372,6 +376,55 @@ window.T = {
       if (web) await ev('setWeb(false)');
     } catch (e) { fails++; console.log(`FAIL undo groups typing — ${e.message.split('\n')[0]}`); }
   }
+
+  // Header, footer, watermark, border and page colour on every sheet; page numbers.
+  await check('copies on every sheet', `(async () => {
+    await T.open(T.bigDoc(12)); ftr.innerHTML = 'Confidential'; ftr.dispatchEvent(new Event('input'));
+    setLayout('watermark', 'DRAFT'); setLayout('pageColor', '#fbf7ec'); setLayout('border', true); await T.settle();
+    const sh = T.sheets();
+    return [sh.length === pager.pages() && sh.length > 3, T.hfAll('f').every(t => t === 'Confidential'),
+      sh.every(s => [...s.querySelectorAll('.wmc')].some(w => w.textContent === 'DRAFT' && w.checkVisibility())),
+      sh.every(s => getComputedStyle(s).backgroundColor === 'rgb(251, 247, 236)'), sh.every(s => getComputedStyle(s, '::after').borderTopWidth === '2px')];
+  })()`, [true, true, true, true, true]);
+  await check('insert keeps text', `(async () => {
+    insertPageNumber('bottom', 'right', 'pageof'); await T.settle(); const p = ftr.querySelector('.pnum');
+    return [ftr.textContent.startsWith('Confidential'), ftr.querySelectorAll('.pnum').length, getComputedStyle(p).textAlign, getComputedStyle(p).display, T.hf(2, 'f') === 'ConfidentialPage 3 of ' + pager.pages()];
+  })()`, [true, 1, 'right', 'block', true]);
+  await check('one number per document', `(async () => { insertPageNumber('top', 'center', 'n'); await T.settle(); return [ftr.querySelectorAll('.pnum').length, hdr.querySelectorAll('.pnum').length, T.hf(1, 'h'), T.hf(1, 'f')]; })()`, [0, 1, '2', 'Confidential']);
+  await check('different first page', `(async () => { setLayout('firstPage', true); await T.settle(); return [T.hf(0, 'h'), T.hf(0, 'f'), T.hf(1, 'h'), T.hf(1, 'f')]; })()`, [null, null, '2', 'Confidential']);
+  await check('start at', `(async () => {
+    setLayout('firstPage', false); setLayout('startAt', 5); insertPageNumber('top', 'center', 'pageof'); await T.settle(); const n = pager.pages();
+    return [T.hf(0, 'h') === 'Page 5 of ' + n, T.hf(1, 'h') === 'Page 6 of ' + n, hdr.querySelectorAll('.pnum').length];
+  })()`, [true, true, 1]);
+  try {
+    const xy = await ev(`(async () => { setLayout('startAt', 1); await T.settle(); const c = T.sheets()[3].querySelector('.hc'); c.scrollIntoView({ block: 'center' }); await T.frames(2); const r = c.getBoundingClientRect(); return [r.left + 5, r.top + r.height / 2]; })()`);
+    await click(...xy); await typeText('Draft ');
+    await check('edit on any sheet', `T.settle().then(() => [hdr.textContent, hdr.parentNode === T.sheets()[3], T.hfAll('h').every((t, i) => t === 'Draft Page ' + (i + 1) + ' of ' + pager.pages())])`, ['Draft Page 4 of ' + await ev('pager.pages()'), true, true]);
+    await press('z', 1, CTRL);
+    await check('edit on any sheet: undo', `T.settle().then(() => [hdr.textContent.includes('Draft'), hdr.querySelectorAll('.pnum').length, T.hfAll('h').every((t, i) => t === 'Page ' + (i + 1) + ' of ' + pager.pages())])`, [false, 1, true]);
+  } catch (e) { fails++; console.log(`FAIL edit on any sheet — ${e.message.split('\n')[0]}`); }
+  await check('numbers follow reflow', `(async () => {
+    const n = pager.pages(); [...page.children].slice(-20).forEach(b => b.remove()); page.dispatchEvent(new Event('input')); await T.settle(); const m = pager.pages();
+    const shown = [...document.querySelectorAll('#sheets [data-f=pages]')].filter(f => f.checkVisibility());
+    return [m < n, T.sheets().length === m, shown.length === m, shown.every(f => f.textContent === String(m))];
+  })()`, [true, true, true, true]);
+  // Copies are redrawn only for sheets whose number, count or template changed; measured on 100 sections with "Page X of Y".
+  try {
+    await ev(`(async () => { load({ html: T.bigDoc(100), footer: 'Confidential' }); await T.settle(); insertPageNumber('bottom', 'center', 'pageof'); await T.settle(); T.caretOn(0); await T.frames(2);
+      window.__rs = []; const rs = renderSheets; window.__rsOrig = rs; renderSheets = n => { const t = performance.now(); rs(n); __rs.push(performance.now() - t); }; })()`);
+    await press('Enter');
+    const [t, first] = await ev(`T.frames(2).then(() => [pager.lastSyncMs, __rs[0]])`);
+    const all = await ev(`T.settle().then(() => { renderSheets = __rsOrig; return [Math.max(...__rs), __rs.length, pager.pages()]; })`);
+    console.log(`     Enter on sheet 1 with "Page X of Y" footers: lastSyncMs ${ms(t)}, renderSheets in that frame ${ms(first)}, slowest renderSheets ${ms(all[0])} (${all[1]} calls, ${all[2]} sheets)`);
+    eq('header/footer copies on the keystroke path < 16 ms', t + first < 16, true);
+    const ht = await ev(`(async () => { const t = performance.now(); ftr.querySelector('.pnum').before('x'); ftr.dispatchEvent(new Event('input')); const d = performance.now() - t; await T.settle(); return d; })()`);
+    console.log(`     typing in the footer, 100 sections (every copy redrawn): ${ms(ht)}`);
+  } catch (e) { fails++; console.log(`FAIL copies timing — ${e.message.split('\n')[0]}`); }
+  await check('old documents', `(() => { load({ html: '<p>x</p>', layout: { size: 'A4', orient: 'portrait', margin: 'Normal', cols: 1 } }); return [layout.firstPage, layout.startAt]; })()`, [false, 1]);
+  await check('remove', `(async () => {
+    hdr.innerHTML = '<div class="pnum"><span class="fld" data-f="page" contenteditable="false">1</span></div>'; ftr.innerHTML = 'Keep<div class="pnum" style="text-align:left">Page <span class="fld" data-f="page" contenteditable="false">1</span></div>';
+    removePageNumbers(); await T.settle(); return [document.querySelectorAll('.pnum').length, ftr.innerHTML, T.hf(0, 'f')];
+  })()`, [0, 'Keep', 'Keep']);
 
   console.log(fails ? `\n${fails} FAILED` : '\nall write pages checks OK');
   process.exit(fails ? 1 : 0);
