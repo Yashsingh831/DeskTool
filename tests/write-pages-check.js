@@ -80,6 +80,9 @@ window.T = {
   anchorInGap() { const a = getSelection().anchorNode; return !page.contains(a) || !!(a.nodeType === 1 ? a : a.parentElement).closest('.pg'); },
   // Captures what download() is given while fn runs.
   async capture(fn) { const d = window.download; let got; window.download = (n, c) => (got = c); try { await fn(); } finally { window.download = d; } return got; },
+  // Real copy (native, or the app's copy handler) of a range; returns the clipboard's text/html.
+  async copyHtml(r) { page.focus(); getSelection().removeAllRanges(); getSelection().addRange(r); await T.frames(1); document.execCommand('copy'); const it = (await navigator.clipboard.read())[0]; return it.types.includes('text/html') ? (await it.getType('text/html')).text() : ''; },
+  span(a, ao, b, bo) { const r = document.createRange(); r.setStart(a, ao); r.setEnd(b, bo); return r; },
   async webText() { setWeb(true); await T.settle(); const t = page.innerText; setWeb(false); await T.settle(); return t; },
 };
 0`;
@@ -222,6 +225,9 @@ window.T = {
     tableOp('rowBelow'); let next = tr.nextElementSibling; while (next && pager.isGap(next)) next = next.nextElementSibling;
     return [table.querySelectorAll('tr:not(.pg)').length === n + 1, !!next && !pager.isGap(next) && next.textContent === ''];
   })()`, [true, true]);
+  await check('copy two table cells keeps the table', `(async () => { await T.open(T.bigDoc(10)); const tr = [...page.querySelectorAll('tr:not(.pg)')].find(t => !pager.isGap(t.previousElementSibling) && !pager.isGap(t.nextElementSibling)); const h = await T.copyHtml(T.span(tr.cells[0].firstChild, 0, tr.cells[1].firstChild, 5)); return [h.includes('<table'), h.includes('<td')]; })()`, [true, true]);
+  await check('copy across list items keeps the list', `(async () => { const li = [...page.querySelectorAll('li:not(.pg)')].find(l => l.nextElementSibling && !pager.isGap(l.nextElementSibling)); const h = await T.copyHtml(T.span(li.firstChild, 3, li.nextElementSibling.firstChild, 5)); return /<(ul|ol)/.test(h); })()`, true);
+  await check('copy across a table gap row', `(async () => { const g = page.querySelector('tr.pg'), a = g.previousElementSibling.cells[0].firstChild, b = g.nextElementSibling.cells[0].firstChild; const h = await T.copyHtml(T.span(a, 0, b, 3)); return [h.includes('<table'), /class="[^"]*\\bpg\\b/.test(h), h.includes(b.data.slice(0, 3))]; })()`, [true, false, true]);
   await check('.docx has no gap paragraphs', `(async () => {
     await loadScript('vendor/jszip.min.js'); await T.open(T.bigDoc(10));
     const paras = async () => { const b = await T.capture(() => saveDocx()); const x = await (await JSZip.loadAsync(b)).file('word/document.xml').async('string'); return (x.match(/<w:p[ >]/g) || []).length; };

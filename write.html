@@ -652,11 +652,12 @@ page.addEventListener('mousedown', e => {
   if (!c || !page.contains(c.startContainer)) return;
   e.preventDefault(); page.focus(); getSelection().removeAllRanges(); getSelection().addRange(c);
 });
-// Copy and cut put the selection on the clipboard without gaps (inline formatting around it kept).
+// Copy and cut of a selection that holds a gap put it on the clipboard without the gap; anything else is the browser's own copy.
 function clip(e) {
   const s = getSelection(); if (s.isCollapsed) return;
-  const r = s.getRangeAt(0), box = document.createElement('div'); let f = r.cloneContents();
-  for (let a = elAt(r.commonAncestorContainer); a && a !== page && getComputedStyle(a).display === 'inline'; a = a.parentElement) { const w = a.cloneNode(false); w.append(f); f = w; }
+  const r = s.getRangeAt(0); if (![...page.querySelectorAll('.pg')].some(g => r.intersectsNode(g))) return;
+  const box = document.createElement('div'); let f = r.cloneContents();
+  for (let a = elAt(r.commonAncestorContainer); a && a !== page; a = a.parentElement) { const w = a.cloneNode(false); w.append(f); f = w; } // keep tables, lists and paragraph styles around a partial selection
   box.append(f);
   e.clipboardData.setData('text/html', pager.cleanHTML(box)); e.clipboardData.setData('text/plain', pager.cleanText(s));
   e.preventDefault();
