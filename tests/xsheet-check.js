@@ -1,4 +1,9 @@
 // Drives a running Desk Grid window (--remote-debugging-port=9223) over CDP.
+// DESTRUCTIVE: replaces the open workbook, wipes undo history, and the app autosaves to localStorage.
+// Only run it against a throwaway profile, never the installed Desk:
+//   electron . --open=grid --remote-debugging-port=9223 --user-data-dir=<scratch dir>
+//   DESK_TEST=1 node tests/xsheet-check.js
+if (process.env.DESK_TEST !== '1') { console.error('Refusing to run: set DESK_TEST=1 and point CDP_PORT at a dev app started with a scratch --user-data-dir (see header).'); process.exit(2); }
 const PORT = process.env.CDP_PORT || 9223;
 let fails = 0, ws, nid = 0; const pend = new Map();
 const ev = async expr => {
@@ -89,10 +94,34 @@ const check = async (name, expr, want) => { try { eq(name, await ev(expr), want)
   await ev(`__ui.begin(); __ui.fire(__ui.tab(0), 'contextmenu', { clientX: 5, clientY: 5, button: 2 }); 0`);
   await check('right-click tab while away commits to home first', `[book.active, book.sheets[0].cells.C1, !!editing]`, [0, '=SUM(Sheet2!B1:B3', false]);
   await ev(`book.sheets[0].cells.C1 = 'orig'; changed(); __ui.begin(); restore(undoStack, redoStack); 0`);
-  await check('undo while away commits first, edit not lost to wrong book', `[book.active, !!editing, typeof S().cells.C1]`, [0, false, 'string']);
+  await check('undo while away commits first, edit not lost to wrong book', `[book.active, !!editing, S().cells.C1]`, [0, false, 'orig']);
   await ev(`book.sheets[0].cells.C1 = 'orig'; changed(); __ui.begin(); insertFn('SUM'); 0`);
   await check('insertFn while away goes to formula bar', `[fx.value, editing.input.value, document.activeElement === fx]`, ['=SUM(Sheet2!B1:B3SUM(', '=SUM(Sheet2!B1:B3SUM(', true]);
   await ev(`__ui.key(fx, 'Escape'); 0`);
+
+  // Redo while away: must not throw and must leave a consistent state.
+  await ev(`book.sheets[0].cells.C1 = 'orig'; changed(); __ui.begin(); restore(redoStack, undoStack); 0`);
+  await check('redo while away commits first, no exception', `[book.active, !!editing, S().cells.C1]`, [0, false, '=SUM(Sheet2!B1:B3']);
+  // The edited address shows its own content on the other sheet while away.
+  await ev(`book.sheets[0].cells.C1 = 'orig'; changed(); __ui.begin(); book.sheets[1].cells.C1 = 'xyz'; paint('C1'); 0`);
+  await check('other sheet cell at the edit address is not blank', `[book.active, __ui.td('C1').textContent]`, [1, 'xyz']);
+  await ev(`__ui.key(fx, 'Escape'); 0`);
+  // Double-click rename while away commits the pending edit first.
+  await ev(`window.ask = async () => null; book.sheets[0].cells.C1 = 'orig'; changed(); __ui.begin(); __ui.fire(__ui.tab(1), 'dblclick'); 0`);
+  await check('dblclick tab while away commits first', `[book.active, book.sheets[0].cells.C1, !!editing]`, [0, '=SUM(Sheet2!B1:B3', false]);
+
+  // Sheet names stay unique (any case) and within 31 characters.
+  await check('duplicate twice gives distinct names', `(book.sheets.push({ ...blankSheet(uniqueName('Sheet1', n => \` (\${n})\`, 2)) }), book.sheets.push(blankSheet(uniqueName('Sheet1', n => \` (\${n})\`, 2))), book.sheets.slice(2).map(s => s.name))`, ['Sheet1 (2)', 'Sheet1 (3)']);
+  await check('long name stays within 31 chars', `uniqueName('x'.repeat(31), n => \` (\${n})\`, 2).length`, 31);
+  await ev(`book.sheets.length = 2; book.sheets[1].name = 'sheet3'; renderTabs(); document.querySelector('#tabs [data-add]').click(); 0`);
+  await check('add sheet avoids case-insensitive clash', `book.sheets.map(s => s.name)`, ['Sheet1', 'sheet3', 'Sheet4']);
+
+  // New workbook while away: the pending formula is committed to the old book (undoable), nothing dangles.
+  await ev(`book.sheets.length = 2; book.sheets[1].name = 'Sheet2'; useSheet(0); window.ask = async () => ({}); book.sheets[0].cells.C1 = 'orig'; changed(); __ui.begin(); window.__old = book; 0`);
+  await ev(`newBook()`);
+  await check('newBook while away: committed to old book, editing cleared', `[__old.sheets[0].cells.C1, book !== __old, !!editing, book.active, book.sheets.length]`, ['=SUM(Sheet2!B1:B3', true, false, 0, 1]);
+  await check('app still renders and old book is in undo', `[document.querySelectorAll('#grid td').length > 0, JSON.parse(undoStack[undoStack.length - 1]).sheets[0].cells.C1]`, [true, '=SUM(Sheet2!B1:B3']);
+  await check('openBook while away: finishAway runs first', `String(openBook).includes('finishAway()')`, true);
   console.log(fails ? `\n${fails} FAILED` : '\nall xsheet checks OK');
   process.exit(fails ? 1 : 0);
 })().catch(e => { console.log('FAIL ' + e.message); process.exit(1); });

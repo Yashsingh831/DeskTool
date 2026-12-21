@@ -141,9 +141,9 @@
     if (compiled.has(src)) return compiled.get(src);
     const strs = [], names = [];
     // One left-to-right pass: "strings" and sheet prefixes ('quoted'! or Plain!) become placeholders, so no sheet name reaches new Function.
-    let e = src.slice(1).replace(/"((?:[^"]|"")*)"|'((?:[^']|'')+)'!|(?<![\w.])([A-Za-z_][A-Za-z0-9_.]*)!(?=\$?[A-Za-z]{1,3}\$?\d)/g,
+    let e = src.slice(1).replace(/"((?:[^"]|"")*)"|'((?:[^']|'')+)'!|(?<![\p{L}\p{N}_.])([\p{L}_][\p{L}\p{N}_.]*)!(?=\$?[A-Za-z]{1,3}\$?\d)/gu,
       (_, s, q, p) => (s !== undefined ? `__S${strs.push(s.replace(/""/g, '"')) - 1}__` : `__N${names.push(q !== undefined ? q.replace(/''/g, "'") : p) - 1}__!`));
-    if (e.includes('#REF!')) fail('#REF!');
+    if (/#REF!/i.test(e)) fail('#REF!');
     e = e.toUpperCase().replace(/\$/g, '');
     e = e.replace(/<>/g, '!=').replace(/([^<>!=])=(?!=)/g, '$1==').replace(/&/g, '+""+').replace(/\^/g, '**').replace(/(?<![A-Z\d.])(\d+(?:\.\d+)?)%/g, '($1/100)')
       .replace(/\b([A-Z][A-Z0-9]*(?:\.[A-Z0-9]+)?)\s*\(/g, (_, n) => (LAZY[n] ? `${LAZY[n]}(()=>` : FN[n] ? `F["${n}"](` : fail('#NAME?')))
@@ -235,7 +235,7 @@
   function mapRefs(raw, fn, pre) {
     if (typeof raw !== 'string' || raw[0] !== '=') return raw;
     return raw.replace(
-      /"(?:[^"]|"")*"|((?:'((?:[^']|'')+)'|(?<![\w.])([A-Za-z_][A-Za-z0-9_.]*))!)?(?<![A-Za-z0-9_.])(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?::(\$?)([A-Za-z]{1,3})(\$?)(\d+))?(?![A-Za-z0-9_(])/g,
+      /"(?:[^"]|"")*"|((?:'((?:[^']|'')+)'|(?<![\p{L}\p{N}_.])([\p{L}_][\p{L}\p{N}_.]*))!)?(?<![\p{L}\p{N}_.])(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?::(\$?)([A-Za-z]{1,3})(\$?)(\d+))?(?![A-Za-z0-9_(])/gu,
       (m, pfx, q, bare, d1, c1, e1, r1, d2, c2, e2, r2) => {
         if (c1 === undefined) return m;
         const sheet = q !== undefined ? q.replace(/''/g, "'") : bare ?? null;
@@ -259,7 +259,7 @@
       return axis === 'row' ? [c, v] : [v, r];
     });
   }
-  const quoteSheet = name => (/^[A-Za-z_][A-Za-z0-9_.]*$/.test(name) && !/^[A-Za-z]{1,3}\d+$/.test(name) ? name : `'${name.replace(/'/g, "''")}'`);
+  const quoteSheet = name => (/^[\p{L}_][\p{L}\p{N}_.]*$/u.test(name) && !/^[A-Za-z]{1,3}\d+$/.test(name) ? name : `'${name.replace(/'/g, "''")}'`);
   const sameSheet = (a, b) => a !== null && a.toLowerCase() === b.toLowerCase();
   const renameSheetRefs = (raw, oldName, newName) => mapRefs(raw, (c, r) => [c, r], s => (sameSheet(s, oldName) ? quoteSheet(newName) + '!' : undefined));
   const deleteSheetRefs = (raw, name) => mapRefs(raw, (c, r, _a, _b, _p, s) => (sameSheet(s, name) ? null : [c, r]));

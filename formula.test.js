@@ -82,4 +82,15 @@ assert.strictEqual(F.insertShift('=A3+Sheet2!A3', 'row', 2, 2, 'Sheet1', 'Sheet2
 assert.strictEqual(F.insertShift('=A3+Sheet1!A3', 'row', 2, 2, 'Sheet2', 'Sheet2'), '=A5+Sheet1!A3');
 assert.strictEqual(F.insertShift('=A3+Sheet2!A3', 'row', 2, 2), '=A5+Sheet2!A3');
 assert.strictEqual(F.insertShift('=Sheet2!A2', 'row', 2, -1, 'Sheet1', 'Sheet2'), '=#REF!');
+// non-ASCII sheet names are valid unquoted (as Excel writes them)
+for (const n of ['Données', '销售']) {
+  const u = book({ Sheet1: { A1: `=${n}!A1*2`, A2: `=SUM(${n}!B1:B2)` }, [n]: { A1: '5', B1: '1', B2: '2' } });
+  assert.strictEqual(u('Sheet1', 'A1'), '10'); assert.strictEqual(u('Sheet1', 'A2'), '3');
+  assert.strictEqual(F.quoteSheet(n), n);
+  assert.strictEqual(F.renameSheetRefs(`=${n}!A1+SUM(${n}!B1:B2)+A1`, n, 'X'), '=X!A1+SUM(X!B1:B2)+A1');
+  assert.strictEqual(F.renameSheetRefs('=X!A1', 'X', n), `=${n}!A1`);
+  assert.strictEqual(F.deleteSheetRefs(`=${n}!A1+A1`, n), '=#REF!+A1');
+  assert.strictEqual(F.insertShift(`=${n}!A3+A3`, 'row', 2, 1, 'Sheet1', n), `=${n}!A4+A3`);
+}
+assert.strictEqual(sheet({ A1: '=#ref!+1' })('A1'), '#REF!');
 console.log('formula tests passed');

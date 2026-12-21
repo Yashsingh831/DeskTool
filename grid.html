@@ -169,7 +169,7 @@ function condStyles() {
 let painted = new Set();
 function isDateFormula(raw) { return /^=\s*(TODAY|DATE|EDATE|EOMONTH|DATEVALUE)\s*\(/i.test(raw) ? 'date' : /^=\s*NOW\s*\(/i.test(raw) ? 'datetime' : null; }
 function paint(k, cond) {
-  const td = cellEl[k]; if (!td || td === editing?.td) return;
+  const td = cellEl[k]; if (!td || (td === editing?.td && editing.home === book.active)) return;
   const sh = S(), raw = sh.cells[k] ?? '', f0 = sh.fmt[k] || {};
   const f = !f0.n && isDateFormula(raw) ? { ...f0, n: isDateFormula(raw) } : f0;
   const shown = book.view.formulas ? raw : raw === '' ? '' : engine.display(k);
@@ -297,7 +297,7 @@ function selectRange(ref) { const [c1, r1, c2, r2] = rangeBounds(ref); anchor = 
 /* ---------- saving & undo ---------- */
 let saveTimer;
 function snapshot() { undoStack.push(JSON.stringify(book)); if (undoStack.length > 100) undoStack.shift(); redoStack.length = 0; }
-function restore(from, to) { if (!from.length) return; finishAway(); to.push(JSON.stringify(book)); book = JSON.parse(from.pop()); const sel = [anchor, cur]; useSheet(Math.min(book.active, book.sheets.length - 1)); [anchor, cur] = sel; docname.value = book.name; changed(); }
+function restore(from, to) { finishAway(); if (!from.length) return; to.push(JSON.stringify(book)); book = JSON.parse(from.pop()); const sel = [anchor, cur]; useSheet(Math.min(book.active, book.sheets.length - 1)); [anchor, cur] = sel; docname.value = book.name; changed(); }
 function changed() {
   book.name = docname.value;
   render();
@@ -1014,14 +1014,19 @@ $('tabs').addEventListener('mousedown', e => {
 });
 $('tabs').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
-  if (b.hasAttribute('data-add')) { snapshot(); let n = book.sheets.length + 1; while (book.sheets.some(s => s.name === 'Sheet' + n)) n++; book.sheets.push(blankSheet('Sheet' + n)); useSheet(book.sheets.length - 1); changed(); }
+  if (b.hasAttribute('data-add')) { snapshot(); book.sheets.push(blankSheet(uniqueName('Sheet', n => n, book.sheets.length + 1))); useSheet(book.sheets.length - 1); changed(); }
   else if (+b.dataset.i !== book.active) { selChart = null; useSheet(+b.dataset.i); }
 });
+// First base+suffix(k), k counting up from `from`, that no sheet has (any case) and fits Excel's 31 characters.
+function uniqueName(base, suffix, from) {
+  const taken = new Set(book.sheets.map(s => s.name.toLowerCase()));
+  for (let k = from; ; k++) { const sf = String(suffix(k)), name = base.slice(0, 31 - sf.length) + sf; if (!taken.has(name.toLowerCase())) return name; }
+}
 // Returns an error message, or null after renaming (formulas on every sheet follow the new name).
 function applyRename(i, raw) {
   const name = String(raw).trim().slice(0, 31);
   if (!name) return 'A sheet needs a name.';
-  if (/[\[\]:*?\/\\]/.test(name)) return 'A sheet name cannot contain  [ ] : * ? / \\';
+  if (/[\[\]:*?\/\\]/.test(name)) return 'A sheet name cannot contain [ ] : * ? / \\';
   if (book.sheets.some((s, j) => j !== i && s.name.toLowerCase() === name.toLowerCase())) return 'Another sheet already has that name.';
   snapshot();
   const old = book.sheets[i].name;
@@ -1036,13 +1041,13 @@ function deleteSheetAt(i) {
   useSheet(Math.min(i, book.sheets.length - 1)); changed();
 }
 async function renameSheet(i) { const r = await ask('Rename sheet', [{ name: 'n', label: 'Sheet name', value: book.sheets[i].name }]); if (r?.n.trim() && r.n.trim() !== book.sheets[i].name) { const err = applyRename(i, r.n); if (err) say('Rename sheet', err); } }
-$('tabs').addEventListener('dblclick', e => { const b = e.target.closest('button[data-i]'); if (b) renameSheet(+b.dataset.i); });
+$('tabs').addEventListener('dblclick', e => { const b = e.target.closest('button[data-i]'); if (b) { finishAway(); renameSheet(+b.dataset.i); } });
 $('tabs').addEventListener('contextmenu', e => {
   const b = e.target.closest('button[data-i]'); if (!b) return;
   e.preventDefault(); finishAway();
   const i = +b.dataset.i;
   const a = { getBoundingClientRect: () => ({ left: e.clientX, bottom: e.clientY - 150 }), classList: { contains: () => false, add() {} } };
-  openMenu(a, [['Rename', () => renameSheet(i)], ['Duplicate', () => { snapshot(); const c = JSON.parse(JSON.stringify(book.sheets[i])); c.name += ' (2)'; book.sheets.splice(i + 1, 0, c); useSheet(i + 1); changed(); }], ['Move left', () => { if (i) { snapshot(); [book.sheets[i - 1], book.sheets[i]] = [book.sheets[i], book.sheets[i - 1]]; useSheet(i - 1); changed(); } }], ['Move right', () => { if (i < book.sheets.length - 1) { snapshot(); [book.sheets[i + 1], book.sheets[i]] = [book.sheets[i], book.sheets[i + 1]]; useSheet(i + 1); changed(); } }], '-', ['Delete', async () => { if (book.sheets.length === 1) return say('Delete sheet', 'A workbook needs at least one sheet.'); if (await confirmBox('Delete sheet', `Delete "${book.sheets[i].name}"? You can undo with Ctrl+Z.`, 'Delete')) deleteSheetAt(i); }]]);
+  openMenu(a, [['Rename', () => renameSheet(i)], ['Duplicate', () => { snapshot(); const c = JSON.parse(JSON.stringify(book.sheets[i])); c.name = uniqueName(c.name, n => ` (${n})`, 2); book.sheets.splice(i + 1, 0, c); useSheet(i + 1); changed(); }], ['Move left', () => { if (i) { snapshot(); [book.sheets[i - 1], book.sheets[i]] = [book.sheets[i], book.sheets[i - 1]]; useSheet(i - 1); changed(); } }], ['Move right', () => { if (i < book.sheets.length - 1) { snapshot(); [book.sheets[i + 1], book.sheets[i]] = [book.sheets[i], book.sheets[i + 1]]; useSheet(i + 1); changed(); } }], '-', ['Delete', async () => { if (book.sheets.length === 1) return say('Delete sheet', 'A workbook needs at least one sheet.'); if (await confirmBox('Delete sheet', `Delete "${book.sheets[i].name}"? You can undo with Ctrl+Z.`, 'Delete')) deleteSheetAt(i); }]]);
 });
 
 /* ---------- files ---------- */
@@ -1096,6 +1101,7 @@ function parseCsv(text) {
   return rows;
 }
 async function openBook() {
+  finishAway();
   const f = await pickFile('.xlsx,.xlsm,.xls,.ods,.csv,.json', 'buffer');
   try {
     let sheets;
@@ -1137,6 +1143,7 @@ async function openBook() {
   } catch (err) { say('Open', 'Could not open the file: ' + err.message); }
 }
 async function newBook() {
+  finishAway();
   if (book.sheets.some(s => Object.keys(s.cells).length) && !(await confirmBox('New workbook', 'Start a new workbook? Anything you have not saved to a file will be replaced (you can still undo).', 'New workbook'))) return;
   snapshot(); book = blankBook(); docname.value = book.name; selChart = null; useSheet(0); changed();
 }
