@@ -1097,11 +1097,12 @@ async function xlsxBytes() {
     XLSX.utils.book_append_sheet(wb, ws, s.name.slice(0, 31));
   });
   // Chart x/y are #area px, headers included; the drawing anchor counts from A1's corner.
-  // shortcut: origin and row height come from row 1 / column A, wrong if row 1 is hidden by a filter; upgrade if that matters.
-  const A1 = cellEl.A1, rowH = A1.offsetHeight;
+  // Measured from B2/B3, never frozen (sticky cells report scrolled offsets).
+  // shortcut: wrong if row 2 or 3 is hidden by a filter; upgrade if that matters.
+  const B2 = cellEl.B2, rowH = cellEl.B3.offsetTop - B2.offsetTop, x0 = B2.offsetLeft - (S().colW[1] || DEFW), y0 = B2.offsetTop - rowH;
   const sheets = book.sheets.map(s => {
     const eng = bookEngine.forSheet(() => s.name);
-    return { name: s.name.slice(0, 31), charts: s.charts.map(ch => { const { cats, series, refs } = chartData(ch, eng); return { ch: { ...ch, x: ch.x - A1.offsetLeft, y: ch.y - A1.offsetTop }, data: { cats, series: series.map(x => ({ name: x.name, values: x.vals })) }, refs }; }) };
+    return { name: s.name.slice(0, 31), charts: s.charts.map(ch => { const { cats, series, refs } = chartData(ch, eng); return { ch: { ...ch, x: ch.x - x0, y: ch.y - y0 }, data: { cats, series: series.map(x => ({ name: x.name, values: x.vals })) }, refs }; }) };
   });
   return XlsxCharts.write(new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' })), sheets, { colW: (i, c) => book.sheets[i].colW[c] || DEFW, rowH });
 }

@@ -26,6 +26,14 @@ const saved = () => ev(`(async () => {
 })()`);
 const all = (s, re) => [...s.matchAll(re)].map(m => m[1]);
 const relsOf = (files, part) => { const dir = part.replace(/[^/]+$/, ''), x = files[dir + '_rels/' + part.split('/').pop() + '.rels'] || ''; return [...x.matchAll(/<Relationship [^>]*?Id="([^"]+)"[^>]*?Target="([^"]+)"/g)].map(m => ({ id: m[1], target: new URL(m[2], 'http://x/' + dir).pathname.slice(1) })); };
+// Well-formed XML, every relationship target exists, every added part has a content type.
+const valid = async (name, files) => {
+  const xml = Object.keys(files).filter(n => /\.(xml|rels)$/.test(n));
+  const bad = await ev(`(${JSON.stringify(xml.map(n => [n, files[n]]))}).filter(([n, s]) => new DOMParser().parseFromString(s, 'application/xml').getElementsByTagName('parsererror').length).map(([n]) => n)`);
+  const missing = []; for (const n of Object.keys(files).filter(n => n.endsWith('.rels'))) { const part = n.replace(/_rels\/(.*)\.rels$/, '$1'); for (const r of relsOf(files, part)) if (!files[r.target] && !/^http/.test(r.target)) missing.push(n + ' -> ' + r.target); }
+  const ct = files['[Content_Types].xml'], added = Object.keys(files).filter(n => /^xl\/(drawings\/drawing|charts\/chart)\d+\.xml$/.test(n));
+  eq(`structurally valid (${name}): bad XML, missing targets, missing overrides`, [bad, missing, added.filter(n => !ct.includes(`PartName="/${n}"`))], [[], [], []]);
+};
 const setBook = sheets => ev(`undoStack.length = 0; redoStack.length = 0; book = blankBook(); book.sheets = ${JSON.stringify(sheets)}.map(s => ({ ...blankSheet(s.name), ...s })); useSheet(0); changed(); 0`);
 const table = { A1: 'Month', B1: 'Sales', C1: 'Costs' };
 ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun'].forEach((m, i) => Object.assign(table, { ['A' + (i + 2)]: m, ['B' + (i + 2)]: String(10 * (i + 1)), ['C' + (i + 2)]: String(i + 1.5) }));
@@ -48,7 +56,7 @@ const TYPES = { col: 'barChart', stacked: 'barChart', bar: 'barChart', line: 'li
   let files;
   await check('one chart per type', async () => {
     await setBook([{ name: 'Sheet1', cells: table, charts: Object.keys(TYPES).map(chart) }]);
-    files = await saved();
+    files = await saved(); await valid('one chart per type', files);
     const charts = Object.keys(files).filter(n => /^xl\/charts\/chart\d+\.xml$/.test(n)).sort((a, b) => a.match(/\d+/)[0] - b.match(/\d+/)[0]);
     eq('one chart per type: 8 chart parts', charts.length, 8);
     eq('one chart per type: mapped elements', charts.map(n => files[n].match(/<c:(\w+Chart)>/)?.[1]), Object.values(TYPES));
@@ -68,20 +76,11 @@ const TYPES = { col: 'barChart', stacked: 'barChart', bar: 'barChart', line: 'li
     eq('anchor from: col 3, row 0 (x 300-44, y 30-21)', files['xl/drawings/drawing1.xml'].match(/<xdr:from><xdr:col>(\d+)<\/xdr:col><xdr:colOff>(\d+)<\/xdr:colOff><xdr:row>(\d+)<\/xdr:row><xdr:rowOff>(\d+)<\/xdr:rowOff>/).slice(1).map(Number), [3, (300 - 44 - 3 * 72) * 9525, 0, 9 * 9525]);
   });
 
-  await check('structurally valid', async () => {
-    const xml = Object.keys(files).filter(n => /\.(xml|rels)$/.test(n));
-    const bad = await ev(`(${JSON.stringify(xml.map(n => [n, files[n]]))}).filter(([n, s]) => new DOMParser().parseFromString(s, 'application/xml').getElementsByTagName('parsererror').length).map(([n]) => n)`);
-    eq('structurally valid: well-formed XML', bad, []);
-    const missing = []; for (const n of Object.keys(files).filter(n => n.endsWith('.rels'))) { const part = n.replace(/_rels\/(.*)\.rels$/, '$1'); for (const r of relsOf(files, part)) if (!files[r.target] && !/^http/.test(r.target)) missing.push(n + ' -> ' + r.target); }
-    eq('structurally valid: relationship targets exist', missing, []);
-    const ct = files['[Content_Types].xml'], added = Object.keys(files).filter(n => /^xl\/(drawings\/drawing|charts\/chart)\d+\.xml$/.test(n));
-    eq('structurally valid: overrides for added parts', added.filter(n => !ct.includes(`PartName="/${n}"`)), []);
-  });
-
   await check('chart on sheet 2', async () => {
     const s2 = { ...table, B2: '7' };
-    await setBook([{ name: 'Sheet1', cells: { A1: 'x' } }, { name: 'Sheet2', cells: s2, charts: [chart('col')] }]);
-    const f = await saved();
+    await setBook([{ name: 'Sheet1', cells: { A1: 'x' } }, { name: 'Sheet2', cells: s2, notes: { A1: 'a note' }, charts: [chart('col')] }]);
+    const f = await saved(); await valid('chart on sheet 2, with a note', f);
+    eq('chart on sheet 2: drawing before legacyDrawing', /<drawing r:id="[^"]+"\/><legacyDrawing /.test(f['xl/worksheets/sheet2.xml']), true);
     eq('chart on sheet 2: sheet1 has no drawing', /<drawing /.test(f['xl/worksheets/sheet1.xml']), false);
     const rid = f['xl/worksheets/sheet2.xml'].match(/<drawing r:id="([^"]+)"\/>/)?.[1];
     const dr = relsOf(f, 'xl/worksheets/sheet2.xml').find(r => r.id === rid)?.target;
@@ -92,11 +91,19 @@ const TYPES = { col: 'barChart', stacked: 'barChart', bar: 'barChart', line: 'li
 
   await check('quoted sheet name', async () => {
     await setBook([{ name: "Bob's Q1", cells: table, charts: [chart('line')] }]);
-    const f = await saved();
+    const f = await saved(); await valid('quoted sheet name', f);
     eq('quoted sheet name', all(f['xl/charts/chart1.xml'], /<c:f>(.*?)<\/c:f>/g).slice(0, 3), ["'Bob''s Q1'!$B$1", "'Bob''s Q1'!$A$2:$A$7", "'Bob''s Q1'!$B$2:$B$7"]);
   });
 
-  await ev(`undoStack.length = 0; redoStack.length = 0; book = blankBook(); useSheet(0); changed(); 0`);
+  await check('frozen and scrolled: same anchor', async () => {
+    const tall = { ...table }; for (let r = 8; r < 120; r++) tall['A' + r] = String(r);
+    await setBook([{ name: 'Sheet1', cells: tall, colW: { 1: 100 }, freeze: { row: true, col: true }, charts: [chart('col')] }]);
+    await ev(`wrap.scrollTop = 600; wrap.scrollLeft = 400; new Promise(r => setTimeout(r, 50))`);
+    const from = (await saved())['xl/drawings/drawing1.xml'].match(/<xdr:from>(.*?)<\/xdr:from>/)[1];
+    eq('frozen and scrolled: same anchor', all(from, />(\d+)</g).map(Number), [3, (300 - 44 - 100 - 72 - 72) * 9525, 0, 9 * 9525]);
+  });
+
+  await ev(`wrap.scrollTop = 0; wrap.scrollLeft = 0; undoStack.length = 0; redoStack.length = 0; book = blankBook(); useSheet(0); changed(); 0`);
   console.log(fails ? `\n${fails} FAILED` : '\nall xlsx chart checks OK');
   process.exit(fails ? 1 : 0);
 })().catch(e => { console.log('FAIL ' + e.message); process.exit(1); });
