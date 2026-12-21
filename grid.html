@@ -97,6 +97,9 @@ const blankSheet = name => ({ name, cells: {}, fmt: {}, notes: {}, colW: {}, mer
 const blankBook = () => ({ name: 'Book1', active: 0, sheets: [blankSheet('Sheet1')], view: { grid: true, heads: true, zoom: 100, formulas: false } });
 
 let book, engine;
+// Sheet lookup is a case-insensitive scan over the array, so names like "constructor" are ordinary.
+const sheetByName = name => book.sheets.find(s => s.name.toLowerCase() === String(name).toLowerCase());
+const bookEngine = Formula.createBook((name, k) => { const sh = sheetByName(name); return sh && (Object.hasOwn(sh.cells, k) ? sh.cells[k] : ''); });
 const S = () => book.sheets[book.active];
 let cur = [1, 1], anchor = [1, 1];
 let editing = null; // { td, input }
@@ -309,7 +312,7 @@ function useSheet(i) {
   const sh = S();
   for (const k of ['notes', 'colW', 'merges', 'charts', 'cond', 'fmt', 'cells']) sh[k] ||= ['merges', 'charts', 'cond'].includes(k) ? [] : {};
   sh.freeze ||= { row: false, col: false };
-  engine = Formula.createSheet(k => S().cells[k] ?? '');
+  engine = bookEngine.forSheet(() => S().name);
   painted = new Set(Object.keys(cellEl).filter(k => cellEl[k].textContent || cellEl[k].className || cellEl[k].style.cssText));
   cur = [1, 1]; anchor = [1, 1];
   renderTabs(); render();
@@ -548,7 +551,7 @@ function pasteInternal(valuesOnly) {
   if (!clip) return say('Paste', 'Copy some cells first (Ctrl+C), or press Ctrl+V to paste from another app.');
   snapshot();
   const [c0, r0] = selRange(), sh = S(), src = book.sheets[clip.sheet], h = clip.raws.length, w = clip.raws[0].length;
-  const tmpEngine = Formula.createSheet(k => src.cells[k] ?? '');
+  const tmpEngine = bookEngine.forSheet(() => src.name);
   clip.raws.forEach((row, dr) => row.forEach((raw, dc) => {
     const c = c0 + dc, r = r0 + dr; if (c > COLS || r > ROWS) return;
     const k = id(c, r);
@@ -684,7 +687,7 @@ function insertRC(axis, sign) {
   snapshot();
   const sh = S();
   sh.cells = moveKeys(sh.cells, axis, at, n);
-  for (const k in sh.cells) if (sh.cells[k].startsWith('=')) sh.cells[k] = Formula.insertShift(sh.cells[k], axis, at, n);
+  for (const o of book.sheets) for (const k in o.cells) if (o.cells[k].startsWith('=')) o.cells[k] = Formula.insertShift(o.cells[k], axis, at, n, o.name, sh.name);
   sh.fmt = moveKeys(sh.fmt, axis, at, n); sh.notes = moveKeys(sh.notes, axis, at, n);
   const shiftRef = ref => { const v = Formula.insertShift('=' + ref, axis, at, n).slice(1); return v.includes('#REF!') ? null : v; };
   sh.merges = sh.merges.map(shiftRef).filter(Boolean);
@@ -995,14 +998,32 @@ $('tabs').addEventListener('click', e => {
   if (b.hasAttribute('data-add')) { snapshot(); let n = book.sheets.length + 1; while (book.sheets.some(s => s.name === 'Sheet' + n)) n++; book.sheets.push(blankSheet('Sheet' + n)); useSheet(book.sheets.length - 1); changed(); }
   else if (+b.dataset.i !== book.active) { selChart = null; useSheet(+b.dataset.i); }
 });
-async function renameSheet(i) { const r = await ask('Rename sheet', [{ name: 'n', label: 'Sheet name', value: book.sheets[i].name }]); if (r?.n.trim()) { snapshot(); book.sheets[i].name = r.n.trim().slice(0, 31); renderTabs(); changed(); } }
+// Returns an error message, or null after renaming (formulas on every sheet follow the new name).
+function applyRename(i, raw) {
+  const name = String(raw).trim().slice(0, 31);
+  if (!name) return 'A sheet needs a name.';
+  if (/[\[\]:*?\/\\]/.test(name)) return 'A sheet name cannot contain  [ ] : * ? / \\';
+  if (book.sheets.some((s, j) => j !== i && s.name.toLowerCase() === name.toLowerCase())) return 'Another sheet already has that name.';
+  snapshot();
+  const old = book.sheets[i].name;
+  for (const s of book.sheets) for (const k in s.cells) if (s.cells[k].startsWith('=')) s.cells[k] = Formula.renameSheetRefs(s.cells[k], old, name);
+  book.sheets[i].name = name; renderTabs(); changed();
+  return null;
+}
+function deleteSheetAt(i) {
+  snapshot();
+  const [gone] = book.sheets.splice(i, 1);
+  for (const s of book.sheets) for (const k in s.cells) if (s.cells[k].startsWith('=')) s.cells[k] = Formula.deleteSheetRefs(s.cells[k], gone.name);
+  useSheet(Math.min(i, book.sheets.length - 1)); changed();
+}
+async function renameSheet(i) { const r = await ask('Rename sheet', [{ name: 'n', label: 'Sheet name', value: book.sheets[i].name }]); if (r?.n.trim() && r.n.trim() !== book.sheets[i].name) { const err = applyRename(i, r.n); if (err) say('Rename sheet', err); } }
 $('tabs').addEventListener('dblclick', e => { const b = e.target.closest('button[data-i]'); if (b) renameSheet(+b.dataset.i); });
 $('tabs').addEventListener('contextmenu', e => {
   const b = e.target.closest('button[data-i]'); if (!b) return;
   e.preventDefault();
   const i = +b.dataset.i;
   const a = { getBoundingClientRect: () => ({ left: e.clientX, bottom: e.clientY - 150 }), classList: { contains: () => false, add() {} } };
-  openMenu(a, [['Rename', () => renameSheet(i)], ['Duplicate', () => { snapshot(); const c = JSON.parse(JSON.stringify(book.sheets[i])); c.name += ' (2)'; book.sheets.splice(i + 1, 0, c); useSheet(i + 1); changed(); }], ['Move left', () => { if (i) { snapshot(); [book.sheets[i - 1], book.sheets[i]] = [book.sheets[i], book.sheets[i - 1]]; useSheet(i - 1); changed(); } }], ['Move right', () => { if (i < book.sheets.length - 1) { snapshot(); [book.sheets[i + 1], book.sheets[i]] = [book.sheets[i], book.sheets[i + 1]]; useSheet(i + 1); changed(); } }], '-', ['Delete', async () => { if (book.sheets.length === 1) return say('Delete sheet', 'A workbook needs at least one sheet.'); if (await confirmBox('Delete sheet', `Delete "${book.sheets[i].name}"? You can undo with Ctrl+Z.`, 'Delete')) { snapshot(); book.sheets.splice(i, 1); useSheet(Math.min(i, book.sheets.length - 1)); changed(); } }]]);
+  openMenu(a, [['Rename', () => renameSheet(i)], ['Duplicate', () => { snapshot(); const c = JSON.parse(JSON.stringify(book.sheets[i])); c.name += ' (2)'; book.sheets.splice(i + 1, 0, c); useSheet(i + 1); changed(); }], ['Move left', () => { if (i) { snapshot(); [book.sheets[i - 1], book.sheets[i]] = [book.sheets[i], book.sheets[i - 1]]; useSheet(i - 1); changed(); } }], ['Move right', () => { if (i < book.sheets.length - 1) { snapshot(); [book.sheets[i + 1], book.sheets[i]] = [book.sheets[i], book.sheets[i + 1]]; useSheet(i + 1); changed(); } }], '-', ['Delete', async () => { if (book.sheets.length === 1) return say('Delete sheet', 'A workbook needs at least one sheet.'); if (await confirmBox('Delete sheet', `Delete "${book.sheets[i].name}"? You can undo with Ctrl+Z.`, 'Delete')) deleteSheetAt(i); }]]);
 });
 
 /* ---------- files ---------- */
@@ -1022,7 +1043,7 @@ async function save(kind) {
     try { await loadScript(SHEETJS); } catch (err) { return say('Save', err.message + '\nYou can still save as .csv or as a Grid file.'); }
     const wb = XLSX.utils.book_new();
     book.sheets.forEach(s => {
-      const eng = Formula.createSheet(k => s.cells[k] ?? ''), ws = {};
+      const eng = bookEngine.forSheet(() => s.name), ws = {};
       let [mc, mr] = usedRange(s); mc = Math.max(mc, 1); mr = Math.max(mr, 1);
       for (const k in s.cells) {
         const raw = s.cells[k], shown = eng.display(k);

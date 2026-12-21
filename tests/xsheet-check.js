@@ -1,0 +1,71 @@
+// Drives a running Desk Grid window (--remote-debugging-port=9223) over CDP.
+const PORT = process.env.CDP_PORT || 9223;
+let fails = 0, ws, nid = 0; const pend = new Map();
+const ev = async expr => {
+  const id = ++nid;
+  const p = new Promise(r => pend.set(id, r));
+  ws.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression: expr, awaitPromise: true, returnByValue: true } }));
+  const m = await p;
+  if (m.result.exceptionDetails) throw new Error(m.result.exceptionDetails.exception?.description || m.result.exceptionDetails.text);
+  return m.result.result.value;
+};
+const eq = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : ` — got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`}`); };
+const check = async (name, expr, want) => { try { eq(name, await ev(expr), want); } catch (e) { fails++; console.log(`FAIL ${name} — ${e.message.split('\n')[0]}`); } };
+
+(async () => {
+  const tabs = await (await fetch(`http://127.0.0.1:${PORT}/json`)).json();
+  const page = tabs.find(t => t.type === 'page' && t.url.endsWith('grid.html'));
+  if (!page) throw new Error('no grid.html window found');
+  ws = new WebSocket(page.webSocketDebuggerUrl);
+  await new Promise(r => (ws.onopen = r));
+  ws.onmessage = e => { const m = JSON.parse(e.data); pend.get(m.id)?.(m); };
+
+  // Fresh two-sheet book: Sheet1!A1 = Sheet2!A1*2, Sheet1!B1 = A1+1 (own ref), Sheet2!A1 = 5.
+  await ev(`undoStack.length = 0; redoStack.length = 0; book = blankBook(); book.sheets.push(blankSheet('Sheet2')); useSheet(1); setCell('A1','5'); changed(); useSheet(0); setCell('A1','=Sheet2!A1*2'); setCell('B1','=A1+1'); changed(); 0`);
+  await check('cross-sheet value', `engine.display('A1')`, '10');
+  await ev(`useSheet(1); setCell('A1','7'); changed(); useSheet(0); 0`);
+  await check('recalc after edit on other sheet', `engine.display('A1')`, '14');
+
+  await check('rename ok', `applyRename(1, 'Q1 Sales')`, null);
+  await check('rename rewrites formula', `S().cells.A1`, "='Q1 Sales'!A1*2");
+  await check('value after rename', `engine.display('A1')`, '14');
+  await check('rename to duplicate refused', `typeof applyRename(1, 'sheet1')`, 'string');
+  await check('rename to a/b refused', `typeof applyRename(1, 'a/b')`, 'string');
+  await check('rename to empty refused', `typeof applyRename(1, '  ')`, 'string');
+  await check('names unchanged after refusals', `book.sheets.map(s => s.name)`, ['Sheet1', 'Q1 Sales']);
+  await check('quote in name round-trips', `(applyRename(1, "Bob's Q1"), [S().cells.A1, engine.display('A1')])`, ["='Bob''s Q1'!A1*2", '14']);
+  await check('rename back', `applyRename(1, 'Q1 Sales')`, null);
+  await check('sheet named constructor is just a name', `(applyRename(1, 'constructor'), applyRename(1, 'Q1 Sales'), engine.display('A1'))`, '14');
+  await check('unknown/proto sheet ref is #REF!', `(setCell('C1','=__proto__!A1'), changed(), engine.display('C1'))`, '#REF!');
+  await ev(`setCell('C1',''); changed(); 0`);
+
+  await ev(`useSheet(1); anchor = [1,1]; cur = [1,2]; insertRC('row', 1); useSheet(0); 0`);
+  await check('insert rows on other sheet shifts qualified ref', `S().cells.A1`, "='Q1 Sales'!A3*2");
+  await check('own unqualified ref untouched', `S().cells.B1`, '=A1+1');
+  await check('value after insert', `engine.display('A1')`, '14');
+
+  await ev(`deleteSheetAt(1); 0`);
+  await check('delete rewrites to #REF!', `[S().cells.A1, engine.display('A1')]`, ['=#REF!*2', '#REF!']);
+  await ev(`restore(undoStack, redoStack); 0`);
+  await check('undo brings back sheet and value', `[book.sheets.length, book.sheets[1]?.name, engine.display('A1')]`, [2, 'Q1 Sales', '14']);
+
+  // Rename undo restores names and formulas in one step.
+  await ev(`applyRename(1, 'Renamed'); restore(undoStack, redoStack); 0`);
+  await check('undo rename restores name and formula', `[book.sheets[1].name, book.sheets[0].cells.A1]`, ['Q1 Sales', "='Q1 Sales'!A3*2"]);
+
+  // xlsx round trip keeps the sheet-qualified formula.
+  const rt = await ev(`(async () => {
+    await loadScript(SHEETJS); let wb; const w = XLSX.writeFile; XLSX.writeFile = b => (wb = b);
+    try { await save('xlsx'); } finally { XLSX.writeFile = w; }
+    const back = XLSX.read(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }), { cellFormula: true });
+    return [back.SheetNames, back.Sheets.Sheet1.A1.f, back.Sheets.Sheet1.A1.v];
+  })()`);
+  eq('xlsx round trip keeps Sheet!ref formula', rt, [['Sheet1', 'Q1 Sales'], "'Q1 Sales'!A3*2", 14]);
+
+  // Paste values of a cross-sheet formula.
+  await ev(`useSheet(0); anchor = [1,1]; cur = [1,1]; doCopy(false); anchor = [3,3]; cur = [3,3]; pasteInternal(true); 0`);
+  await check('paste values resolves cross-sheet formula', `S().cells.C3`, '14');
+
+  console.log(fails ? `\n${fails} FAILED` : '\nall xsheet checks OK');
+  process.exit(fails ? 1 : 0);
+})().catch(e => { console.log('FAIL ' + e.message); process.exit(1); });
