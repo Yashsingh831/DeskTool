@@ -425,6 +425,28 @@ window.T = {
     hdr.innerHTML = '<div class="pnum"><span class="fld" data-f="page" contenteditable="false">1</span></div>'; ftr.innerHTML = 'Keep<div class="pnum" style="text-align:left">Page <span class="fld" data-f="page" contenteditable="false">1</span></div>';
     removePageNumbers(); await T.settle(); return [document.querySelectorAll('.pnum').length, ftr.innerHTML, T.hf(0, 'f')];
   })()`, [0, 'Keep', 'Keep']);
+  // Text the user types on the number line is theirs: removing or re-inserting the number keeps it.
+  const onNumberLine = async (setup, end) => { await ev(`(async () => { await T.open('<p>x</p>'); hdr.innerHTML = ftr.innerHTML = ''; hdr.dispatchEvent(new Event('input')); ${setup}; await T.settle();
+    const p = hdr.querySelector('.pnum'); hdr.focus(); const r = document.createRange(); r.setStart(p, ${end ? 'p.childNodes.length' : '0'}); getSelection().removeAllRanges(); getSelection().addRange(r); })()`); };
+  try {
+    await onNumberLine(`insertPageNumber('top', 'left', 'n')`); await typeText('Title');
+    await check('typed on the number line, then remove', `(async () => { removePageNumbers(); await T.settle(); return [hdr.textContent, hdr.querySelectorAll('.fld, .pnum').length]; })()`, ['Title', 0]);
+    await onNumberLine(`insertPageNumber('top', 'center', 'pageof')`); await typeText('Title ');
+    await check('typed on the number line, then insert at the bottom', `(async () => { insertPageNumber('bottom', 'right', 'page'); await T.settle(); return [hdr.textContent, hdr.querySelectorAll('.fld, .pnum').length, ftr.querySelectorAll('.pnum').length]; })()`, ['Title ', 0, 1]);
+    await onNumberLine(`insertPageNumber('top', 'center', 'pageof')`, true); await press('Enter'); await typeText('Second');
+    await check('new line after the number line, then re-insert', `(async () => { insertPageNumber('top', 'right', 'page'); await T.settle(); return [hdr.textContent.includes('Second'), document.querySelectorAll('#hdr .pnum, #ftr .pnum').length, hdr.querySelector('.pnum').textContent]; })()`, [true, 1, 'Page 1']);
+  } catch (e) { fails++; console.log(`FAIL typed on the number line — ${e.message.split('\n')[0]}`); }
+  await check('Web layout numbers the header as the first page', `(async () => {
+    await T.open(T.bigDoc(8)); hdr.innerHTML = ''; insertPageNumber('top', 'center', 'pageof'); await T.settle(); const n = pager.pages();
+    const c = T.sheets()[3].querySelector('.hc'); c.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true })); setWeb(true); await T.settle(); const t = hdr.textContent; setWeb(false); await T.settle();
+    return [n > 4, t === 'Page 1 of ' + n];
+  })()`, [true, true]);
+  await check('one sheet, different first page: no redraw per pass, Header button shows it', `(async () => {
+    await T.open('<p>x</p>'); setLayout('firstPage', true); await T.settle(); const s0 = T.sheets()[0]; let muts = 0; const mo = new MutationObserver(m => (muts += m.length)); mo.observe(s0, { childList: true, subtree: true, characterData: true });
+    repaginate({ full: true }); await T.settle(); repaginate(); await T.settle(); mo.disconnect();
+    const hidden = hdr.checkVisibility(); editHF(hdr); const shown = [document.activeElement === hdr, hdr.checkVisibility()]; hdr.blur(); const after = hdr.checkVisibility(); setLayout('firstPage', false); await T.settle();
+    return [pager.pages(), muts, hidden, ...shown, after];
+  })()`, [1, 0, false, true, true, false]);
 
   console.log(fails ? `\n${fails} FAILED` : '\nall write pages checks OK');
   process.exit(fails ? 1 : 0);

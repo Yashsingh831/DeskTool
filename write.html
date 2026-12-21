@@ -31,7 +31,7 @@
   #hdr, .hc { top: calc(var(--mt) / 2 - .6em); } #ftr, .fc { bottom: calc(var(--mt) / 2 - .6em); }
   .hc, .fc { cursor: text; }
   #hdr:empty::before, .hc:empty::before { content: 'Header'; opacity: .3; } #ftr:empty::before, .fc:empty::before { content: 'Footer'; opacity: .3; }
-  #sheet.nohf :is(#hdr, #ftr, .hc, .fc), .sheet.blank > :is(#hdr, #ftr, .hc, .fc) { display: none; }
+  #sheet.nohf :is(#hdr, #ftr, .hc, .fc), .sheet.blank > :is(.hc, .fc, #hdr:not(.editing), #ftr:not(.editing)) { display: none; }
   #wm, .wmc { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; overflow: hidden; }
   :is(#wm, .wmc) span { transform: rotate(-40deg); font-size: 80pt; font-weight: 700; color: rgba(0,0,0,.07); white-space: nowrap; }
   #page { position: relative; display: flow-root; outline: none; font: 11pt/1.15 var(--body, Calibri, Carlito, "Segoe UI", sans-serif); }
@@ -270,7 +270,7 @@ function countWords(root) {
 }
 // Each sheet shows copies of the header and footer with its own numbers, the watermark, border and colour. A copy is
 // redrawn only when its number, the sheet count (if shown) or the header/footer/layout (hfVer) changed.
-let hfVer = 0;
+let hfVer = 0, lastN = 1; // lastN: the sheet count Web layout (no sheets) numbers its one header/footer with
 function renderSheets(n) {
   const box = document.getElementById('sheets');
   while (box.children.length < n) { const s = box.appendChild(document.createElement('div')); s.className = 'sheet'; s.innerHTML = '<div class="hc"></div><div class="wmc"><span></span></div><div class="fc"></div>'; }
@@ -279,9 +279,10 @@ function renderSheets(n) {
   // The real header/footer stay in the sheet they were clicked on, unless it went or shows none; Web layout: in #sheet.
   for (const real of [hdr, ftr]) {
     const at = real.parentNode;
-    if (!home) { if (at !== sheetEl) sheetEl.insertBefore(real, real === hdr ? sheetEl.querySelector('#wm') : null); }
-    else if (at.parentNode !== box || (layout.firstPage && at === sheets[0])) { home.append(real); delete home._k; }
+    if (!home) { if (at !== sheetEl) sheetEl.insertBefore(real, real === hdr ? sheetEl.querySelector('#wm') : null); fillFields(real, 0, lastN); }
+    else if (at !== home && (at.parentNode !== box || (layout.firstPage && at === sheets[0]))) { home.append(real); delete home._k; delete at._k; }
   }
+  if (n) lastN = n;
   const counts = !!(hdr.querySelector('[data-f=pages]') || ftr.querySelector('[data-f=pages]'));
   sheets.forEach((s, i) => {
     s.style.top = i * pager.pitch + 'px';
@@ -319,7 +320,22 @@ function insertPageNumber(pos, align, style) {
   (pos === 'top' ? hdr : ftr).append(d);
   if (!layout.hf) setLayout('hf', true); else hfChanged();
 }
-function removePageNumbers() { [hdr, ftr].forEach(el => el.querySelectorAll('.pnum').forEach(p => p.remove())); hfChanged(); }
+// Takes out only what insertPageNumber put in (the fields and the "Page " / " of " before them); text the user typed
+// on the number line stays, on a line of its own.
+function removePageNumbers() {
+  for (const p of [hdr, ftr].flatMap(el => [...el.querySelectorAll('.pnum')])) {
+    for (const f of p.querySelectorAll('.fld')) {
+      const t = f.previousSibling, lit = f.dataset.f === 'pages' ? ' of ' : 'Page ';
+      if (t?.nodeType === 3 && t.data.endsWith(lit)) t.data = t.data.slice(0, -lit.length);
+      f.remove();
+    }
+    if (p.textContent.trim()) { p.classList.remove('pnum'); if (!p.classList.length) p.removeAttribute('class'); } else p.remove();
+  }
+  hfChanged();
+}
+// The ribbon's Header/Footer buttons: on a one-sheet document with Different first page, sheet 1 shows it while editing.
+function editHF(el) { setLayout('hf', true); el.classList.add('editing'); el.focus(); }
+[hdr, ftr].forEach(el => el.addEventListener('blur', () => el.classList.remove('editing')));
 const pageNumberMenu = () => [
   ...['Top', 'Bottom'].flatMap(p => [['left', 'left'], ['center', 'centre'], ['right', 'right']].map(([a, name]) => [`${p} ${name}`, async () => {
     const r = await ask('Page number', [{ name: 's', label: 'Style', type: 'select', options: [['n', '1'], ['page', 'Page 1'], ['pageof', 'Page 1 of 5']] }]);
@@ -651,8 +667,8 @@ const ribbon = buildRibbon(document.getElementById('ribbon'), [
     ] },
     { name: 'Links & comments', items: [{ label: 'Link', icon: '🔗', big: true, title: 'Ctrl+K', on: insertLink }, { label: 'Comment', icon: '💬', big: true, on: addComment }] },
     { name: 'Header & Footer', items: [
-      { label: 'Header', icon: '▔', big: true, on: () => { setLayout('hf', true); hdr.focus(); } },
-      { label: 'Footer', icon: '▁', big: true, on: () => { setLayout('hf', true); ftr.focus(); } },
+      { label: 'Header', icon: '▔', big: true, on: () => editHF(hdr) },
+      { label: 'Footer', icon: '▁', big: true, on: () => editHF(ftr) },
       { label: 'Show/hide', icon: '👁', big: true, title: 'Show or hide the header and footer', on: () => setLayout('hf', !layout.hf) },
       { t: 'menu', label: 'Page number', icon: '#', big: true, items: pageNumberMenu },
     ] },
