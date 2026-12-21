@@ -461,7 +461,8 @@ window.T = {
   // 5-row tables: in three columns a 25-row one is taller than a sheet, and a 12-row one than a column (checked on its own below).
   await ev(`(async () => { load({ html: T.bigDoc(60, 5) }); window.__pre = page.innerHTML; await T.settle(); window.__one = pager.pages(); })()`);
   for (const c of [2, 3]) {
-    await check(`cols ${c}: no text in gaps`, `(async () => { setLayout('cols', ${c}); await T.settle(); return [T.textInGaps(), page.classList.contains('cols'), page.querySelectorAll('.pg').length > 0, T.spanners() === page.querySelectorAll('.pg').length]; })()`, [0, true, true, true]);
+    await check(`cols ${c}: no text in gaps`, `(async () => { const m = pager.colMismatch; setLayout('cols', ${c}); await T.settle(); return [T.textInGaps(), page.classList.contains('cols'), page.querySelectorAll('.pg').length > 0, T.spanners() === page.querySelectorAll('.pg').length, pager.colMismatch - m]; })()`, [0, true, true, true, 0]);
+    await check(`cols ${c}: full pass equals itself`, `T.fullEq()`, true);
     // Columns hold less per sheet than one column (shorter lines, blocks move whole): at most 1.3 times the sheets,
     // 1.35 in three columns, where whole paragraphs at ~169 px column width leave more of a sheet empty.
     await check(`cols ${c}: sheets fill`, `[pager.pages() <= ${c === 3 ? 1.35 : 1.3} * __one, T.underfilled()]`, [true, []]);
@@ -472,13 +473,30 @@ window.T = {
       await typeText('x');
       const t = await ev(`T.frames(2).then(() => pager.lastSyncMs)`);
       console.log(`     lastSyncMs keystroke on the middle sheet, ${c} columns: ${ms(t)}`);
-      // Chrome's own relayout of a one-character edit in this layout (a measurement, not a check).
-      const lay = await ev(`T.settle().then(() => { const n = getSelection().anchorNode, t = performance.now(); n.parentNode.insertBefore(document.createTextNode('y'), n); page.lastElementChild.getBoundingClientRect(); const d = performance.now() - t; n.previousSibling.remove(); n.parentNode.normalize(); return d; })`);
-      console.log(`     Chrome relayout of a one-character edit, ${c} columns: ${ms(lay)}`);
       eq(`cols ${c}: keystroke on middle sheet < 16 ms`, t < 16, true);
-      await check(`cols ${c}: after typing`, `T.settle().then(() => [T.textInGaps(), T.underfilled()])`, [0, []]);
-      await press('z', 1, CTRL); await ev('T.settle()');
+      await check(`cols ${c}: after typing`, `T.settle().then(() => [T.textInGaps(), T.underfilled(), T.fullEq()])`, [0, [], true]);
+      await press('z', 1, CTRL); await check(`cols ${c}: undo restores`, `T.settle().then(() => pager.cleanHTML(page) === __pre)`, true);
+      // Chrome's own relayout of a one-character edit in this layout (a measurement, not a check; the edit is put back).
+      const lay = await ev(`(() => { const p = [...page.querySelectorAll('p')][Math.floor(page.querySelectorAll('p').length / 2)], x = document.createTextNode('y'), t = performance.now(); p.append(x); page.lastElementChild.getBoundingClientRect(); const d = performance.now() - t; x.remove(); return d; })()`);
+      console.log(`     Chrome relayout of a one-character edit, ${c} columns: ${ms(lay)}`);
     } catch (e) { fails++; console.log(`FAIL cols ${c} keystroke — ${e.message.split('\n')[0]}`); }
+    // Enter on sheet 1 moves every sheet end: the sheets on screen at once, the rest in the background.
+    try {
+      await ev(`(async () => { await T.settle(); window.__before = pager.cleanHTML(page); T.caretOn(0); await T.frames(2); })()`);
+      // Enter until sheet 1 overflows (an empty line can fit in a sheet's slack), so every sheet end moves.
+      let t, p, e = 0, slow = 0;
+      do { await press('Enter'); e++; [t, p] = await ev(`T.frames(1).then(() => [pager.lastSyncMs, pager.pending])`); slow = Math.max(slow, t); } while (!p && e < 8);
+      console.log(`     lastSyncMs Enter on sheet 1, ${c} columns: ${ms(t)}, slowest of ${e} Enter ${ms(slow)} (background pending after it: ${p})`);
+      eq(`cols ${c}: Enter on sheet 1 < 16 ms, background pass pending`, [slow < 16, p], [true, true]);
+      // Typing past where the background pass has got to: whole sheets on screen in the next frame.
+      await ev(`(() => { window.__pend = pager.pending; T.caretOn(pager.pages() - 4); window.__gaps = T.textInGapsOnScreen(); })()`);
+      await typeText('x');
+      const [t2, gaps, pend, before] = await ev(`T.frames(1).then(() => [pager.lastSyncMs, T.textInGapsOnScreen(), __pend, __gaps])`);
+      console.log(`     lastSyncMs typing past the background pass, ${c} columns: ${ms(t2)} (background pending: ${pend}; text in gaps on screen before typing: ${before})`);
+      eq(`cols ${c}: typing past the background pass: screen right in the next frame`, [gaps, t2 < 16], [0, true]);
+      await check(`cols ${c}: Enter on sheet 1 shifts all`, `T.settle().then(() => [T.textInGaps(), T.fullEq()])`, [0, true]);
+      const k = await undoTo(e + 6); eq(`cols ${c}: undo after Enter restores (${k} steps)`, k > 0, true);
+    } catch (e) { fails++; console.log(`FAIL cols ${c} Enter on sheet 1 — ${e.message.split('\n')[0]}`); }
     await check(`cols ${c}: back to one column`, `(async () => { setLayout('cols', 1); await T.settle(); return [T.textInGaps(), T.spanners(), page.classList.contains('cols'), pager.pages() === __one]; })()`, [0, 0, false, true]);
   }
   // Taller than a sheet in columns: starts at a sheet's text top and overflows; nothing else lands in a gap.
@@ -488,6 +506,7 @@ window.T = {
   await check('one huge paragraph in columns', `(async () => { await T.openCols('<p>' + T.lorem(8) + '</p><p id="huge">' + Array.from({ length: 12000 }, (_, i) => i % 9 ? 'lorem' : 'ipsum,').join(' ') + '</p><p>' + T.lorem(8) + '</p>', 2); return [pager.pages() > 1, ${atTop('#huge')}, ${outsideBut('#huge')}]; })()`, [true, true, 0]);
   await ev(`T.openCols(T.bigDoc(60, 5), 2)`);
   for (const z of [50, 150, 100]) await check(`cols 2: zoom ${z}% no text in gaps`, `(async () => { setZoom(${z}); await T.settle(); return T.textInGaps(); })()`, 0);
+  await check('cols 2: "Page X of Y" on every sheet', `(async () => { insertPageNumber('bottom', 'center', 'pageof'); await T.settle(); const n = pager.pages(); return [n > 1, T.hfAll('f').every((t, i) => t === 'Page ' + (i + 1) + ' of ' + n)]; })()`, [true, true]);
   // In columns paragraphs move whole, so the page edges are between paragraphs.
   const cols2 = `await T.openCols(Array.from({ length: 200 }, (_, i) => '<p>Line ' + i + ' ' + T.lorem(1).trim() + '</p>').join(''), 2); const g = [...page.querySelectorAll('div.pg')].find(g => g.previousElementSibling?.tagName === 'P' && g.nextElementSibling?.tagName === 'P'), a = g.previousElementSibling.lastChild, b = g.nextElementSibling.firstChild; window.__n = page.querySelectorAll('p').length`;
   await edge('cols 2: backspace at page edge', `${cols2}; window.__i = T.at(b, 0); T.caretAt(b, 0)`, () => press('Backspace', 4),

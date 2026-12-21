@@ -4,10 +4,10 @@
 // Sheet k's text area spans [k·pitch, k·pitch + textH] in #page coordinates, unzoomed CSS px.
 // After an edit, paginate({from, untilSheet}) redoes the sheets from the edit through the last one on screen at once and
 // the rest in idle slices; done() runs when everything is paginated (pending is true until then).
-// With N > 1 columns (#page.cols, every gap a top-level column spanner) colsPass() does it all at once (see there).
+// With N > 1 columns (#page.cols, every gap a top-level column spanner) colsPass() measures sheets on a copy (see there), through untilSheet now and the rest in idle slices.
 const Pager = {
   create(page, done = () => {}) {
-    let textH = 0, pitch = 0, cols = 1, colGap = 0, n = 1, k = 0, z = 1, width = 0, box = null;
+    let textH = 0, pitch = 0, cols = 1, colGap = 0, n = 1, k = 0, z = 1, width = 0, box = null, cp = null, seams = new Set(), cn = 0, colMismatch = 0, less = new WeakMap();
     let cur = null, stale = new Set(), made = null, lifted = null, seen = [], watch = null, guard = 0, job = 0, pending = false, waiters = [], gapCount = -1, lastSyncMs = 0;
     const isGap = node => node?.nodeType === 1 && node.classList.contains('pg');
     // CSS zoom on an ancestor: rects come back zoomed, style lengths are unzoomed.
@@ -49,8 +49,7 @@ const Pager = {
     }
     const afterOf = g => (g.tagName === 'SPAN' ? g.nextSibling : g.nextElementSibling);
     const endOf = g => { const a = afterOf(g); return a ? startOf(a) : NaN; };
-    // In columns a gap (a spanner) ends at the sheet top: a top margin after it shows in the first column only.
-    const aligned = g => { const t = cols > 1 ? y(g.getBoundingClientRect().bottom) : endOf(g); return Math.abs(t - Math.round(t / pitch) * pitch) < 1; };
+    const aligned = g => { const t = endOf(g); return Math.abs(t - Math.round(t / pitch) * pitch) < 1; };
     // Layout shifts a little after an insert (margins stop collapsing): correct the gap so `after` starts exactly at the next sheet top.
     function settle(g, after) {
       for (let i = 0; i < 2; i++) {
@@ -96,7 +95,7 @@ const Pager = {
       return true;
     }
 
-    function strip(from) { cancel(); cur = null; stale = new Set(); pending = false; waiters.splice(0).forEach(r => r()); unpaginate(from); }
+    function strip(from) { cancel(); cur = cp = null; seams.clear(); stale = new Set(); pending = false; waiters.splice(0).forEach(r => r()); unpaginate(from); }
     function unpaginate(from = 0) {
       z = zoomOf();
       const gone = [...page.querySelectorAll('.pg')].filter(g => !from || y(g.getBoundingClientRect().bottom) > from * pitch + 1), ps = new Set();
@@ -159,12 +158,20 @@ const Pager = {
     }
     function cancel() { if (job) cancelIdleCallback(job); job = 0; }
     function finish() {
-      if (cols > 1) align();
+      // Columns: where the live columns end below a sheet's text area, that sheet is measured again with less (3 tries).
+      for (let i = 0, bad; cols > 1 && (bad = align()) && i < 3; i++) { less.set(bad.S, (less.get(bad.S) || 0) + bad.d + 2); colsPass(bad, () => false); }
       cancel(); cur = null; stale = new Set(); n = count(); gapCount = page.querySelectorAll('.pg').length; pending = false;
       done(n); waiters.splice(0).forEach(r => r());
     }
     function slice(dl) {
       job = 0; z = zoomOf();
+      if (cols > 1) {
+        if (cp && !cp.S.isConnected) cp = colsStart(cp.s); // the document changed under the pass: go on from the gap before
+        const t = performance.now(), budget = Math.min(8, dl.timeRemaining() || 8);
+        if (cp) cp = colsPass(cp, () => performance.now() - t > budget);
+        if (cp) { n = Math.max(n, cn); job = requestIdleCallback(slice, { timeout: 200 }); } else finish();
+        return;
+      }
       if (cur && !cur.isConnected) { const ms = lastSyncMs; paginate({ from: k, untilSheet: -1 }); lastSyncMs = ms; return; } // the document changed under the pass: restart there
       const t = performance.now(), budget = Math.min(8, dl.timeRemaining() || 8);
       if (cur) do step(); while (cur && performance.now() - t < budget);
@@ -236,35 +243,52 @@ const Pager = {
       return true;
     }
 
-    // Columns: from the gap that starts sheet `from` (or the one before), each sheet is laid out on a copy of its blocks
-    // in N columns of one text-area height (a copy of #page, for #page's own rules), which tells where the sheet ends
-    // and how tall its balanced columns are. Old gaps in between come out and new ones go in, each as tall as puts the
-    // next sheet at its top, until a sheet ends where an old gap already is (what follows is unchanged) or the document
-    // ends. #page is only written, never read, so this costs no layout of the document; finish() checks it.
-    function colsPass(from) {
+    // Columns: a pass goes sheet by sheet from block S (the first block of sheet s). Each sheet is laid out on a copy of
+    // its blocks in N columns of one text-area height (a copy of #page, for #page's own rules), which tells where the
+    // sheet ends and how tall its balanced columns are. Old gaps in between come out and new ones go in, each as tall as
+    // puts the next sheet at its top, until a sheet ends where an old gap already is (what follows is unchanged), the
+    // document ends, or stop(s) says to pause: then the old gap after S takes up the shift (as seam() does in one column),
+    // and the pass state { S, s } is returned for the idle slices. #page is only written here, not read, but Chrome still
+    // lays it out again when sheetOf() or the next frame reads it (18-34 ms in two columns on a 60-sheet document).
+    function colsStart(from) {
       const gs = [...page.querySelectorAll('.pg')];
       let a = -1; while (a + 1 < gs.length && gs[a + 1].sheet <= from) a++;
-      let s = a < 0 ? 0 : gs[a].sheet;
-      const queue = gs.slice(a + 1), ops = [];
+      return { S: a < 0 ? page.firstElementChild : gs[a].nextElementSibling, s: a < 0 ? 0 : gs[a].sheet };
+    }
+    function colsPass({ S, s }, stop) {
+      const queue = [...page.querySelectorAll('.pg')].filter(g => S && S.compareDocumentPosition(g) & Node.DOCUMENT_POSITION_FOLLOWING), ops = [];
+      let rest = null;
       if (!box) { box = page.cloneNode(false); box.removeAttribute('contenteditable'); box.setAttribute('aria-hidden', 'true'); box.className = 'cols'; }
       box.style.cssText = `position:absolute;visibility:hidden;left:0;top:0;contain:layout paint style;width:${width}px;--cols:${cols}`;
       page.after(box); z = zoomOf();
       try {
-        for (let S = a < 0 ? page.firstElementChild : gs[a].nextElementSibling; ;) {
+        for (;;) {
           while (isGap(S)) S = S.nextElementSibling;
+          if (S && stop(s)) { rest = { S, s }; ops.push(seamOf(S, s, queue)); break; }
           const r = S && sheetEnd(S), to = r ? s + Math.max(1, Math.ceil((r.h - 0.5) / pitch)) : 0;
-          if (!r) { ops.push(() => queue.forEach(g => g.remove())); break; }
+          if (!r) { ops.push(() => queue.forEach(g => { seams.delete(g); g.remove(); })); break; }
           let same = null;
-          while (queue.length && queue[0].compareDocumentPosition(r.x) & Node.DOCUMENT_POSITION_FOLLOWING) { const g = queue.shift(); if (g === r.x.previousElementSibling) same = g; else ops.push(() => g.remove()); }
+          while (queue.length && queue[0].compareDocumentPosition(r.x) & Node.DOCUMENT_POSITION_FOLLOWING) { const g = queue.shift(); if (g === r.x.previousElementSibling) same = g; else ops.push(() => { seams.delete(g); g.remove(); }); }
           const g = same || gap(0, 'div'), h = (to - s) * pitch - r.h, d = same?.sheet == null ? 0 : to - same.sheet;
-          ops.push(() => { if (Math.abs(parseFloat(g.style.height) - h) > 0.01) g.style.height = h + 'px'; g.alone = r.alone; g.sheet = to; if (!same) r.x.before(g); });
-          if (same) { if (d) queue.forEach(q => (q.sheet += d)); break; } // an old sheet end: the rest is as it was, d sheets on
+          ops.push(() => { if (Math.abs(parseFloat(g.style.height) - h) > 0.01) g.style.height = h + 'px'; g.alone = r.alone; g.sheet = to; seams.delete(g); if (!same) r.x.before(g); });
+          // An old sheet end: the rest is as it was, d sheets on; not while a seam (a gap a paused pass set) lies past it.
+          if (same && ![...seams].some(q => q !== same && same.compareDocumentPosition(q) & Node.DOCUMENT_POSITION_FOLLOWING)) { if (d) queue.forEach(q => (q.sheet += d)); break; }
           s = to; S = r.x;
         }
       } finally { box.remove(); box.textContent = ''; }
       ops.forEach(f => f());
       const last = [...page.children].findLast(isGap);
-      return (last?.sheet ?? 0) + 1;
+      cn = (last?.sheet ?? 0) + 1;
+      return rest;
+    }
+    // A pass pauses at S: the blocks from S to the next old gap are measured as one stretch, and that gap is set so what
+    // follows it starts at a sheet top; later gaps keep their heights, d sheets on.
+    function seamOf(S, s, queue) {
+      const q = queue[0]; if (!q) return () => {};
+      box.textContent = ''; box.style.columnFill = ''; box.style.height = '';
+      for (let b = S; b && b !== q; b = b.nextElementSibling) if (!isGap(b)) box.append(b.cloneNode(true));
+      const h = box.getBoundingClientRect().height / z, to = s + Math.max(1, Math.ceil((h - 0.5) / pitch)), d = q.sheet == null ? 0 : to - q.sheet;
+      return () => { q.style.height = (to - s) * pitch - h + 'px'; q.sheet = to; seams.add(q); queue.slice(1).forEach(g => (g.sheet += d)); };
     }
     // The sheet that starts with block S: { x: the block the next sheet starts with, h: the height of its balanced columns,
     // alone: it holds one block taller than a sheet }, or null at the end of the document.
@@ -272,7 +296,7 @@ const Pager = {
     // overflows: Chrome lays the first line after a spanner nested in a block out before the spanner. Split blocks if
     // Chrome fixes that.
     function sheetEnd(S) {
-      box.textContent = ''; box.style.columnFill = 'auto'; box.style.height = textH + 'px';
+      box.textContent = ''; box.style.columnFill = 'auto'; box.style.height = textH - (less.get(S) || 0) + 'px';
       const bx = box.getBoundingClientRect(), right = bx.left + (width + colGap) * z - 1 /* where an (N+1)th column would start */, bottom = bx.bottom + 0.5 * z;
       const fits = c => [...c.getClientRects()].every(q => q.left < right && q.bottom <= bottom);
       const units = [];
@@ -281,8 +305,8 @@ const Pager = {
         if (isGap(b)) continue;
         const c = b.cloneNode(true); box.append(c);
         if (!fits(c)) {
-          let j = units.length; // headings H1–H4 go with what follows them
-          while (j > 0 && /^H[1-4]$/.test(units[j - 1][0].tagName) && !units[j - 1][0].classList.contains('title')) j--;
+          let j = units.length;
+          while (j > 0 && heading(units[j - 1][0])) j--;
           if (j > 0) { x = j < units.length ? units[j][0] : b; units.slice(j).forEach(u => u[1].remove()); c.remove(); }
           else { units.push([b, c]); alone = true; } // taller than a sheet: alone, and it overflows
           break;
@@ -294,19 +318,33 @@ const Pager = {
       if (!x) { x = units[units.length - 1][0].nextElementSibling; while (isGap(x)) x = x.nextElementSibling; }
       if (!x) return null;
       box.style.columnFill = ''; box.style.height = '';
-      return { x, alone, h: box.getBoundingClientRect().height / z };
+      let h = box.getBoundingClientRect().height / z;
+      // Balanced columns can come out taller than the same blocks filled column by column: end the sheet a block earlier.
+      for (let j; h > textH + 0.5 && !alone && (j = units.length - 1) > 0; ) {
+        while (j > 0 && heading(units[j - 1][0])) j--;
+        if (!j) break;
+        x = units[j][0]; units.splice(j).forEach(u => u[1].remove()); h = box.getBoundingClientRect().height / z;
+      }
+      return { x, alone, h };
     }
-    // After a pass (off the keystroke): every gap ends at the top of the sheet after the one its columns end on. One read
-    // of every gap's place, then all heights at once (a gap's height moves everything after it by as much).
+    const heading = b => /^H[1-4]$/.test(b.tagName) && !b.classList.contains('title'); // goes with what follows it
+    // After a complete pass (off the keystroke): one read of every gap's place, then all heights at once (a gap's height
+    // moves everything after it by as much). Returns the first block of the first sheet whose live columns end below its
+    // text area, though the copy said they fit (counted in colMismatch), or null.
     function align() {
       const gs = [...page.querySelectorAll('.pg')], at = gs.map(g => { const q = g.getBoundingClientRect(); return [y(q.top), g.nextElementSibling ? y(q.bottom) : NaN]; });
-      let shift = 0, sc = 0;
+      const end = page.lastElementChild, eb = end && !isGap(end) ? y(end.getBoundingClientRect().bottom) : NaN;
+      let shift = 0, sc = 0, bad = null, start = page.firstElementChild;
+      const over = (t, g) => { if (!bad && !(g ? g.alone : start === end) && t > sc * pitch + textH + 1) { bad = { S: start, s: sc, d: t - sc * pitch - textH }; colMismatch++; } };
       gs.forEach((g, i) => {
         const [t, e] = at[i]; if (isNaN(e)) return;
+        over(t + shift, g);
         const to = Math.max(sc + 1, Math.floor((t + shift - 0.5) / pitch) + 1), h = parseFloat(g.style.height) || 0, nh = Math.max(0, h + to * pitch - (e + shift));
         if (Math.abs(nh - h) > 0.01) g.style.height = nh + 'px';
-        shift += nh - h; sc = g.sheet = to;
+        shift += nh - h; sc = g.sheet = to; start = g.nextElementSibling;
       });
+      over(eb + shift, null);
+      return bad;
     }
 
     // Keeps the gaps before sheet `from`, paginates from there through `untilSheet` now and the rest in idle slices.
@@ -323,8 +361,16 @@ const Pager = {
       const until = Math.max(from, untilSheet);
       let behind = pending && cur && k < from ? { cur, k, stale, guard } : null;
       if (pending && cur && !behind) from = Math.min(from, k);
-      let cn = 0;
-      if (cols > 1) { cur = null; cn = colsPass(from); } // columns: all at once, as each sheet is measured on a copy
+      cn = 0;
+      if (cols > 1) {
+        cur = null;
+        if (full) { cp = null; seams.clear(); }
+        const p = colsStart(from);
+        // A pass under way before the edit goes on in the background; one past it is redone from the edit.
+        if (cp && !(cp.S.isConnected && cp.S.compareDocumentPosition(p.S) & Node.DOCUMENT_POSITION_FOLLOWING)) cp = null;
+        const rest = colsPass(p, s => s > until);
+        cp ||= rest;
+      }
       else if (!full && unchanged()) cur = null;    // most keystrokes: no gap moves, so nothing in the document is touched
       else {
         if (behind) made = [];
@@ -347,7 +393,8 @@ const Pager = {
     }
 
     return {
-      geometry(g) { ({ textH, pitch, cols, colGap = 0, width = 0 } = g); page.classList.toggle('cols', cols > 1); },
+      geometry(g) { if (g.cols !== cols) { cancel(); cur = cp = null; seams.clear(); } ({ textH, pitch, cols, colGap = 0, width = 0 } = g); page.classList.toggle('cols', cols > 1); },
+      get colMismatch() { return colMismatch; }, // sheets whose live columns ran past the text area the copy measured
       paginate,
       pages: () => n,
       idle: () => (pending ? new Promise(r => waiters.push(r)) : Promise.resolve()),
