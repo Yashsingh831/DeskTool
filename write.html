@@ -191,7 +191,7 @@ function pageDims() { let [w, h] = SIZES[layout.size]; if (layout.orient === 'la
 let saveTimer;
 function changed() {
   if (!layout) return;
-  const text = page.innerText.trim();
+  const text = pager.cleanText(page).trim();
   const words = text ? text.split(/\s+/).length : 0;
   repaginate();
   document.getElementById('stWords').textContent = `${words} words`;
@@ -641,7 +641,7 @@ const stripSel = () => getSelection().rangeCount && pager.stripAround(getSelecti
 page.addEventListener('keydown', e => { if (!e.isComposing && (e.key.length === 1 && !e.ctrlKey && !e.metaKey || /^(Enter|Backspace|Delete)$/.test(e.key))) stripSel(); });
 ['compositionstart', 'paste', 'drop'].forEach(t => page.addEventListener(t, stripSel));
 page.addEventListener('beforeinput', e => {
-  if (e.inputType.startsWith('history')) return pager.strip();
+  if (e.inputType.startsWith('history')) { pager.strip(); return repaginate(); } // repaginate: an undo with nothing to undo fires no input
   // Text with no key before it (dictation, emoji panel): its insert was worked out against the gaps, so redo it now they're gone.
   if (stripSel() && e.inputType === 'insertText' && e.cancelable) { e.preventDefault(); document.execCommand('insertText', false, e.data); }
 });

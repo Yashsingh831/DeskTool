@@ -153,8 +153,11 @@ window.T = {
     try {
       await ev(`(async () => { ${setup}; window.__before = pager.cleanHTML(page); window.__txt = T.txt(); await T.frames(1); })()`);
       await keys();
-      await check(name, `T.settle().then(() => ${want})`, true);
-      if (steps) { const k = await undoTo(steps); eq(`undo restores (${name}, ${k} step${k === 1 ? '' : 's'})`, k > 0, true); }
+      await check(name, `T.settle().then(() => (window.__after = pager.cleanHTML(page), ${want}))`, true);
+      if (steps) {
+        const k = await undoTo(steps); eq(`undo restores (${name}, ${k} step${k === 1 ? '' : 's'})`, k > 0, true);
+        await press('y', Math.max(k, 1), CTRL); await check(`redo restores (${name})`, `T.settle().then(() => pager.cleanHTML(page) === __after)`, true);
+      }
     } catch (e) { fails++; console.log(`FAIL ${name} — ${e.message.split('\n')[0]}`); }
   };
   const words = `await T.open(T.words(4000)); const g = T.spanGap(), a = g.previousSibling, b = g.nextSibling`;
@@ -171,7 +174,8 @@ window.T = {
     `T.txt() === __txt.slice(0, __i) + ${JSON.stringify(P)} + __txt.slice(__i) && ${caretAt(P.length)} && T.textInGaps() === 0`, 2);
   await edge('typing and Enter at page end', `${words}; T.caretAt(a, a.length)`, async () => { await typeText(P); await press('Enter', 3); },
     `T.textInGaps() === 0 && T.txt().split(${JSON.stringify(P)}).length === 2 && page.querySelectorAll('p').length === 4`);
-  await check('exec(undo) after typing', `(async () => { for (let i = 0; i < 10 && pager.cleanHTML(page) !== __before; i++) { exec('undo'); await T.settle(); } return pager.cleanHTML(page) === __before; })()`, true);
+  await check('exec(undo)/exec(redo) after typing', `(async () => { let n = 0; for (; n < 10 && pager.cleanHTML(page) !== __before; n++) { exec('undo'); await T.settle(); } const u = pager.cleanHTML(page) === __before; for (let i = 0; i < n; i++) { exec('redo'); await T.settle(); } return [u, pager.cleanHTML(page) === __after]; })()`, [true, true]);
+  await check('undo with nothing to undo keeps gaps', `(async () => { await T.open(T.words(4000)); page.dispatchEvent(new InputEvent('beforeinput', { inputType: 'historyUndo' })); await T.settle(); return [page.querySelectorAll('.pg').length > 0, T.textInGaps()]; })()`, [true, 0]);
   await edge('delete selection across edge', `${words}; window.__i = T.at(a, a.length - 10); page.focus(); const r = document.createRange(); r.setStart(a, a.length - 10); r.setEnd(b, 10); getSelection().removeAllRanges(); getSelection().addRange(r)`,
     () => press('Backspace'), `T.txt() === __txt.slice(0, __i) + __txt.slice(__i + 20) && T.textInGaps() === 0`, 2);
   await edge('cut across edge', `${words}; window.__i = T.at(a, a.length - 10); page.focus(); const r = document.createRange(); r.setStart(a, a.length - 10); r.setEnd(b, 10); getSelection().removeAllRanges(); getSelection().addRange(r)`,
@@ -204,6 +208,14 @@ window.T = {
     await p; document.querySelector('dialog[open]')?.close(); await T.settle();
     return [want > 0, (page.textContent.match(/ZZQ/g) || []).length === want, T.textInGaps()];
   })()`, [true, true, 0]);
+  await check('readers: find next across a gap', `(async () => {
+    await T.open(T.bigDoc(10)); const g = T.spanGap(), find = g.previousSibling.data.match(/\\S+\\s+$/)[0] + g.nextSibling.data.match(/^\\S+/)[0];
+    T.caretAt(g.previousSibling, Math.max(0, g.previousSibling.length - find.length - 1)); await T.frames(1);
+    const p = findReplace(false); await T.frames(1);
+    const d = document.querySelector('dialog[open]'); d.querySelector('[name=f]').value = find; d.querySelector('.primary').click();
+    await p; await T.frames(1); const nf = !!document.querySelector('dialog[open]'); document.querySelector('dialog[open]')?.close(); await T.settle();
+    return [getSelection().toString().replace(/\\s+/g, ' ') === find.replace(/\\s+/g, ' '), nf, T.textInGaps()];
+  })()`, [true, false, 0]);
   await check('readers: tableOp rowBelow before a gap row', `(() => {
     const tr = page.querySelector('tr.pg').previousElementSibling, table = tr.closest('table'), n = table.querySelectorAll('tr:not(.pg)').length;
     T.caretAt(tr.cells[0].firstChild, 0); savedRange = getSelection().getRangeAt(0).cloneRange();
