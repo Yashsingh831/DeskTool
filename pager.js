@@ -9,9 +9,9 @@ const Pager = {
   create(page, done = () => {}) {
     let textH = 0, pitch = 0, cols = 1, colGap = 0, n = 1, k = 0, z = 1, width = 0, box = null, cp = null, held = null, seams = new Set(), cn = 0, colMismatch = 0, less = new WeakMap();
     let cur = null, stale = new Set(), made = null, lifted = null, seen = [], watch = null, guard = 0, job = 0, pending = false, waiters = [], gapCount = -1, lastSyncMs = 0;
-    // A gap is ours: class pg, not editable and empty (as gap() makes it, and as a clone, relay() or undo puts it back).
+    // A gap is ours: class pg, not editable and empty, no image or other element inside (as gap() makes it, and as a clone, relay() or undo puts it back).
     // A user's element with class pg is not one, and scrub() takes the class off it.
-    const isGap = node => node?.nodeType === 1 && node.classList.contains('pg') && node.getAttribute('contenteditable') === 'false' && !node.textContent;
+    const isGap = node => node?.nodeType === 1 && node.classList.contains('pg') && node.getAttribute('contenteditable') === 'false' && !node.textContent && !node.querySelector(':not(td)'); // td: a table gap's one cell
     const gaps = (root = page) => [...root.querySelectorAll('.pg')].filter(isGap);
     // Edits since the last pass (our own gap writes aside): records come to the callback at each microtask checkpoint.
     const user = rs => rs.some(r => !(r.type === 'attributes' ? isGap(r.target) || r.target === page /* cleanText's nogaps */ : r.type === 'childList' && [...r.addedNodes, ...r.removedNodes].every(isGap)));
