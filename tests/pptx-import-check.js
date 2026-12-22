@@ -67,6 +67,40 @@ const sizeChecks = async () => {
     const r = [a, b];
     eq('4:3 show and print: stage and print ratios', r.map(x => near(x, 4 / 3)), [true, true]);
   });
+  await check('4:3 font round trip', async () => {
+    const r = await ev(`(async () => {
+      deck = blankDeck(); deck.size = '4:3'; deck.slides[0].els = [{ id: 'a', type: 'text', x: 5, y: 5, w: 60, h: 20, html: '<p>Hello</p>', size: 18 }]; current = 0; changed();
+      const z = await unzip(await pptxBytes()), x = await z.file('ppt/slides/slide1.xml').async('string');
+      const d = await openPptx(await pptxBytes(), 'x'); const t = d.slides[0].els.find(e => /Hello/.test(e.html));
+      return [/sz="1800"/.test(x), t && (t.html.includes('calc(18 * var(--pu))') || t.size === 18)];
+    })()`);
+    eq('4:3 font round trip: saves 18 pt and reopens as 18', r, [true, true]);
+  });
+  await check('4:3 pptx font open', async () => {
+    const r = await ev(`(async () => {
+      const tree = TXT.replace('<a:r><a:t>', '<a:r><a:rPr sz="2400"/><a:t>');
+      deck = await openPptx(await mkPptx(tree, [9144000, 6858000]), 'x'); current = 0; changed();
+      const t = editor.querySelector('.txt span, .txt'); const sp = [...editor.querySelectorAll('.txt *')].find(n => n.textContent === 'Hi' && n.style.fontSize) || t;
+      return parseFloat(getComputedStyle(sp).fontSize) / editor.querySelector('.slide').getBoundingClientRect().width;
+    })()`);
+    eq('4:3 pptx font open: 24/720 of the slide width', near(r, 24 / 720), true);
+  });
+  await check('4:3 print fits page', async () => {
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 1123, height: 794, deviceScaleFactor: 1, mobile: false }); // A4 landscape at 96 dpi
+    const a = await ev(`(() => { deck = blankDeck(); deck.size = '4:3'; current = 0; changed(); fillPrint(); return 0; })()`);
+    await cdp('Emulation.setEmulatedMedia', { media: 'print' }); await sleep(200);
+    const r = await ev(`(() => { const b = document.querySelector('#printAll .slide').getBoundingClientRect(); return [b.height <= innerHeight + 0.5, Math.abs(b.width / b.height / (4 / 3) - 1) < 0.01]; })()`);
+    await cdp('Emulation.setEmulatedMedia', { media: '' }); await cdp('Emulation.clearDeviceMetricsOverride');
+    eq('4:3 print fits page: height within the page, ratio 4/3', r, [true, true]);
+  });
+  await check('4:3 chart fills box', async () => {
+    const r = await ev(`(() => {
+      deck = blankDeck(); deck.size = '4:3'; deck.slides[0].els = [{ id: 'c', type: 'chart', x: 10, y: 10, w: 60, h: 50, chart: { type: 'col', title: '', cats: ['A', 'B'], series: [{ name: 'S', vals: [1, 2] }] } }]; current = 0; changed();
+      const v = editor.querySelector('.el-chart svg').viewBox.baseVal, b = editor.querySelector('.el-chart').getBoundingClientRect();
+      return [v.width / v.height, b.width / b.height];
+    })()`);
+    eq('4:3 chart fills box: viewBox aspect equals box aspect', near(r[0], r[1]), true);
+  });
   await check('size menu', async () => {
     await reset();
     const r = await ev(`(() => { [...document.querySelectorAll('#ribbon button, #ribbon [role=tab], #ribbon .tab')].find(b => b.textContent.trim() === 'Design')?.click(); return /Slide size/.test($('ribbon').textContent); })()`);

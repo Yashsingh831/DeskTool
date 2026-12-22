@@ -26,10 +26,11 @@
 
   /* Slides: positions in %, text in cqw, so one slide renders the same at every size. */
   .slide { container-type: inline-size; aspect-ratio: 16 / 9; position: relative; overflow: hidden; background: var(--bg); color: var(--fg); font-family: var(--body-font); }
-  .slide.sz-43 { aspect-ratio: 4 / 3; }
+  .slide { --pu: .10417cqw; } /* one point: the slide is 960 pt wide (13.333 in) */
+  .slide.sz-43 { aspect-ratio: 4 / 3; --pu: .13889cqw; --ratio: 1.3333; } /* 720 pt wide (10 in) */
   .slide .el { position: absolute; display: flex; flex-direction: column; justify-content: flex-start; }
   .slide .el.va-middle { justify-content: center; } .slide .el.va-bottom { justify-content: flex-end; }
-  .slide .txt { position: relative; width: 100%; padding: .6cqw .9cqw; outline: none; font-size: calc(var(--pt, 18) * .10417cqw); line-height: 1.2; overflow-wrap: break-word; }
+  .slide .txt { position: relative; width: 100%; padding: .6cqw .9cqw; outline: none; font-size: calc(var(--pt, 18) * var(--pu)); line-height: 1.2; overflow-wrap: break-word; }
   .slide .txt ul, .slide .txt ol { margin: 0; padding-left: 1.2em; } .slide .txt li { margin: .25em 0; } .slide .txt p { margin: 0; }
   .slide .txt table { border-collapse: collapse; width: 100%; } .slide .txt td { border: 1px solid currentColor; padding: .3em .5em; }
   .slide .txt tr:first-child td { background: var(--accent); color: var(--bg-solid); font-weight: 600; }
@@ -98,7 +99,7 @@
   @media print {
     main { display: block; } #thumbs, #notes, #sorter, #center > :not(#printAll) { display: none !important; }
     #center { padding: 0; display: block; background: none; } #printAll { display: block !important; }
-    #printAll .slide { width: 100%; break-after: page; }
+    #printAll .slide { width: min(100vw, 100vh * var(--ratio, 1.7778)); break-after: page; }
     @page { size: landscape; margin: 0; }
     * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   }
@@ -181,7 +182,7 @@ function elHTML(e, mode) {
   const txt = `<div class="txt"${ph} style="${txtStyle}">${e.html || ''}</div>`;
   let inner = '';
   if (e.type === 'image') inner = `<img src="${e.src}" alt="">`;
-  else if (e.type === 'chart') inner = drawChart(e.chart, e.w * 9.6, e.h * 5.4); // 960 x 540 reference slide, scaled by CSS
+  else if (e.type === 'chart') inner = drawChart(e.chart, e.w * 5.4 * slideRatio(), e.h * 5.4); // 540 high reference slide, scaled by CSS
   else if (MEDIA[e.type]) inner = mode === 'show' ? (e.type === 'video' ? `<video poster="${e.poster || ''}" preload="metadata" playsinline${e.autoplay ? ' autoplay' : ''}></video>` : SPEAKER + `<audio preload="auto"${e.autoplay ? ' autoplay' : ''}></audio>`) + '<div class="media-msg"></div>'
     : (e.type === 'audio' ? SPEAKER : e.poster ? `<img src="${e.poster}" alt="">` : '') + (mode === 'edit' ? '<div class="media-msg"></div>' : '');
   else if (e.type === 'shape') inner = `<svg viewBox="0 0 100 100" preserveAspectRatio="none"><g fill="${e.shape === 'line' ? 'none' : e.fill || 'var(--accent)'}" stroke="${e.line || (e.shape === 'line' ? 'var(--accent)' : 'none')}" stroke-width="${e.lineW || 2}" vector-effect="non-scaling-stroke">${SHAPES[e.shape]?.[1].replace(/\/>/g, ' vector-effect="non-scaling-stroke"/>') || ''}</g></svg>` + (e.shape === 'line' ? '' : txt);
@@ -481,7 +482,7 @@ function exec(cmd, val = null) {
 function setFontSize(pt) {
   if (!editingId) { const e = findEl(selId); if (!e) return; return setProp('size', pt); }
   document.execCommand('styleWithCSS', false, false); document.execCommand('fontSize', false, 7); document.execCommand('styleWithCSS', false, true);
-  editor.querySelectorAll('font[size="7"]').forEach(f => { const s = document.createElement('span'); s.style.fontSize = `calc(${pt} * .10417cqw)`; s.append(...f.childNodes); f.replaceWith(s); });
+  editor.querySelectorAll('font[size="7"]').forEach(f => { const s = document.createElement('span'); s.style.fontSize = `calc(${pt} * var(--pu))`; s.append(...f.childNodes); f.replaceWith(s); });
   const d = editor.querySelector(`.el[data-id="${editingId}"]`); findEl(editingId).html = d.querySelector('.txt').innerHTML; refreshThumb(); persist();
 }
 function grow(dir) { const e = findEl(selId); if (!e) return; const steps = [10, 12, 14, 16, 18, 20, 24, 28, 32, 36, 40, 44, 48, 54, 60, 72, 88, 96]; const base = e.size || { title: 40, subtitle: 22, body: 22 }[e.role] || 18; const n = dir > 0 ? steps.find(s => s > base) : [...steps].reverse().find(s => s < base); if (n) { stopEditing(); setProp('size', n); } }
@@ -593,7 +594,7 @@ async function pptxBytes(left = []) {
   stopEditing();
   const p = new PptxGenJS(); const wide = slideRatio() > 1.5; p.layout = wide ? 'LAYOUT_WIDE' : 'LAYOUT_4x3'; p.title = docname.value;
   const W = wide ? 13.333 : 10, H = 7.5, [bgc, fgc, acc] = THEME_COLORS[deck.theme] || THEME_COLORS.office;
-  // Render each slide off-screen at 960px wide: then 1 CSS px of font size = 1 pt in the file.
+  // Render each slide off-screen at its width in points (960 or 720): then 1 CSS px of font size = 1 pt in the file.
   const host = document.createElement('div'); host.style.cssText = 'position:fixed;left:-10000px;top:0;width:' + W * 72 + 'px'; document.body.appendChild(host);
   for (const s of deck.slides) {
     const sl = p.addSlide();
@@ -747,7 +748,7 @@ async function openPptx(buffer, name) {
             if (r.tagName === 'a:br') return '<br>';
             const pr = r.getElementsByTagName('a:rPr')[0], t = escapeHtml(r.getElementsByTagName('a:t')[0]?.textContent || '');
             let st = ''; if (pr?.getAttribute('b') === '1') st += 'font-weight:bold;'; if (pr?.getAttribute('i') === '1') st += 'font-style:italic;'; if (pr?.getAttribute('u') && pr.getAttribute('u') !== 'none') st += 'text-decoration:underline;';
-            if (pr?.getAttribute('sz')) st += `font-size:calc(${+pr.getAttribute('sz') / 100} * .10417cqw);`; const c = color(pr?.getElementsByTagName('a:solidFill')[0]); if (c) st += `color:#${c};`;
+            if (pr?.getAttribute('sz')) st += `font-size:calc(${+pr.getAttribute('sz') / 100} * var(--pu));`; const c = color(pr?.getElementsByTagName('a:solidFill')[0]); if (c) st += `color:#${c};`;
             return st ? `<span style="${st}">${t}</span>` : t;
           }).join('');
           const ppr = para.getElementsByTagName('a:pPr')[0], bullet = role === 'body' ? !ppr?.getElementsByTagName('a:buNone')[0] : !!ppr?.getElementsByTagName('a:buChar')[0] || !!ppr?.getElementsByTagName('a:buAutoNum')[0];
