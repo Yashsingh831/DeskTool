@@ -51,7 +51,7 @@ function baseName(name) { return name.replace(/\.[^.]+(\.json)?$/, ''); }
 
 /* ---------- Ribbon ----------
    tabs: [{ name, groups: [{ name, w, items: [item] }] }]
-   item: { t: 'btn'|'sel'|'color'|'menu'|'br', label, icon, title, big, on(value), id, options: [[value, text]], items: [[text, fn] | '-'], value }
+   item: { t: 'btn'|'sel'|'color'|'menu'|'br'|'text', label, icon, title, big, on(value), id, options: [[value, text]], items: [[text, fn] | '-'], value }
 */
 function buildRibbon(host, tabs, start = 'Home') {
   host.className = 'ribbon';
@@ -75,7 +75,8 @@ function buildRibbon(host, tabs, start = 'Home') {
   function makeItem(it) {
     let el;
     if (it.t === 'br') { el = document.createElement('div'); el.className = 'br'; return el; }
-    if (it.t === 'sel') {
+    if (it.t === 'text') { el = document.createElement('span'); el.className = 'rtext'; el.setAttribute('role', 'status'); } // a line of status text, set by the app
+    else if (it.t === 'sel') {
       el = document.createElement('select');
       el.title = it.title || '';
       el.setAttribute('aria-label', it.title || '');

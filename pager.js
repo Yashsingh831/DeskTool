@@ -42,6 +42,9 @@ const Pager = {
       const w = document.createTreeWalker(b, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT), r = document.createRange();
       for (let nd = w.nextNode(); nd; nd = w.nextNode()) {
         if (nd.nodeType === 1) { if (nd.tagName === 'IMG' && top(nd) >= lineTop - 1) return [nd.parentNode, [...nd.parentNode.childNodes].indexOf(nd)]; continue; }
+        // Text in an inline non-editable element (a mail-merge field) is one piece: a gap goes before it, never inside.
+        const ne = nd.parentElement.closest('[contenteditable="false"]');
+        if (ne && ne !== b && b.contains(ne)) { if (top(ne) >= lineTop - 1) return [ne.parentNode, [...ne.parentNode.childNodes].indexOf(ne)]; continue; }
         r.selectNodeContents(nd); if (y(r.getBoundingClientRect().bottom) <= lineTop + 1) continue;
         let lo = 0, hi = nd.length;
         while (lo < hi) { const m = (lo + hi) >> 1; r.setStart(nd, m); r.setEnd(nd, m + 1); const c = r.getClientRects()[0]; (c && y(c.top) >= lineTop - 1) ? hi = m : lo = m + 1; }

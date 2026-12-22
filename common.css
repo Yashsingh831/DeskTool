@@ -25,6 +25,8 @@ button, select, input, textarea { font: inherit; color: inherit; }
 .ribbon .group .gname { text-align: center; font-size: 11px; color: #6e7781; padding: 1px 0 3px; white-space: nowrap; }
 .ribbon .rb { background: none; border: 1px solid transparent; border-radius: 3px; padding: 2px 4px; cursor: pointer; min-width: 26px; height: 26px; white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; }
 .ribbon .rb:hover, .ribbon .rb.open { background: #eef0f3; border-color: #d0d7de; }
+.ribbon .rb:disabled { opacity: .4; cursor: default; background: none; border-color: transparent; }
+.ribbon .rtext { font-size: 11px; color: #57606a; max-width: 180px; white-space: normal; }
 .ribbon .rb.on { background: #dbe7f5; border-color: #9cb8dc; }
 .ribbon .rb.big { flex-direction: column; height: 66px; min-width: 44px; padding: 4px 3px; gap: 2px; justify-content: center; font-size: 12px; }
 .ribbon .rb.big .ic { font-size: 22px; line-height: 1; }

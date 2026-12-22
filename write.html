@@ -58,6 +58,7 @@
   #page .pb { border-top: 1px dashed #9aa4b2; margin: 14pt 0; height: 0; position: relative; }
   #page .pb::after { content: 'Page break'; position: absolute; left: 50%; top: -8px; transform: translateX(-50%); background: var(--pagecolor, #fff); color: #9aa4b2; font-size: 9pt; padding: 0 6px; }
   #page .cmt { background: #fff2b3; border-bottom: 2px solid #e3b341; }
+  #page .mf { background: #e3e7ed; border-radius: 2px; white-space: nowrap; } /* a mail-merge field: one piece, no caret inside */
   #page ins { color: #1a7f37; text-decoration: underline; } #page del { color: #cf222e; text-decoration: line-through; }
   body.plainmarks #page :is(ins, del) { color: inherit; text-decoration: inherit; } /* while saving: marks are revisions, not formatting */
   #page.nogaps del { display: none; } /* readers of the text (plain text, word count, read aloud) skip deleted text */
@@ -78,6 +79,7 @@
     /* Nothing here may change a box's size: the sheets were paginated with the screen's layout. */
     #page .pb { border-top-color: transparent; } #page .pb::after { display: none; }
     #page .cmt { background: none; border-bottom-color: transparent; }
+    #page .mf { background: none; }
     * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   }
 </style>
@@ -114,6 +116,7 @@
 </div>
 
 <script src="common.js"></script>
+<script src="merge.js"></script>
 <script src="pager.js"></script>
 <script>
 const KEY = 'desk.write';
@@ -208,6 +211,7 @@ let saveTimer, wordsDirty = true;
 function changed() {
   if (!layout) return;
   wordsDirty = true; // counted once pagination is done, off the keystroke path
+  paintChips(); // a field that came back by undo, redo or paste shows what preview shows
   repaginate();
   renderNav(); renderComments();
   autosave();
@@ -215,7 +219,7 @@ function changed() {
 function autosave() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
-    try { localStorage.setItem(KEY, JSON.stringify({ name: docname.value, html: pager.cleanHTML(page), header: hdr.innerHTML, footer: ftr.innerHTML, layout })); document.getElementById('saved').textContent = 'Saved on this computer'; }
+    try { localStorage.setItem(KEY, JSON.stringify({ name: docname.value, html: templateHTML(page), header: hdr.innerHTML, footer: ftr.innerHTML, layout })); document.getElementById('saved').textContent = 'Saved on this computer'; }
     catch { document.getElementById('saved').textContent = 'Too large to autosave — use File › Save'; }
   }, 600);
 }
@@ -379,7 +383,7 @@ function setLayout(k, v) { layout[k] = v; applyLayout(); }
 
 function load(d) {
   docname.value = d.name || 'Document1';
-  page.innerHTML = d.html || '<p><br></p>'; pager.scrub(); ownUndo.length = ownRedo.length = 0;
+  page.innerHTML = d.html || '<p><br></p>'; chipsFromText(page); pager.scrub(); ownUndo.length = ownRedo.length = 0;
   hdr.innerHTML = d.header || ''; ftr.innerHTML = d.footer || '';
   layout = { ...defaultLayout(), ...(d.layout || {}) }; // older documents: new keys get their defaults
   applyLayout();
@@ -536,7 +540,7 @@ function putCaret(r) {
 const ownUndo = [], ownRedo = [], recorder = new MutationObserver(() => {});
 let nativeRedo = 0; // the browser's undos since the last new edit: its redo steps that still apply
 // shortcut: a 32-bit hash of the document; a collision (about 1 in 4 billion) would take our undo step out of turn.
-function docSig() { const s = pager.cleanHTML(page) + '\0' + hdr.innerHTML + '\0' + ftr.innerHTML; let h = 0; for (let i = 0; i < s.length; i++) h = Math.imul(h, 31) + s.charCodeAt(i) | 0; return h + ':' + s.length; }
+function docSig() { const s = templateHTML(page) + '\0' + hdr.innerHTML + '\0' + ftr.innerHTML; let h = 0; for (let i = 0; i < s.length; i++) h = Math.imul(h, 31) + s.charCodeAt(i) | 0; return h + ':' + s.length; }
 const caret = () => { const s = getSelection(), r = s.rangeCount && s.getRangeAt(0); return r && page.contains(r.startContainer) ? [r.startContainer, r.startOffset, r.endContainer, r.endOffset] : null; };
 // Runs fn, a DOM edit of the body, as one undo step of ours.
 function ownEdit(fn) {
@@ -579,7 +583,7 @@ function markDeleted(r, back) {
   sc.nodeType === 3 ? (so ? x.setStartAfter(sc) : x.setStartBefore(sc)) : x.setStart(sc, so);
   ec.nodeType === 3 ? (eo ? x.setEndAfter(ec) : x.setEndBefore(ec)) : x.setEnd(ec, eo);
   const root = x.commonAncestorContainer, w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), texts = [], ps = new Set();
-  for (let n = root.nodeType === 3 ? root : w.nextNode(); n; n = w.nextNode()) if (n.length && x.comparePoint(n, 0) >= 0 && x.comparePoint(n, n.length) <= 0) texts.push(n);
+  for (let n = root.nodeType === 3 ? root : w.nextNode(); n; n = w.nextNode()) { const c = elAt(n).closest(CHIP); if ((n.length || c) && x.comparePoint(n, 0) >= 0 && x.comparePoint(n, n.length) <= 0 && texts.at(-1) !== (c || n)) texts.push(c || n); } // a field is marked whole (it may show nothing in preview)
   for (const t of texts) {
     if (inMark(t, 'del')) continue;
     const ins = inMark(t, 'ins');
@@ -597,13 +601,13 @@ function markDeleted(r, back) {
   if (d) back ? x.setStartBefore(d) : x.setStartAfter(d);
   return putCaret(x);
 }
-// Inserts text at r (collapsed) as yours: into your insertion there or beside it, else a new one. Lines after the
-// first start new paragraphs.
+// Inserts text (or a node) at r (collapsed) as yours: into your insertion there or beside it, else a new one. Lines
+// after the first start new paragraphs.
 // shortcut: inside someone else's insertion yours nests in theirs.
 function markInserted(r, text) {
   const d = inMark(r.startContainer, 'del');
   if (d) { const q = document.createRange(); q.setStart(d, 0); q.setEnd(r.startContainer, r.startOffset); q.toString() ? r.setStartAfter(d) : r.setStartBefore(d); r.collapse(true); }
-  text.split(/\r?\n/).forEach((line, i) => {
+  (typeof text === 'string' ? text.split(/\r?\n/) : [text]).forEach((line, i) => {
     if (i && !splitBlock(r)) { const br = document.createElement('br'); r.insertNode(br); r.setStartAfter(br); r.collapse(true); }
     if (!line) return;
     if (!mine(inMark(r.startContainer, 'ins'), 'INS')) {
@@ -615,7 +619,7 @@ function markInserted(r, text) {
       else { const ins = stamp(document.createElement('ins')); r.insertNode(ins); r.setStart(ins, 0); }
       r.collapse(true);
     }
-    const t = document.createTextNode(line), ins = (r.insertNode(t), t.parentNode.closest('ins'));
+    const t = typeof line === 'string' ? document.createTextNode(line) : line, ins = (r.insertNode(t), t.parentNode.closest('ins'));
     r.setStartAfter(t); r.collapse(true); stamp(ins); ins.normalize();
   });
   return putCaret(r);
@@ -662,6 +666,101 @@ function resolveChanges(accept, all) {
 }
 function acceptChanges(all) { resolveChanges(true, all); }
 function rejectChanges(all) { resolveChanges(false, all); }
+
+/* ---------- mail merge ---------- */
+// A field is a chip in the body: <span class="mf" contenteditable="false" data-field="NAME">«NAME»</span>. Preview swaps
+// each chip's text for the current recipient's value (as text); every reader that saves or copies goes through
+// templateHTML / withNames, so only «NAME» ever leaves the page. The recipient list lives in memory only.
+const CHIP = 'span.mf[data-field]', SHEETJS = 'vendor/xlsx.full.min.js';
+let mergeData = null, mergeStatus = 'No recipients yet', previewOn = false, previewAt = 0;
+const fieldText = f => '«' + f + '»';
+function chipEl(f) { const c = document.createElement('span'); c.className = 'mf'; c.contentEditable = 'false'; c.dataset.field = f; c.textContent = fieldText(f); return c; }
+// pager.cleanHTML(root) with every field as «NAME»; plain: fields as bare text (.html/.doc saves).
+function templateHTML(root, plain = false) {
+  const h = pager.cleanHTML(root);
+  if (!root.querySelector(CHIP)) return h;
+  const t = document.createElement('template'); t.innerHTML = h; // inert: nothing in it loads or runs
+  t.content.querySelectorAll(CHIP).forEach(c => (plain ? c.replaceWith(fieldText(c.dataset.field)) : (c.textContent = fieldText(c.dataset.field))));
+  return t.innerHTML;
+}
+// Shows each field as preview says; true when any changed.
+function paintChips() {
+  const rec = previewOn && mergeData?.records[previewAt];
+  let n = 0;
+  page.querySelectorAll(CHIP).forEach(c => {
+    const v = rec ? rec[c.dataset.field] ?? '' : fieldText(c.dataset.field);
+    if (c.textContent === v) return;
+    if (c.childNodes.length === 1 && c.firstChild.nodeType === 3) c.firstChild.data = v; else c.textContent = v; // the same text node: a selection or undo step that holds it stays valid
+    n++;
+  });
+  return n > 0;
+}
+// fn's reading of the live page (innerText, the selection's text) sees «NAME», not preview values.
+function withNames(fn) {
+  if (!previewOn) return fn();
+  previewOn = false; paintChips();
+  try { return fn(); } finally { previewOn = true; paintChips(); }
+}
+// Turns «NAME» text into fields: in one text node or across adjacent ones (<b>«Ci</b><b>ty»</b>) of one block.
+function chipsFromText(root) {
+  if (!root.textContent.includes('«')) return;
+  const runs = [], blockOf = n => { let b = n.parentNode; while (b !== root && !BLOCKS.test(b.tagName)) b = b.parentNode; return b; };
+  let run = null, blk = null;
+  const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+  for (let n = w.nextNode(); n; n = w.nextNode()) {
+    if (n.nodeType === 1) { if (/^(BR|IMG)$/.test(n.tagName) || n.matches(CHIP)) run = null; continue; } // a run stops at a line break, picture or field
+    if (elAt(n).closest(CHIP)) continue;
+    const b = blockOf(n);
+    if (!run || b !== blk) { runs.push((run = [])); blk = b; }
+    run.push(n);
+  }
+  for (const ts of runs) {
+    const s = ts.map(t => t.data).join(''), found = [];
+    if (!s.includes('«')) continue;
+    let off = 0;
+    for (const p of Merge.splitFieldText(s)) { const len = typeof p === 'string' ? p.length : p.field.length + 2; if (typeof p !== 'string') found.push([off, off + len, p.field]); off += len; }
+    // Text node and offset of position o (the start of a field, or its end); last field first, so earlier positions hold.
+    const at = (o, end) => { let c = 0; for (const t of ts) { if (end ? o <= c + t.length : o < c + t.length) return [t, o - c]; c += t.length; } };
+    for (const [a, b, f] of found.reverse()) {
+      const r = document.createRange(), c = chipEl(f); r.setStart(...at(a, false)); r.setEnd(...at(b, true));
+      const s = r.cloneRange(); s.collapse(true); s.insertNode(c); // in the text where the field starts, so it keeps that text's formatting
+      r.setStartAfter(c); r.deleteContents();
+    }
+  }
+  root.normalize();
+}
+function insertField(name) {
+  if (!mergeData || lastEditable !== page || !savedRange) return; // no fields in the header or footer
+  pager.stripAround(savedRange); restoreSel();
+  const r = getSelection().getRangeAt(0).cloneRange(), c = chipEl(name);
+  // Our own undo step, as tracked edits are: Chrome's insertHTML takes a styled, non-editable span apart.
+  if (trackOn) return trackEdit(r, c);
+  ownEdit(() => { r.deleteContents(); r.insertNode(c); r.setStartAfter(c); putCaret(r); });
+}
+function setPreview(on, at = previewAt) {
+  const n = mergeData?.records.length || 0;
+  previewOn = !!on && n > 0; previewAt = Math.max(0, Math.min(n - 1, at));
+  if (paintChips()) repaginate({ full: true }); // values change line widths everywhere
+  updateState();
+}
+async function selectRecipients() {
+  const f = await pickFile('.xlsx,.xls,.ods,.csv', 'buffer');
+  let d, aoa;
+  try {
+    await loadScript(SHEETJS);
+    // CSV: decoded as UTF-8 here, and raw keeps each value as written (02134, "1,250.00").
+    const wb = /\.csv$/i.test(f.name) ? XLSX.read(new TextDecoder().decode(f.buffer), { type: 'string', raw: true }) : XLSX.read(f.buffer);
+    const ws = wb.Sheets[wb.SheetNames[0]];
+    aoa = ws ? XLSX.utils.sheet_to_json(ws, { header: 1, raw: false, defval: '' }) : [];
+    d = Merge.readRecipients(aoa);
+  } catch (err) { return say('Select recipients', 'Could not read the file: ' + err.message); }
+  if (!d.fields.length || !aoa[0].some(c => String(c).trim())) return say('Select recipients', `No column names found in row 1 of ${f.name}.`);
+  mergeData = { fields: d.fields, records: d.records, name: f.name };
+  const { rows, cols } = d.dropped, num = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+  const out = [rows && num(rows, 'row'), cols && num(cols, 'column')].filter(Boolean), max = [rows && Merge.MAX_RECORDS.toLocaleString('en') + ' rows', cols && Merge.MAX_FIELDS + ' columns'].filter(Boolean);
+  mergeStatus = `${num(d.records.length, 'recipient')} from ${f.name}` + (out.length ? ` (${out.join(' and ')} left out — the limit is ${max.join(' and ')})` : '');
+  setPreview(previewOn); // the new list's values, or preview off for an empty list
+}
 
 /* ---------- open / save ---------- */
 const MAMMOTH = 'vendor/mammoth.browser.min.js';
@@ -823,10 +922,10 @@ async function saveDocx() {
 
 function save(kind) {
   const name = docname.value || 'Document';
-  const body = pager.cleanHTML(page);
+  const body = templateHTML(page, true);
   if (kind === 'docx') return saveDocx().catch(err => say('Save', 'Could not create the .docx: ' + err.message));
   if (kind === 'pdf') return window.print();
-  if (kind === 'txt') return download(name + '.txt', pager.cleanText(page), 'text/plain');
+  if (kind === 'txt') return download(name + '.txt', withNames(() => pager.cleanText(page)), 'text/plain');
   const head = `<meta charset="utf-8"><title>${escapeHtml(name)}</title>`;
   if (kind === 'html') return download(name + '.html', `<!DOCTYPE html><html><head>${head}</head><body>${body}</body></html>`, 'text/html');
   if (kind === 'doc') return download(name + '.doc', `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40"><head>${head}</head><body>${body}</body></html>`, 'application/msword');
@@ -960,6 +1059,20 @@ const ribbon = buildRibbon(document.getElementById('ribbon'), [
     { name: 'Table of contents', items: [{ label: 'Table of contents', icon: '📑', big: true, on: insertToc }, { label: 'Update table', icon: '⟳', big: true, on: insertToc }] },
     { name: 'Footnotes', items: [{ label: 'Insert footnote', icon: 'ab¹', big: true, on: insertFootnote }] },
   ] },
+  { name: 'Mailings', groups: [
+    { name: 'Start', w: 260, items: [
+      { label: 'Select recipients', icon: '👥', big: true, title: 'Choose a spreadsheet (.xlsx, .xls, .ods or .csv): row 1 holds the column names, each later row is one recipient', on: selectRecipients },
+      { t: 'text', id: 'mstatus' },
+    ] },
+    { name: 'Write', items: [{ t: 'menu', label: 'Insert field', icon: '«»', big: true, id: 'mfield', title: 'Put a recipient field at the cursor (in the body, not the header or footer)', items: () => (mergeData?.fields || []).map(f => [escapeHtml(f), () => insertField(f)]) }] },
+    { name: 'Preview', w: 200, items: [
+      { label: 'Preview results', icon: '👁', big: true, id: 'mpreview', title: 'Show each recipient\'s values in the fields', on: () => setPreview(!previewOn) },
+      { icon: '◀', id: 'mprev', title: 'Previous recipient', on: () => setPreview(true, previewAt - 1) },
+      { t: 'text', id: 'mpos' },
+      { icon: '▶', id: 'mnext', title: 'Next recipient', on: () => setPreview(true, previewAt + 1) },
+    ] },
+    { name: 'Finish', items: [{ t: 'menu', label: 'Finish & merge', icon: '⇶', big: true, id: 'mfinish', title: 'One letter per recipient', items: [] }] },
+  ] },
   { name: 'Review', groups: [
     { name: 'Proofing', items: [
       { label: 'Spelling', icon: '✔', big: true, title: 'Turn spell-check underlines on or off', on: () => { page.spellcheck = !page.spellcheck; page.focus(); say('Spelling', `Spell check is now ${page.spellcheck ? 'on. Misspelled words get a red underline; right-click one for suggestions.' : 'off.'}`); } },
@@ -998,6 +1111,15 @@ const ribbon = buildRibbon(document.getElementById('ribbon'), [
 function updateState() {
   ['bold', 'italic', 'underline', 'strikeThrough', 'subscript', 'superscript', 'justifyLeft', 'justifyCenter', 'justifyRight', 'justifyFull'].forEach(c => ribbon.el(c)?.classList.toggle('on', document.queryCommandState(c)));
   ribbon.el('track')?.classList.toggle('on', trackOn);
+  if (ribbon.el('mfield')) {
+    const n = mergeData?.records.length || 0, el = ribbon.el;
+    el('mstatus').textContent = mergeStatus;
+    el('mfield').disabled = !mergeData || lastEditable !== page;
+    el('mpreview').disabled = !n; el('mpreview').classList.toggle('on', previewOn);
+    el('mprev').disabled = !previewOn || previewAt <= 0; el('mnext').disabled = !previewOn || previewAt >= n - 1;
+    el('mpos').textContent = previewOn ? `${previewAt + 1} of ${n}` : '';
+    el('mfinish').disabled = true; // shortcut: Finish & merge comes with the merged .docx and print outputs
+  }
   const f = ribbon.el('font'), s = ribbon.el('size');
   if (f && document.body.contains(f)) { const v = (document.queryCommandValue('fontName') || '').split(',')[0].replace(/["']/g, ''); if (FONTS.includes(v)) f.value = v; }
   if (s && document.body.contains(s)) { const pt = curFontPt(); if (PTS.includes(pt)) s.value = String(pt); }
@@ -1030,14 +1152,14 @@ page.addEventListener('mousedown', e => {
   if (!c || !page.contains(c.startContainer)) return;
   e.preventDefault(); page.focus(); getSelection().removeAllRanges(); getSelection().addRange(c);
 });
-// Copy and cut of a selection that holds a gap put it on the clipboard without the gap; anything else is the browser's own copy.
+// Copy and cut of a selection that holds a gap or a field put it on the clipboard without the gap, the field as «Name»; anything else is the browser's own copy.
 function clip(e) {
   const s = getSelection(); if (s.isCollapsed) return;
-  const r = s.getRangeAt(0); if (![...page.querySelectorAll('.pg')].some(g => r.intersectsNode(g))) return;
+  const r = s.getRangeAt(0); if (![...page.querySelectorAll('.pg, ' + CHIP)].some(g => r.intersectsNode(g))) return;
   const box = document.createElement('div'); let f = r.cloneContents();
   for (let a = elAt(r.commonAncestorContainer); a && a !== page; a = a.parentElement) { const w = a.cloneNode(false); w.append(f); f = w; } // keep tables, lists and paragraph styles around a partial selection
   box.append(f);
-  e.clipboardData.setData('text/html', pager.cleanHTML(box)); e.clipboardData.setData('text/plain', pager.cleanText(s));
+  e.clipboardData.setData('text/html', templateHTML(box)); e.clipboardData.setData('text/plain', withNames(() => pager.cleanText(s)));
   e.preventDefault();
   if (e.type === 'cut') { keepSel(); exec('delete'); }
 }
@@ -1088,7 +1210,7 @@ let stored = null; try { stored = JSON.parse(localStorage.getItem(KEY)); } catch
 load(stored || {});
 
 /* ---------- Claude ---------- */
-const claudeCtx = () => { const t = selText().trim(); if (t) return { label: `selected text (${t.split(/\s+/).length} words)`, text: t }; const all = pager.cleanText(page).trim(); return { label: `the whole document (${all ? all.split(/\s+/).length : 0} words)`, text: all }; };
+const claudeCtx = () => { const t = selText().trim(); if (t) return { label: `selected text (${t.split(/\s+/).length} words)`, text: t }; const all = withNames(() => pager.cleanText(page)).trim(); return { label: `the whole document (${all ? all.split(/\s+/).length : 0} words)`, text: all }; };
 registerClaude({
   app: 'Write',
   context: claudeCtx,
