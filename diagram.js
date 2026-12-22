@@ -7,13 +7,15 @@
 //   arrow   rightArrow at x,y,w,h, pointing right (process).
 //   arc     short clockwise arrow along the cycle ring. points = [start, mid, end] on the ring,
 //           x,y,w,h = their bounding box, rot = direction of travel at mid in degrees (0 = right, clockwise).
-//   line    elbow connector, no arrowheads. points = [parent bottom, down, across, child top]; x,y,w,h = bounding box.
+//   line    elbow connector. points = [from bottom, down, across, to top]; x,y,w,h = bounding box.
+//           arrow: true puts an arrowhead at the last point (process row link); otherwise no arrowheads.
 //   band    pyramid band. points = its corners clockwise from top-left (3 for the top 'triangle',
 //           4 for a 'trapezoid'); x,y,w,h = bounding box, with the bottom edge as wide as w.
 //   circle  ellipse with w === h and alpha 0.5, with text (venn).
-//   text    plain text with no fill (venn items past the fourth).
-// Text: draw wrapText(p.text, pt, textRect(p).w) as lines centred in textRect(p), line height 1.2*pt,
-// clipped to that rect. textRect already takes off the padding.
+//   text    plain text with no fill: venn items past the fourth, joined with " · ".
+// Text: draw wrapText(p.text, q, textRect(p).w) as lines centred in textRect(p), line height 1.2*q,
+// clipped to that rect, where q = p.pt if the piece has its own pt, else the result's pt.
+// textRect already takes off the padding.
 (function (root) {
   const LAYOUTS = ['list', 'process', 'cycle', 'hierarchy', 'pyramid', 'venn'];
   const STYLES = ['accent', 'colourful', 'outline'];
@@ -56,7 +58,8 @@
       if (!it || typeof it.text !== 'string') continue;
       const t = it.text.replace(/\s+/g, ' ').trim().slice(0, MAX_TEXT);
       if (!t) continue;
-      raw.push(Number.isFinite(it.level) ? Math.min(MAX_LEVEL, Math.max(0, Math.floor(it.level))) : 0);
+      const l = Number(it.level);
+      raw.push(Number.isNaN(l) ? 0 : Math.min(MAX_LEVEL, Math.max(0, Math.floor(l))));
       texts.push(t);
     }
     const lv = fixLevels(raw);
@@ -84,12 +87,14 @@
     return lines;
   }
 
-  // Circles use a centred square half their width; bands use the middle half of their base width,
-  // which the band (even the top triangle) is at least as wide as at mid-height.
+  // Circles use a centred square half their width. Bands use the middle half of their base width:
+  // a trapezoid is at least that wide at its top; the top triangle only from mid-height down, so its
+  // rect is the lower half. Plain text has no vertical padding.
   function textRect(p) {
     const k = p.kind === 'circle' || p.kind === 'band' ? 0.5 : 1;
-    const w = p.w * k, h = p.kind === 'circle' ? w : p.h;
-    return { x: p.x + (p.w - w) / 2 + PAD, y: p.y + (p.h - h) / 2 + PAD, w: pos(w - 2 * PAD), h: pos(h - 2 * PAD) };
+    const w = p.w * k, tri = p.shape === 'triangle', h = p.kind === 'circle' ? w : tri ? p.h / 2 : p.h;
+    const py = p.kind === 'text' ? 0 : PAD;
+    return { x: p.x + (p.w - w) / 2 + PAD, y: p.y + (tri ? p.h - h : (p.h - h) / 2) + py, w: pos(w - 2 * PAD), h: pos(h - 2 * py) };
   }
 
   function fits(text, pt, r) {
@@ -129,6 +134,11 @@
       if (k > 0) {
         const ah = Math.min(bh * 0.6, u * 0.3);
         out.push({ kind: 'arrow', shape: 'rightArrow', x: x - 0.4 * u, y: y + (bh - ah) / 2, w: 0.3 * u, h: ah });
+      } else if (i > 0) {
+        // Row link: from the bottom of row 1's last box, down, across, and into row 2's first box.
+        const x1 = g + (per - 1) * 1.5 * u + u / 2, y1 = y - (rowH - bh) - g, ym = (y1 + y) / 2, x2 = x + u / 2;
+        const points = [[x1, y1], [x1, ym], [x2, ym], [x2, y]];
+        out.push({ kind: 'line', ...bbox(points), points, arrow: true });
       }
       out.push(box(x, y, u, bh, it.text, i));
     });
@@ -207,15 +217,14 @@
 
   function venn(items, W, H, g) {
     const shown = items.slice(0, 4), extra = items.slice(4);
-    const listH = extra.length ? H * Math.min(0.45, 0.1 + 0.06 * extra.length) : 0;
+    const listH = extra.length ? H * 0.25 : 0; // fixed, so more overflow never shrinks the circles
     const o = VENN[shown.length - 1];
     const minX = Math.min(...o.map(p => p[0])) - 0.5, maxX = Math.max(...o.map(p => p[0])) + 0.5;
     const minY = Math.min(...o.map(p => p[1])) - 0.5, maxY = Math.max(...o.map(p => p[1])) + 0.5;
     const Wc = pos(W - 2 * g), Hc = pos(H - listH - 2 * g), D = Math.min(Wc / (maxX - minX), Hc / (maxY - minY));
     const ox = W / 2 - ((minX + maxX) / 2) * D, oy = g + Hc / 2 - ((minY + maxY) / 2) * D;
     const out = shown.map((it, i) => ({ kind: 'circle', shape: 'ellipse', x: ox + (o[i][0] - 0.5) * D, y: oy + (o[i][1] - 0.5) * D, w: D, h: D, alpha: 0.5, text: it.text, ci: i }));
-    const rowH = pos(listH - g) / (extra.length || 1);
-    extra.forEach((it, j) => out.push({ kind: 'text', x: g, y: H - listH + j * rowH, w: Wc, h: rowH, text: it.text }));
+    if (extra.length) out.push({ kind: 'text', x: g, y: H - listH, w: Wc, h: pos(listH - g), text: extra.map(it => it.text).join(' · ') });
     return out;
   }
 
@@ -225,7 +234,7 @@
     const dg = normDiagram(d);
     if (!dg) return { pt: PT_MIN, pieces: [] };
     if (!dg.items.length) return { pt: PT_MAX, pieces: [] };
-    W = pos(+W || 0); H = pos(+H || 0);
+    W = Number.isFinite(+W) ? pos(+W) : 0; H = Number.isFinite(+H) ? pos(+H) : 0;
     const c = colors || {};
     const accent = hex(c.accent, '#b7472a'), text = hex(c.text, '#262626');
     const pal = (Array.isArray(c.palette) ? c.palette : []).map(p => hex(p, null)).filter(Boolean);
@@ -242,9 +251,14 @@
         delete p.ci;
       }
     }
-    const labelled = pieces.filter(p => p.text);
+    // Plain text pieces (venn overflow) get their own pt, so they never shrink the shapes' text.
+    const labelled = pieces.filter(p => p.text && p.kind !== 'text');
     let pt = PT_MAX;
     while (pt > PT_MIN && !labelled.every(p => fits(p.text, pt, textRect(p)))) pt--;
+    for (const p of pieces) if (p.kind === 'text') {
+      p.pt = pt;
+      while (p.pt > PT_MIN && !fits(p.text, p.pt, textRect(p))) p.pt--;
+    }
     return { pt, pieces };
   }
 

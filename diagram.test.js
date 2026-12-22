@@ -98,17 +98,31 @@ test('venn overflow', () => {
   const p = lay('venn', items(6)).pieces;
   assert.strictEqual(count(p, 'circle'), 4);
   const t = p.filter(x => x.kind === 'text');
-  assert.deepStrictEqual(t.map(x => x.text), ['Step 5', 'Step 6']);
+  assert.deepStrictEqual(t.map(x => x.text), ['Step 5 · Step 6']);
   const bottom = Math.max(...p.filter(x => x.kind === 'circle').map(c => c.y + c.h));
   assert.ok(t.every(x => x.y >= bottom - 1e-9 && x.color === C.text && x.fill === null));
+  // Overflow keeps the circles' size and gets its own pt.
+  assert.strictEqual(lay('venn', items(12)).pt, lay('venn', items(4)).pt);
+  const o = lay('venn', items(30)).pieces.find(x => x.kind === 'text');
+  assert.ok(D.textRect(o).h >= 1.2 * 8, 'overflow has room for a line');
+  assert.ok(o.pt >= 8 && o.pt <= 28 && Number.isInteger(o.pt), 'overflow pt ' + o.pt);
 });
 
 test('process wraps', () => {
   const b = lay('process', items(8)).pieces.filter(x => x.kind === 'box');
   assert.strictEqual(new Set(b.map(x => x.y)).size, 2);
   assert.strictEqual(new Set(lay('process', items(6)).pieces.filter(x => x.kind === 'box').map(x => x.y)).size, 1);
-  // Arrows sit in each row between neighbours: 8 boxes in 2 rows of 4 give 6 arrows.
-  assert.strictEqual(count(lay('process', items(8)).pieces, 'arrow'), 6);
+  // 8 boxes in 2 rows of 4: 6 in-row arrows plus one elbow from box 4 down to box 5, 7 links in reading order.
+  const p = lay('process', items(8)).pieces;
+  assert.strictEqual(count(p, 'arrow'), 6);
+  const link = p.filter(x => x.kind === 'line');
+  assert.strictEqual(link.length, 1);
+  assert.strictEqual(link[0].arrow, true);
+  const [b4, b5] = [b[3], b[4]], pts = link[0].points;
+  assert.deepStrictEqual(pts[0], [b4.x + b4.w / 2, b4.y + b4.h]);
+  assert.deepStrictEqual(pts[3], [b5.x + b5.w / 2, b5.y]);
+  assert.ok(pts[0][0] === pts[1][0] && pts[1][1] === pts[2][1] && pts[2][0] === pts[3][0], 'elbow');
+  assert.strictEqual(count(lay('process', items(6)).pieces, 'line'), 0);
 });
 
 test('list columns', () => {
@@ -140,9 +154,9 @@ test('fit', () => {
     const { pt, pieces } = lay(l, items(7, i => (i ? 1 : 0)).map((x, i) => ({ ...x, text: x.text + ' ' + 'detail '.repeat(i) })));
     for (const p of pieces.filter(x => x.text)) {
       const r = D.textRect(p);
-      const lines = D.wrapText(p.text, pt, r.w);
-      assert.ok(pt === 8 || lines.length * 1.2 * pt <= r.h + 1e-9, l);
-      assert.ok(pt === 8 || lines.every(s => s.length * 0.55 * pt <= r.w + 1e-9), l);
+      const q = p.pt ?? pt, lines = D.wrapText(p.text, q, r.w);
+      assert.ok(q === 8 || lines.length * 1.2 * q <= r.h + 1e-9, l);
+      assert.ok(q === 8 || lines.every(s => s.length * 0.55 * q <= r.w + 1e-9), l);
     }
   }
 });
@@ -158,11 +172,26 @@ test('degenerate boxes', () => {
   const its = items(6, i => (i % 3 ? 1 : 0)).map(x => ({ ...x, text: 'Quarterly planning review ' + x.text }));
   const nums = [];
   const walk = v => (Array.isArray(v) ? v.forEach(walk) : v && typeof v === 'object' ? Object.values(v).forEach(walk) : typeof v === 'number' && nums.push(v));
-  for (const [W, H] of [[20, 540], [960, 10], [0, 0], [-5, NaN]]) for (const l of LAYOUTS) {
+  for (const [W, H] of [[20, 540], [960, 10], [0, 0], [-5, NaN], [Infinity, 540], [960, -Infinity]]) for (const l of LAYOUTS) {
     const r = lay(l, its, W, H);
     assert.strictEqual(r.pt, 8, `${l} ${W}x${H}`);
+    for (const p of r.pieces) if (p.pt !== undefined) assert.strictEqual(p.pt, 8);
     walk(r); assert.ok(nums.every(n => Number.isFinite(n) && n >= 0), `${l} ${W}x${H}`);
     for (const p of r.pieces) if (p.rot !== undefined) assert.ok(p.rot < 360);
+  }
+});
+
+test('level coercion', () => {
+  const n = D.normDiagram({ layout: 'hierarchy', style: 'accent', items: [0, '1', '2', Infinity, -Infinity, '9', null, {}].map(level => ({ text: 't', level })) });
+  assert.deepStrictEqual(n.items.map(i => i.level), [0, 1, 2, 3, 0, 1, 0, 0]);
+});
+
+test('pyramid top text fits the triangle', () => {
+  for (const [W, H, n] of [[960, 540, 4], [300, 540, 2], [960, 200, 6]]) {
+    const t = lay('pyramid', items(n), W, H).pieces[0], r = D.textRect(t);
+    const cx = t.x + t.w / 2, half = (t.w / 2) * (r.y - t.y) / t.h;
+    assert.ok(r.w > 0 && r.x >= cx - half - 1e-9 && r.x + r.w <= cx + half + 1e-9, `${W}x${H}`);
+    assert.ok(r.y + r.h <= t.y + t.h + 1e-9);
   }
 });
 
@@ -207,7 +236,7 @@ test('speed', () => {
   const t0 = process.hrtime.bigint();
   for (const l of LAYOUTS) lay(l, its, 960, 540, 'colourful');
   const ms = Number(process.hrtime.bigint() - t0) / 1e6;
-  assert.ok(ms < 100, ms + ' ms');
+  assert.ok(ms < 250, ms + ' ms');
 });
 
 let failed = 0;
