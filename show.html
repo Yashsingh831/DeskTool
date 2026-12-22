@@ -41,6 +41,9 @@
   .slide .el-shape svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
   .slide .el-shape .txt { text-align: center; color: #fff; }
   .slide .el-image img { width: 100%; height: 100%; object-fit: fill; display: block; pointer-events: none; }
+  .slide .el-chart { background: #fff; } .slide .el-chart svg { width: 100%; height: 100%; display: block; }
+  dialog.chart-dlg table { border-collapse: collapse; } dialog.chart-dlg td { padding: 2px; } dialog.chart-dlg td input { width: 90px; }
+  dialog.chart-dlg .cd-tbl { max-height: 40vh; overflow: auto; } dialog.chart-dlg .cd-ed { justify-content: flex-start; flex-wrap: wrap; }
   /* editor only */
   #editor .txt:empty::before { content: attr(data-ph); opacity: .45; }
   #editor .el:not(.el-image):has(.txt:empty) { outline: 1px dashed rgba(128,128,128,.6); }
@@ -173,6 +176,7 @@ function elHTML(e, mode) {
   const txt = `<div class="txt"${ph} style="${txtStyle}">${e.html || ''}</div>`;
   let inner = '';
   if (e.type === 'image') inner = `<img src="${e.src}" alt="">`;
+  else if (e.type === 'chart') inner = drawChart(e.chart, e.w * 9.6, e.h * 5.4); // 960 x 540 reference slide, scaled by CSS
   else if (e.type === 'shape') inner = `<svg viewBox="0 0 100 100" preserveAspectRatio="none"><g fill="${e.shape === 'line' ? 'none' : e.fill || 'var(--accent)'}" stroke="${e.line || (e.shape === 'line' ? 'var(--accent)' : 'none')}" stroke-width="${e.lineW || 2}" vector-effect="non-scaling-stroke">${SHAPES[e.shape]?.[1].replace(/\/>/g, ' vector-effect="non-scaling-stroke"/>') || ''}</g></svg>` + (e.shape === 'line' ? '' : txt);
   else inner = txt;
   return `<div class="el el-${e.type} ${e.role ? 'role-' + e.role : ''} ${e.va ? 'va-' + e.va : e.type === 'shape' ? 'va-middle' : ''}" data-id="${e.id}" style="${st}">${inner}</div>`;
@@ -233,7 +237,7 @@ function markSel() {
 }
 function startEditing(id) {
   const e = findEl(id), d = editor.querySelector(`.el[data-id="${id}"]`);
-  if (!e || e.type === 'image' || e.shape === 'line') return;
+  if (!e || e.type === 'image' || e.type === 'chart' || e.shape === 'line') return;
   stopEditing();
   editingId = id; selId = id; markSel();
   d.classList.add('editing');
@@ -304,7 +308,7 @@ editor.addEventListener('mousedown', ev => {
     else if (wasSel && !h && e.type !== 'image') startEditing(id);
   }, { once: true });
 });
-editor.addEventListener('dblclick', ev => { const d = ev.target.closest('.el'); if (d && editingId !== d.dataset.id) startEditing(d.dataset.id); });
+editor.addEventListener('dblclick', ev => { const d = ev.target.closest('.el'); if (!d) return; if (findEl(d.dataset.id)?.type === 'chart') editChart(d.dataset.id); else if (editingId !== d.dataset.id) startEditing(d.dataset.id); });
 
 /* ---------- element operations ---------- */
 function addEl(e) { snapshot(); stopEditing(); S().els.push({ id: uid(), ...e }); selId = S().els.at(-1).id; changed(); return S().els.at(-1); }
@@ -341,11 +345,65 @@ async function addTable() {
   addEl({ type: 'text', role: '', x: 8, y: 25, w: 84, h: 50, size: 18, html: `<table>${row.repeat(Math.max(1, Math.min(+r.r || 1, 15)))}</table>` });
 }
 
+/* ---------- charts ---------- */
+const CHART_TYPES = { col: 'Column', stacked: 'Stacked column', bar: 'Bar', line: 'Line', area: 'Area', scatter: 'Scatter', pie: 'Pie', doughnut: 'Doughnut' };
+const CHART_MAX = { rows: 50, series: 10 };
+// Any chart from a file or the dialog becomes a safe one: known type, strings, numbers (anything else counts as 0), equal lengths.
+function normChart(c) {
+  c = c && typeof c === 'object' ? c : {};
+  const cats = (Array.isArray(c.cats) ? c.cats : []).slice(0, CHART_MAX.rows).map(String);
+  return {
+    type: CHART_TYPES[c.type] ? c.type : 'col', title: String(c.title ?? ''), cats,
+    series: (Array.isArray(c.series) ? c.series : []).slice(0, CHART_MAX.series).map((s, i) => ({ name: String(s?.name ?? `Series ${i + 1}`), vals: cats.map((_, j) => { const n = parseFloat(s?.vals?.[j]); return Number.isFinite(n) ? n : 0; }) })),
+  };
+}
+// The chart data dialog: title, type and an editable table (rows = categories, columns = series). Resolves to a chart or null.
+function chartDialog(init) {
+  return new Promise(resolve => {
+    const w = normChart(init), d = document.createElement('dialog'); d.className = 'dlg chart-dlg';
+    d.innerHTML = `<form method="dialog"><h3>Chart data</h3>
+      <label>Title<input class="cd-title"></label>
+      <label>Type<select class="cd-type">${Object.entries(CHART_TYPES).map(([k, n]) => `<option value="${k}">${n}</option>`).join('')}</select></label>
+      <div class="cd-tbl"></div>
+      <div class="btns cd-ed"><button type="button" data-a="row+">Add row</button><button type="button" data-a="row-">Remove row</button><button type="button" data-a="ser+">Add series</button><button type="button" data-a="ser-">Remove series</button></div>
+      <div class="btns"><button type="button" data-c>Cancel</button><button class="primary">OK</button></div></form>`;
+    const f = d.firstChild, tbl = d.querySelector('.cd-tbl');
+    const read = () => { w.title = f.querySelector('.cd-title').value; w.type = f.querySelector('.cd-type').value; tbl.querySelectorAll('.cd-name').forEach(i => (w.series[i.dataset.s].name = i.value)); tbl.querySelectorAll('.cd-cat').forEach(i => (w.cats[i.dataset.r] = i.value)); tbl.querySelectorAll('.cd-val').forEach(i => (w.series[i.dataset.s].vals[i.dataset.r] = i.value)); };
+    const draw = () => {
+      tbl.innerHTML = '<table><tr><td></td>' + w.series.map((s, i) => `<td><input class="cd-name" data-s="${i}" aria-label="Series ${i + 1} name" value="${escapeHtml(s.name)}"></td>`).join('') + '</tr>' +
+        w.cats.map((c, r) => `<tr><td><input class="cd-cat" data-r="${r}" aria-label="Category ${r + 1}" value="${escapeHtml(c)}"></td>` + w.series.map((s, i) => `<td><input class="cd-val" data-r="${r}" data-s="${i}" aria-label="${escapeHtml(s.name)}, ${escapeHtml(c)}" value="${escapeHtml(s.vals[r])}"></td>`).join('') + '</tr>').join('') + '</table>';
+    };
+    f.querySelector('.cd-title').value = w.title; f.querySelector('.cd-type').value = w.type; draw();
+    f.querySelector('.cd-ed').onclick = e => {
+      const a = e.target.dataset.a; if (!a) return; read();
+      if (a === 'row+' && w.cats.length < CHART_MAX.rows) { w.cats.push(`Category ${w.cats.length + 1}`); w.series.forEach(s => s.vals.push(0)); }
+      if (a === 'row-' && w.cats.length > 1) { w.cats.pop(); w.series.forEach(s => s.vals.pop()); }
+      if (a === 'ser+' && w.series.length < CHART_MAX.series) w.series.push({ name: `Series ${w.series.length + 1}`, vals: w.cats.map(() => 0) });
+      if (a === 'ser-' && w.series.length > 1) w.series.pop();
+      draw();
+    };
+    let result = null;
+    f.querySelector('[data-c]').onclick = () => d.close();
+    f.onsubmit = () => { read(); result = normChart(w); };
+    d.onclose = () => { d.remove(); resolve(result); };
+    document.body.appendChild(d); d.showModal();
+  });
+}
+async function insertChart(type) {
+  const r = await chartDialog({ type, title: '', cats: [1, 2, 3, 4].map(i => `Category ${i}`), series: [[4.3, 2.5, 3.5, 4.5], [2.4, 4.4, 1.8, 2.8], [2, 2, 3, 5]].map((vals, i) => ({ name: `Series ${i + 1}`, vals })) });
+  return r && addEl({ type: 'chart', chart: r, x: 15, y: 20, w: 70, h: 62 });
+}
+async function editChart(id) {
+  const e = findEl(id); if (e?.type !== 'chart') return;
+  const r = await chartDialog(e.chart); if (!r) return;
+  snapshot(); e.chart = r; selId = id; changed();
+}
+
 /* ---------- text formatting ---------- */
 function exec(cmd, val = null) {
   if (!editingId) {
     // No text cursor: format the whole selected box.
-    const e = findEl(selId); if (!e || e.type === 'image') return say('Format text', 'Click a text box first.');
+    const e = findEl(selId); if (!e || e.type === 'image' || e.type === 'chart') return say('Format text', 'Click a text box first.');
     startEditing(selId);
     document.execCommand('selectAll');
   }
@@ -445,6 +503,7 @@ async function savePptx() {
     for (const e of s.els) {
       const pos = { x: (e.x / 100) * W, y: (e.y / 100) * H, w: (e.w / 100) * W, h: (e.h / 100) * H, rotate: e.rot || 0 };
       if (e.type === 'image') { sl.addImage({ data: e.src, ...pos }); continue; }
+      if (e.type === 'chart') continue; // shortcut: charts are not written to .pptx yet
       const d = host.querySelector(`.el[data-id="${e.id}"]`), txt = d.querySelector('.txt');
       const runs = txt ? textRuns(txt) : [];
       const base = { ...pos, valign: e.va === 'middle' || e.type === 'shape' ? 'middle' : e.va === 'bottom' ? 'bottom' : 'top', margin: 4, fit: 'shrink' };
@@ -571,15 +630,19 @@ async function openPptx(buffer, name) {
   return { name, theme: 'office', slides };
 }
 
+function deckFromJson(text) {
+  const d = JSON.parse(text);
+  if (!Array.isArray(d.slides)) throw new Error('This is not a Show file.');
+  d.slides = d.slides.map(s => ({ ...newSlide('blank'), ...s, els: (Array.isArray(s.els) ? s.els : []).map(e => ({ ...e, id: uid(), html: cleanHtml(e.html || ''), src: typeof e.src === 'string' && /^data:image\//.test(e.src) ? e.src : undefined, chart: e.type === 'chart' ? normChart(e.chart) : undefined })).filter(e => e.type !== 'image' || e.src), bgImg: /^data:image\//.test(s.bgImg || '') ? s.bgImg : '', notes: String(s.notes || '') }));
+  return d;
+}
 async function openDeck() {
   const f = await pickFile('.pptx,.json', 'buffer');
   try {
     let d;
     if (/\.pptx$/i.test(f.name)) d = await openPptx(f.buffer, baseName(f.name));
     else {
-      d = JSON.parse(new TextDecoder().decode(f.buffer));
-      if (!Array.isArray(d.slides)) throw new Error('This is not a Show file.');
-      d.slides = d.slides.map(s => ({ ...newSlide('blank'), ...s, els: (Array.isArray(s.els) ? s.els : []).map(e => ({ ...e, id: uid(), html: cleanHtml(e.html || ''), src: typeof e.src === 'string' && /^data:image\//.test(e.src) ? e.src : undefined })).filter(e => e.type !== 'image' || e.src), bgImg: /^data:image\//.test(s.bgImg || '') ? s.bgImg : '', notes: String(s.notes || '') }));
+      d = deckFromJson(new TextDecoder().decode(f.buffer));
       d.name = baseName(f.name);
     }
     if (!THEMES[d.theme]) d.theme = 'office';
@@ -587,12 +650,13 @@ async function openDeck() {
   } catch (err) { say('Open', 'Could not open the file: ' + err.message); }
 }
 async function newDeck() { if (!(await confirmBox('New presentation', 'Start a new presentation? Anything you have not saved to a file will be replaced (you can still undo).', 'New presentation'))) return; snapshot(); deck = blankDeck(); docname.value = deck.name; current = 0; selId = null; changed(); }
+const fillPrint = () => ($('printAll').innerHTML = deck.slides.filter(s => !s.hidden).map(s => slideHTML(s)).join(''));
 function save(kind) {
   stopEditing();
   const name = docname.value || 'Presentation';
   if (kind === 'pptx') return savePptx().catch(err => say('Save', 'Could not create the .pptx: ' + err.message));
   if (kind === 'json') return download(name + '.show.json', JSON.stringify(deck), 'application/json');
-  if (kind === 'pdf') { $('printAll').innerHTML = deck.slides.filter(s => !s.hidden).map(s => slideHTML(s)).join(''); return window.print(); }
+  if (kind === 'pdf') { fillPrint(); return window.print(); }
 }
 
 /* ---------- ribbon ---------- */
@@ -651,6 +715,7 @@ const ribbon = buildRibbon($('ribbon'), [
   { name: 'Insert', groups: [
     { name: 'Slides', items: [{ t: 'menu', label: 'New slide', icon: '➕', big: true, items: Object.entries(LAYOUTS).map(([k, n]) => [n, () => addSlide(k)]) }] },
     { name: 'Tables', items: [{ label: 'Table', icon: '▦', big: true, on: addTable }] },
+    { name: 'Charts', items: [{ t: 'menu', label: 'Chart', icon: '📊', big: true, title: 'Insert a chart', items: Object.entries(CHART_TYPES).map(([k, n]) => [n, () => insertChart(k)]) }] },
     { name: 'Images', items: [{ label: 'Pictures', icon: '🖼', big: true, on: async () => insertImage((await pickFile('image/*', 'dataUrl')).dataUrl) }] },
     { name: 'Illustrations', items: [{ t: 'menu', label: 'Shapes', icon: '⬟', big: true, items: shapeMenu }, { t: 'menu', label: 'Icons', icon: '😀', big: true, items: () => ({ grid: EMOJI.concat(SYMBOLS.slice(40)).map(s => [s, () => addEl({ type: 'text', role: '', x: 44, y: 38, w: 12, h: 20, size: 72, align: 'center', va: 'middle', html: s })]) }) }] },
     { name: 'Text', items: [

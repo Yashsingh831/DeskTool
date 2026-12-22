@@ -333,3 +333,67 @@ function registerClaude(cfg) {
   document.addEventListener('selectionchange', () => { if (document.body.classList.contains('claude-open') && !panel.contains(document.activeElement)) refreshCtx(); });
   return { toggle, refresh: refreshCtx };
 }
+
+/* ---------- Charts: SVG drawing shared by Grid and Show ----------
+   drawChart({ type, title, cats: [str], series: [{ name, vals: [num] }] }, W, H) -> SVG markup */
+const CHART_PALETTE = ['#4472c4', '#ed7d31', '#a5a5a5', '#ffc000', '#5b9bd5', '#70ad47', '#264478', '#9e480e', '#636363', '#997300'];
+function niceScale(min, max) {
+  if (min === max) { max = min + 1; min = Math.min(0, min); }
+  const raw = (max - min) / 5, mag = 10 ** Math.floor(Math.log10(raw)), step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => s >= raw);
+  return { lo: Math.floor(min / step) * step, hi: Math.ceil(max / step) * step, step };
+}
+function drawChart(ch, W, H) {
+  const { cats, series } = ch;
+  const esc = s => escapeHtml(String(s));
+  let out = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg" font-family="Segoe UI, sans-serif" font-size="11">`;
+  out += `<text x="${W / 2}" y="20" text-anchor="middle" font-size="14" fill="#404040">${esc(ch.title || '')}</text>`;
+  const legend = (items, x, y) => items.map((s, i) => `<rect x="${x}" y="${y + i * 18}" width="10" height="10" fill="${CHART_PALETTE[i % 10]}"/><text x="${x + 14}" y="${y + i * 18 + 9}" fill="#404040">${esc(String(s).slice(0, 14))}</text>`).join('');
+  if (!series.length || !cats.length) return out + `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="#888">Select numbers to chart</text></svg>`;
+  if (ch.type === 'pie' || ch.type === 'doughnut') {
+    const vals = series[0].vals.map(x => Math.max(0, x)), tot = vals.reduce((a, b) => a + b, 0) || 1;
+    const cx = (W - 110) / 2, cy = H / 2 + 10, R = Math.min(cx, H / 2 - 30) - 6;
+    let a = -Math.PI / 2;
+    vals.forEach((x, i) => {
+      const da = (x / tot) * Math.PI * 2, b = a + da, large = da > Math.PI ? 1 : 0;
+      const p = (ang, r) => `${cx + r * Math.cos(ang)},${cy + r * Math.sin(ang)}`;
+      out += da >= Math.PI * 2 - 1e-9 ? `<circle cx="${cx}" cy="${cy}" r="${R}" fill="${CHART_PALETTE[i % 10]}"/>` : `<path d="M${cx},${cy} L${p(a, R)} A${R},${R} 0 ${large} 1 ${p(b, R)} Z" fill="${CHART_PALETTE[i % 10]}" stroke="#fff"/>`;
+      if (da > 0.25) out += `<text x="${cx + R * 0.65 * Math.cos(a + da / 2)}" y="${cy + R * 0.65 * Math.sin(a + da / 2) + 4}" text-anchor="middle" fill="#fff" font-weight="600">${Math.round((x / tot) * 100)}%</text>`;
+      a = b;
+    });
+    if (ch.type === 'doughnut') out += `<circle cx="${cx}" cy="${cy}" r="${R * 0.5}" fill="#fff"/>`;
+    return out + legend(cats, W - 100, 40) + '</svg>';
+  }
+  const all = series.flatMap(s => s.vals), stacked = ch.type === 'stacked';
+  const sums = cats.map((_, i) => series.reduce((t, s) => t + Math.max(0, s.vals[i]), 0));
+  const { lo, hi, step } = niceScale(Math.min(0, ...all), stacked ? Math.max(...sums) : Math.max(0, ...all));
+  const L = 50, T = 34, Rgt = series.length > 1 ? W - 110 : W - 16, B = H - 34, horiz = ch.type === 'bar';
+  const scale = v => (horiz ? L + ((v - lo) / (hi - lo)) * (Rgt - L) : B - ((v - lo) / (hi - lo)) * (B - T));
+  for (let v = lo; v <= hi + step / 2; v += step) {
+    const p = scale(v), label = Number(v.toPrecision(10)).toLocaleString();
+    out += horiz ? `<line x1="${p}" y1="${T}" x2="${p}" y2="${B}" stroke="#e5e5e5"/><text x="${p}" y="${B + 14}" text-anchor="middle" fill="#595959">${label}</text>` : `<line x1="${L}" y1="${p}" x2="${Rgt}" y2="${p}" stroke="#e5e5e5"/><text x="${L - 6}" y="${p + 4}" text-anchor="end" fill="#595959">${label}</text>`;
+  }
+  const n = cats.length, band = ((horiz ? B - T : Rgt - L) / n);
+  const every = Math.ceil(n / Math.max(1, Math.floor((horiz ? B - T : Rgt - L) / 50)));
+  cats.forEach((c, i) => { if (i % every) return; const p = (horiz ? T : L) + band * (i + 0.5); out += horiz ? `<text x="${L - 6}" y="${p + 4}" text-anchor="end" fill="#595959">${esc(c.slice(0, 10))}</text>` : `<text x="${p}" y="${B + 14}" text-anchor="middle" fill="#595959">${esc(c.slice(0, 12))}</text>`; });
+  const zero = scale(Math.max(lo, 0));
+  if (ch.type === 'col' || ch.type === 'bar' || stacked) {
+    const bw = stacked ? band * 0.6 : (band * 0.7) / series.length;
+    const base = cats.map(() => 0);
+    series.forEach((s, si) => s.vals.forEach((v, i) => {
+      const off = (horiz ? T : L) + band * i + band * 0.15 + (stacked ? band * 0.05 : bw * si);
+      const a = stacked ? scale(base[i]) : zero, b = stacked ? scale(base[i] + Math.max(0, v)) : scale(v);
+      if (stacked) base[i] += Math.max(0, v);
+      out += horiz ? `<rect x="${Math.min(a, b)}" y="${off}" width="${Math.abs(b - a)}" height="${bw}" fill="${CHART_PALETTE[si % 10]}"><title>${esc(s.name)} · ${esc(cats[i])}: ${v}</title></rect>` : `<rect x="${off}" y="${Math.min(a, b)}" width="${bw}" height="${Math.abs(b - a)}" fill="${CHART_PALETTE[si % 10]}"><title>${esc(s.name)} · ${esc(cats[i])}: ${v}</title></rect>`;
+    }));
+  } else {
+    series.forEach((s, si) => {
+      const pts = s.vals.map((v, i) => [L + band * (i + 0.5), scale(v)]);
+      if (ch.type === 'area') out += `<path d="M${pts[0][0]},${zero} ${pts.map(p => 'L' + p).join(' ')} L${pts[pts.length - 1][0]},${zero} Z" fill="${CHART_PALETTE[si % 10]}" opacity=".55"/>`;
+      if (ch.type !== 'scatter') out += `<polyline points="${pts.join(' ')}" fill="none" stroke="${CHART_PALETTE[si % 10]}" stroke-width="2.5"/>`;
+      pts.forEach((p, i) => (out += `<circle cx="${p[0]}" cy="${p[1]}" r="${ch.type === 'scatter' ? 4 : 3}" fill="${CHART_PALETTE[si % 10]}"><title>${esc(s.name)} · ${esc(cats[i])}: ${s.vals[i]}</title></circle>`));
+    });
+  }
+  out += horiz ? `<line x1="${zero}" y1="${T}" x2="${zero}" y2="${B}" stroke="#bfbfbf"/>` : `<line x1="${L}" y1="${zero}" x2="${Rgt}" y2="${zero}" stroke="#bfbfbf"/>`;
+  if (series.length > 1) out += legend(series.map(s => s.name), W - 100, 40);
+  return out + '</svg>';
+}
