@@ -626,13 +626,19 @@ async function pptxBytes(left = []) {
   const bytes = await p.write({ outputType: 'uint8array' });
   if (!deck.slides.some(s => s.els.some(e => e.type === 'audio'))) return bytes;
   // pptxgenjs writes audio as <a:videoFile>: point each link to an audio relationship at <a:audioFile> instead.
+  // It also gives an audio extension a second <Default> when video uses it too (always so for mp4): keep one, type audio parts by Override.
   await loadScript(JSZIPLIB);
-  const z = await JSZip.loadAsync(bytes);
+  const z = await JSZip.loadAsync(bytes), kinds = {}; // media part -> audio | video
   for (const f of z.file(/^ppt\/slides\/slide\d+\.xml$/)) {
     const rels = (await z.file(f.name.replace('slides/', 'slides/_rels/') + '.rels')?.async('string')) || '';
+    for (const [, kind, target] of rels.matchAll(/\/relationships\/(audio|video)" Target="\.\.\/media\/([^"]+)"/g)) kinds['/ppt/media/' + target] = kind;
     const audio = new Set([...rels.matchAll(/Id="(rId\d+)" Type="[^"]*\/relationships\/audio"/g)].map(m => m[1]));
     if (audio.size) z.file(f.name, (await f.async('string')).replace(/<a:videoFile r:link="(rId\d+)"\/>/g, (m, id) => (audio.has(id) ? `<a:audioFile r:link="${id}"/>` : m)));
   }
+  const seen = {}, extOf = p => p.split('.').pop().toLowerCase();
+  let ct = (await z.file('[Content_Types].xml').async('string')).replace(/<Default Extension="([^"]+)" ContentType="([^"]+)"\/>/g, (m, e, t) => (extOf(e) in seen ? '' : ((seen[extOf(e)] = t), m)));
+  ct = ct.replace('</Types>', Object.entries(kinds).filter(([p, k]) => !seen[extOf(p)]?.startsWith(k + '/')).map(([p, k]) => `<Override PartName="${p}" ContentType="${k}/${extOf(p)}"/>`).join('') + '</Types>');
+  z.file('[Content_Types].xml', ct);
   return z.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
 }
 // Converts a rendered text box into pptxgenjs text runs (one paragraph per block / list item).

@@ -213,10 +213,11 @@ const mediaChecks = async () => {
   });
   await check('unplayable', async () => {
     await reset();
-    await ev(`(async () => { const id = await mediaPut(new Blob(['junk'], { type: 'video/mp4' })); addEl({ type: 'video', media: id, mime: 'video/mp4', name: 'bad.mp4', x: 20, y: 20, w: 40, h: 40 }); startShow(0); return until(() => $('stage').querySelector('video')?.error); })()`);
+    // The last check's endShow left fullscreen: its late fullscreenchange would end this show. Let it settle first.
+    await ev(`(async () => { await until(() => !document.fullscreenElement); await new Promise(r => setTimeout(r, 300)); const id = await mediaPut(new Blob(['junk'], { type: 'video/mp4' })); addEl({ type: 'video', media: id, mime: 'video/mp4', name: 'bad.mp4', x: 20, y: 20, w: 40, h: 40 }); startShow(0); await until(() => document.fullscreenElement, 2000); await new Promise(r => setTimeout(r, 300)); return until(() => $('stage').querySelector('video')?.error); })()`);
     await click(await centerOf('#stage .el-video'));
-    const r = await ev(`(async () => { await until(() => $('stage').querySelector('.el-video').textContent.includes("can't")); const t = $('stage').querySelector('.el-video').textContent; endShow(); return [t.includes("This format can't be played"), showIdx]; })()`);
-    eq('unplayable: message on click', r, [true, -1]);
+    const r = await ev(`(async () => { await until(() => $('stage').querySelector('.el-video').textContent.includes("can't")); const t = $('stage').querySelector('.el-video').textContent, i = showIdx; endShow(); return [t.includes("This format can't be played"), i]; })()`);
+    eq('unplayable: message on click, slide stays', r, [true, 0]);
   });
   await check('media missing', async () => {
     await reset();
@@ -317,6 +318,19 @@ const pptxChecks = async () => {
       return [await same(await mediaGet(v.id)), await same(wav), /p14:media|a:videoFile/.test(x), /a:audioFile/.test(x)];
     })()`);
     eq('pptx media: bytes under ppt/media, video and audio in the slide XML', r, [true, true, true, true]);
+  });
+  await check('pptx content types', async () => {
+    await reset();
+    const r = await ev(`(async () => {
+      await addVideo(); for (const name of ['x.mp4', 'a.webm']) await insertMedia('audio', { name, blob: mkWav() });
+      const z = await unzip(await pptxBytes()), ct = await z.file('[Content_Types].xml').async('string');
+      const defs = [...ct.matchAll(/<Default Extension="([^"]+)" ContentType="([^"]+)"/g)], over = Object.fromEntries([...ct.matchAll(/<Override PartName="([^"]+)" ContentType="([^"]+)"/g)].map(m => [m[1], m[2]]));
+      const exts = defs.map(m => m[1].toLowerCase()), rels = await z.file('ppt/slides/_rels/slide1.xml.rels').async('string');
+      const audio = [...rels.matchAll(/relationships\\/audio" Target="\\.\\.\\/media\\/([^"]+)"/g)].map(m => '/ppt/media/' + m[1]);
+      const typeOf = p => over[p] || defs.find(m => m[1].toLowerCase() === p.split('.').pop().toLowerCase())?.[2];
+      return [exts.length === new Set(exts).size, audio.length, audio.map(typeOf).every(t => /^audio\\//.test(t || ''))];
+    })()`);
+    eq('pptx content types: one Default per extension, audio parts typed audio', r, [true, 2, true]);
   });
   await check('pptx round trip', async () => {
     await reset();
