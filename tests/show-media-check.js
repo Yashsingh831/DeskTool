@@ -168,6 +168,19 @@ const mediaChecks = async () => {
     const r = await ev(`(async () => { const e = await insertMedia('video', { name: 'bad.mp4', blob: new Blob(['junk'], { type: 'video/mp4' }) }); const msgs = ${closeDialogs}; return [e, S().els.length, msgs.length]; })()`);
     eq('unloadable refused: one message, nothing inserted', r, [null, 2, 1]);
   });
+  await check('no prune while another Show window runs', async () => {
+    await reset();
+    const id = await ev(`(async () => { const id = await mediaPut(new Blob(['other window'])); persist(); await new Promise(r => setTimeout(r, 700)); return id; })()`);
+    // A second Show page (an iframe shares storage and locks with this window) starts up while this one runs.
+    const kept = await ev(`(async () => {
+      const f = Object.assign(document.createElement('iframe'), { src: 'show.html', style: 'display:none' }); document.body.appendChild(f);
+      await new Promise(r => (f.onload = r)); await new Promise(r => setTimeout(r, 1500)); f.remove();
+      return (await mediaGet(${JSON.stringify(id)}))?.size;
+    })()`);
+    eq('no prune while another Show window runs: blob kept', kept, 12);
+    await reload();
+    eq('no prune while another Show window runs: pruned once this is the only window', await ev(`mediaGet(${JSON.stringify(id)})`), null);
+  });
   await check('media autosave and reload', async () => {
     await reset();
     const v = await ev(`(async () => { const v = await addVideo(); window.orphan = await mediaPut(new Blob(['orphan'])); $('saved').textContent = ''; persist(); return { ...v, orphan }; })()`);
@@ -275,13 +288,15 @@ const PLAIN_XML = ["<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?
 
 // Builds a one-slide .pptx by hand: `tree` goes into p:spTree, `rels` are [id, type, target, external?], `files` are extra parts.
 const PPTX_HELPERS = `
+  // tree may be a list: one slide each; rels belong to slide 1.
   window.mkPptx = async (tree, rels = [], files = {}, bg = '') => {
+    const trees = [].concat(tree);
     await loadScript(JSZIPLIB); const z = new JSZip(), R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
-    const NS = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="' + R + '" xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main"';
+    const NS = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="' + R + '" xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex"';
     const relsXml = list => '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + list.map(([id, type, target, ext]) => '<Relationship Id="' + id + '" Type="' + R + '/' + type + '" Target="' + target + '"' + (ext ? ' TargetMode="External"' : '') + '/>').join('') + '</Relationships>';
-    z.file('ppt/presentation.xml', '<p:presentation ' + NS + '><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/></p:presentation>');
-    z.file('ppt/_rels/presentation.xml.rels', relsXml([['rId1', 'slide', 'slides/slide1.xml']]));
-    z.file('ppt/slides/slide1.xml', '<p:sld ' + NS + '><p:cSld>' + bg + '<p:spTree>' + tree + '</p:spTree></p:cSld></p:sld>');
+    z.file('ppt/presentation.xml', '<p:presentation ' + NS + '><p:sldIdLst>' + trees.map((_, i) => '<p:sldId id="' + (256 + i) + '" r:id="rId' + (i + 1) + '"/>').join('') + '</p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/></p:presentation>');
+    z.file('ppt/_rels/presentation.xml.rels', relsXml(trees.map((_, i) => ['rId' + (i + 1), 'slide', 'slides/slide' + (i + 1) + '.xml'])));
+    trees.forEach((t, i) => z.file('ppt/slides/slide' + (i + 1) + '.xml', '<p:sld ' + NS + '><p:cSld>' + bg + '<p:spTree>' + t + '</p:spTree></p:cSld></p:sld>'));
     z.file('ppt/slides/_rels/slide1.xml.rels', relsXml(rels));
     for (const [k, v] of Object.entries(files)) z.file(k, v);
     return z.generateAsync({ type: 'arraybuffer' });
@@ -387,6 +402,22 @@ const pptxChecks = async () => {
   await check('plain deck unchanged', async () => {
     const r = await ev(`(async () => { deck = ${PLAIN}; current = 0; changed(); const z = await unzip(await pptxBytes()); return [await z.file('ppt/slides/slide1.xml').async('string'), await z.file('ppt/slides/slide2.xml').async('string')]; })()`);
     eq('plain deck unchanged: slide XML as before', r, PLAIN_XML);
+  });
+  await check('grouped and newer charts named', async () => {
+    await reset();
+    const r = await ev(`(async () => {
+      const text = t => '<p:sp><p:nvSpPr><p:cNvPr id="9" name="T"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="3048000" cy="1714500"/></a:xfrm></p:spPr><p:txBody><a:p><a:r><a:t>' + t + '</a:t></a:r></a:p></p:txBody></p:sp>';
+      const group = '<p:grpSp><p:nvGrpSpPr><p:cNvPr id="5" name="G"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>' + frame('rId2') + '</p:grpSp>';
+      const newer = '<mc:AlternateContent><mc:Choice Requires="cx1"><p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="6" name="W"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="6096000" cy="3429000"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/drawing/2014/chartex"><cx:chart r:id="rId3"/></a:graphicData></a:graphic></p:graphicFrame></mc:Choice><mc:Fallback>' + text('Fallback') + '</mc:Fallback></mc:AlternateContent>';
+      const bars = chartXml('<c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>' + ser('Bars', ['X', 'Y'], [5, 6]) + '</c:barChart>');
+      const buf = await mkPptx([text('First') + group + newer + frame('rId4'), text('Second')], [['rId2', 'chart', '../charts/chart1.xml'], ['rId3', 'chart', '../charts/chartEx1.xml'], ['rId4', 'chart', '../charts/chart2.xml']], { 'ppt/charts/chart1.xml': bars, 'ppt/charts/chart2.xml': bars, 'ppt/charts/chartEx1.xml': '<cx:chartSpace xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex"/>' });
+      const pf = pickFile;
+      try { pickFile = async () => ({ name: 'grouped.pptx', buffer: buf }); await openDeck(); } finally { pickFile = pf; }
+      const msgs = ${closeDialogs};
+      return { msgs, slides: deck.slides.map(s => s.els.map(e => e.type === 'chart' ? 'chart ' + e.chart.series[0]?.name : e.html.replace(/<[^>]+>/g, ''))) };
+    })()`);
+    eq('grouped and newer charts named: one dialog, one line each', [r.msgs.length, (r.msgs[0] || '').match(/inside a group or in a newer chart format/g)?.length], [1, 2]);
+    eq('grouped and newer charts named: the rest opens', r.slides, [['First', 'chart Bars'], ['Second']]);
   });
   await check('pptx colour injection', async () => {
     const r = await ev(`(async () => {

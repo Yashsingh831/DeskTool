@@ -757,10 +757,10 @@ async function openPptx(buffer, name) {
         else if (html || ph) s.els.push({ id: uid(), type: 'text', role, ...pos, html, fill: !ph && fill ? '#' + fill : undefined });
       } else if (sp.tagName === 'p:graphicFrame') {
         const rid = sp.getElementsByTagName('c:chart')[0]?.getAttribute('r:id'), part = sRels[rid]?.target, pos = xfrm(sp);
-        if (!rid || !pos) continue; // tables and other frames: not read yet
+        if (!rid) { if (sp.getElementsByTagName('cx:chart')[0]) skip('a chart inside a group or in a newer chart format'); continue; } // tables and other frames: not read yet
         if (!part || !zip.file(part)) { skip('a chart whose data is missing from the file'); continue; }
         const chart = pptxChart(parse(await read(part)), skip);
-        if (chart) s.els.push({ id: uid(), type: 'chart', chart, ...pos });
+        if (chart) s.els.push({ id: uid(), type: 'chart', chart, ...(pos || { x: 10, y: 10, w: 60, h: 60 }) });
       } else if (sp.tagName === 'p:pic' && [...(sp.getElementsByTagName('p:nvPr')[0]?.children || [])].some(c => c.tagName === 'a:videoFile' || c.tagName === 'a:audioFile')) {
         // A clip is a p:pic too: it must not also open as a picture. Its a:blip picture becomes the poster.
         const kind = sp.getElementsByTagName('a:audioFile')[0] ? 'audio' : 'video', link = sp.getElementsByTagName(`a:${kind}File`)[0].getAttribute('r:link');
@@ -780,6 +780,8 @@ async function openPptx(buffer, name) {
           if (url) URL.revokeObjectURL(url);
         }
         s.els.push({ id: uid(), type: kind, media: await mediaPut(blob), mime, name: fname, poster, ...pos });
+      } else if (sp.tagName !== 'p:pic' && ['c:chart', 'cx:chart', 'a:videoFile', 'a:audioFile'].some(t => sp.getElementsByTagName(t)[0])) {
+        skip('a chart or clip inside a group or in a newer chart format'); // groups and mc:AlternateContent are not read
       } else if (sp.tagName === 'p:pic') {
         const emb = sp.getElementsByTagName('a:blip')[0]?.getAttribute('r:embed'), media = sRels[emb]?.target, pos = xfrm(sp);
         if (!media || !pos || !zip.file(media)) continue;
@@ -1044,7 +1046,13 @@ if (!THEMES[deck.theme]) deck.theme = 'office';
 docname.value = deck.name;
 renderAll();
 $('ribbon').addEventListener('tabchange', syncRibbon);
-mediaPrune(new Set(deck.slides.flatMap(s => s.els).filter(e => MEDIA[e.type]).map(e => e.media))).catch(() => {});
+// Another Show window shares the store and may still need clips this deck doesn't (its undo, or a deck too big to autosave):
+// only a window that gets the lock prunes, and it keeps the lock while it lives.
+navigator.locks.request('desk.show.media', { ifAvailable: true }, lock => {
+  if (!lock) return;
+  mediaPrune(new Set(deck.slides.flatMap(s => s.els).filter(e => MEDIA[e.type]).map(e => e.media))).catch(() => {});
+  return new Promise(() => {});
+}).catch(() => {});
 
 /* ---------- Claude ---------- */
 const slideText = s => s.els.map(e => { const d = document.createElement('div'); d.innerHTML = e.html || ''; return d.innerText.trim(); }).filter(Boolean).join('\n');
