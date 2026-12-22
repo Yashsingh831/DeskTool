@@ -58,6 +58,8 @@
   #page .pb { border-top: 1px dashed #9aa4b2; margin: 14pt 0; height: 0; position: relative; }
   #page .pb::after { content: 'Page break'; position: absolute; left: 50%; top: -8px; transform: translateX(-50%); background: var(--pagecolor, #fff); color: #9aa4b2; font-size: 9pt; padding: 0 6px; }
   #page .cmt { background: #fff2b3; border-bottom: 2px solid #e3b341; }
+  #page ins { color: #1a7f37; text-decoration: underline; } #page del { color: #cf222e; text-decoration: line-through; }
+  #page.nogaps del { display: none; } /* readers of the text (plain text, word count, read aloud) skip deleted text */
   #page p.dropcap::first-letter { float: left; font-size: 3.4em; line-height: .85; padding: 4px 6px 0 0; color: #2b579a; }
   #page .footnotes { border-top: 1px solid #999; margin-top: 18pt; padding-top: 6pt; font-size: 9pt; }
   #page .toc { border: 1px solid #d0d7de; padding: 8px 12px; margin: 8pt 0; }
@@ -137,7 +139,15 @@ function restoreSel() {
   if (savedRange) { const s = getSelection(); s.removeAllRanges(); s.addRange(savedRange); }
 }
 function keepSel() { const s = getSelection(); if (s.rangeCount && lastEditable.contains(s.anchorNode)) savedRange = s.getRangeAt(0).cloneRange(); }
-function exec(cmd, val = null) { if (/^(undo|redo)$/.test(cmd)) pager.lift(); else if (savedRange) pager.stripAround(savedRange); restoreSel(); document.execCommand(cmd, false, val); keepSel(); changed(); }
+function exec(cmd, val = null) {
+  if (/^(undo|redo)$/.test(cmd)) { if (ownHistory(cmd === 'redo')) return; pager.lift(); } else if (savedRange) pager.stripAround(savedRange);
+  restoreSel();
+  if (trackOn && lastEditable === page && /^(delete|cut|insertText)$/.test(cmd)) { // a script's command fires no beforeinput
+    if (cmd === 'cut') document.execCommand('copy');
+    return trackEdit(getSelection().getRangeAt(0).cloneRange(), cmd === 'insertText' ? val : '');
+  }
+  document.execCommand(cmd, false, val); keepSel(); changed();
+}
 const selText = () => (savedRange ? savedRange.toString() : '');
 const elAt = n => (n?.nodeType === 1 ? n : n?.parentElement);
 function blocksInSel() {
@@ -368,7 +378,7 @@ function setLayout(k, v) { layout[k] = v; applyLayout(); }
 
 function load(d) {
   docname.value = d.name || 'Document1';
-  page.innerHTML = d.html || '<p><br></p>'; pager.scrub();
+  page.innerHTML = d.html || '<p><br></p>'; pager.scrub(); ownUndo.length = ownRedo.length = 0;
   hdr.innerHTML = d.header || ''; ftr.innerHTML = d.footer || '';
   layout = { ...defaultLayout(), ...(d.layout || {}) }; // older documents: new keys get their defaults
   applyLayout();
@@ -482,6 +492,170 @@ async function findReplace(replace) {
   changed();
   say('Replace', `Replaced ${count} occurrence(s).`);
 }
+
+/* ---------- track changes ---------- */
+// While tracking, typing and deleting in the body mark text as <ins>/<del> (data-author, data-date as ISO, title)
+// instead of changing it; Enter is not tracked (paragraph structure stays). insertHTML turns a lone <ins>/<del> into a
+// styled span, so these edits (and Accept/Reject) change the DOM themselves and keep their own undo: each one's
+// mutations, put back node for node, so the browser's own undo steps around them stay valid. Ctrl+Z takes ours when the
+// document is just as that edit left it, else the browser's.
+// shortcut: IME composition and the ribbon's insertHTML commands (tables, links, Claude) are not tracked.
+let trackOn = false;
+const author = () => localStorage.getItem('desk.author') || 'Me';
+function tracking() { return trackOn; }
+async function setTracking(on) {
+  if (on && !localStorage.getItem('desk.author')) {
+    const r = await ask('Track changes', [{ name: 'a', label: 'Your name, shown on your changes', value: 'Me' }]);
+    if (!r) return;
+    localStorage.setItem('desk.author', r.a.trim() || 'Me');
+  }
+  trackOn = !!on; updateState();
+}
+const mine = (m, tag) => m?.tagName === tag && m.dataset.author === author();
+const inMark = (n, tag) => { const m = elAt(n)?.closest(tag); return m && page.contains(m) ? m : null; };
+function stamp(m) {
+  const d = new Date();
+  m.dataset.author = author(); m.dataset.date = d.toISOString();
+  m.title = `${m.tagName === 'INS' ? 'Inserted' : 'Deleted'} by ${author()}, ${d.toLocaleString()}`;
+  return m;
+}
+const setCaret = c => { if (!c) return; page.focus(); getSelection().setBaseAndExtent(...c); keepSel(); };
+// The caret at r's start, in the text beside it if any, so typing goes where it shows.
+function putCaret(r) {
+  const c = r.startContainer.childNodes, p = c[r.startOffset - 1], n = c[r.startOffset]; // a text node has no childNodes
+  if (p?.nodeType === 3) r.setStart(p, p.length); else if (n?.nodeType === 3) r.setStart(n, 0);
+  r.collapse(true); setCaret([r.startContainer, r.startOffset, r.startContainer, r.startOffset]);
+  return r;
+}
+
+const ownUndo = [], ownRedo = [], recorder = new MutationObserver(() => {});
+let nativeRedo = 0; // the browser's undos since the last new edit: its redo steps that still apply
+// shortcut: a 32-bit hash of the document; a collision (about 1 in 4 billion) would take our undo step out of turn.
+function docSig() { const s = pager.cleanHTML(page) + '\0' + hdr.innerHTML + '\0' + ftr.innerHTML; let h = 0; for (let i = 0; i < s.length; i++) h = Math.imul(h, 31) + s.charCodeAt(i) | 0; return h + ':' + s.length; }
+const caret = () => { const s = getSelection(), r = s.rangeCount && s.getRangeAt(0); return r && page.contains(r.startContainer) ? [r.startContainer, r.startOffset, r.endContainer, r.endOffset] : null; };
+// Runs fn, a DOM edit of the body, as one undo step of ours.
+function ownEdit(fn) {
+  const sel = caret();
+  recorder.observe(page, { subtree: true, childList: true, characterData: true, characterDataOldValue: true, attributes: true, attributeOldValue: true });
+  try { fn(); } finally {
+    const steps = recorder.takeRecords().map(r => (r.type === 'childList' ? { t: r.target, add: [...r.addedNodes], rem: [...r.removedNodes], next: r.nextSibling } : { t: r.target, a: r.attributeName, v: r.oldValue }));
+    recorder.disconnect();
+    if (steps.length) { ownUndo.push({ steps, sel, after: caret(), sig: docSig() }); ownRedo.length = 0; nativeRedo = 0; }
+  }
+  changed();
+}
+// Undoes (back) or redoes recorded mutations; each step swaps in the value it held, so the list replays either way.
+function replay(steps, back) {
+  for (const s of back ? [...steps].reverse() : steps) {
+    if (s.add) { (back ? s.add : s.rem).forEach(n => n.remove()); (back ? s.rem : s.add).forEach(n => s.t.insertBefore(n, s.next)); }
+    else if (s.a) { const v = s.t.getAttribute(s.a); s.v == null ? s.t.removeAttribute(s.a) : s.t.setAttribute(s.a, s.v); s.v = v; }
+    else { const v = s.t.data; s.t.data = s.v; s.v = v; }
+  }
+}
+// Ctrl+Z/Ctrl+Y: ours when the document is as our last step left it (or as undoing it did). True: done here, nothing
+// for the browser to do (that includes a browser redo from before a new edit of ours, which no longer applies).
+function ownHistory(redo) {
+  if (!ownUndo.length && !ownRedo.length) return false;
+  const from = redo ? ownRedo : ownUndo, now = docSig(), e = from.at(-1);
+  if (e?.sig !== now) return redo && !nativeRedo;
+  from.pop(); pager.lift(); replay(e.steps, !redo); e.sig = docSig(); (redo ? ownUndo : ownRedo).push(e);
+  setCaret(redo ? e.after : e.sel); changed();
+  return true;
+}
+
+// Marks the text in r deleted (text in your own insertion goes for real; deleted text stays as it is) and returns the
+// caret, put before it (back) or after it. A range with no text (a paragraph edge) only moves the caret.
+function markDeleted(r, back) {
+  let { startContainer: sc, startOffset: so, endContainer: ec, endOffset: eo } = r;
+  if (ec.nodeType === 3 && eo > 0 && eo < ec.length) ec.splitText(eo);
+  if (sc.nodeType === 3 && so > 0 && so < sc.length) { const n = sc.splitText(so); if (ec === sc) { ec = n; eo = n.length; } sc = n; so = 0; }
+  // Ends between nodes, not in a text: they stay put while texts move into marks.
+  const x = document.createRange();
+  sc.nodeType === 3 ? (so ? x.setStartAfter(sc) : x.setStartBefore(sc)) : x.setStart(sc, so);
+  ec.nodeType === 3 ? (eo ? x.setEndAfter(ec) : x.setEndBefore(ec)) : x.setEnd(ec, eo);
+  const root = x.commonAncestorContainer, w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), texts = [], ps = new Set();
+  for (let n = root.nodeType === 3 ? root : w.nextNode(); n; n = w.nextNode()) if (n.length && x.comparePoint(n, 0) >= 0 && x.comparePoint(n, n.length) <= 0) texts.push(n);
+  for (const t of texts) {
+    if (inMark(t, 'del')) continue;
+    const ins = inMark(t, 'ins');
+    if (mine(ins, 'INS')) { ps.add(t.parentNode); t.remove(); if (!ins.textContent) { ps.add(ins.parentNode); ins.remove(); } continue; }
+    let d = t.previousSibling; // a deletion of yours beside it grows, so Backspace makes one mark
+    if (mine(d, 'DEL')) d.append(t);
+    else if (mine((d = t.nextSibling), 'DEL')) d.prepend(t);
+    else { d = stamp(document.createElement('del')); t.before(d); d.append(t); }
+    if (mine(d.nextSibling, 'DEL')) { d.append(...d.nextSibling.childNodes); d.nextSibling.remove(); }
+    stamp(d); ps.add(d);
+  }
+  ps.forEach(p => p.isConnected && p.normalize());
+  x.collapse(back);
+  const d = inMark(x.startContainer, 'del');
+  if (d) back ? x.setStartBefore(d) : x.setStartAfter(d);
+  return putCaret(x);
+}
+// Inserts text at r (collapsed) as yours: into your insertion there or beside it, else a new one. Lines after the
+// first start new paragraphs.
+// shortcut: inside someone else's insertion yours nests in theirs.
+function markInserted(r, text) {
+  const d = inMark(r.startContainer, 'del');
+  if (d) { const q = document.createRange(); q.setStart(d, 0); q.setEnd(r.startContainer, r.startOffset); q.toString() ? r.setStartAfter(d) : r.setStartBefore(d); r.collapse(true); }
+  text.split(/\r?\n/).forEach((line, i) => {
+    if (i && !splitBlock(r)) { const br = document.createElement('br'); r.insertNode(br); r.setStartAfter(br); r.collapse(true); }
+    if (!line) return;
+    if (!mine(inMark(r.startContainer, 'ins'), 'INS')) {
+      const n = r.startContainer; // between nodes, so no empty text is left behind
+      if (n.nodeType === 3 && !r.startOffset) r.setStartBefore(n); else if (n.nodeType === 3 && r.startOffset === n.length) r.setStartAfter(n);
+      const c = r.startContainer.childNodes, p = c[r.startOffset - 1], nx = c[r.startOffset];
+      if (mine(p, 'INS')) r.setStart(p, p.childNodes.length);
+      else if (mine(nx, 'INS')) r.setStart(nx, 0);
+      else { const ins = stamp(document.createElement('ins')); r.insertNode(ins); r.setStart(ins, 0); }
+      r.collapse(true);
+    }
+    const t = document.createTextNode(line), ins = (r.insertNode(t), t.parentNode.closest('ins'));
+    r.setStartAfter(t); r.collapse(true); stamp(ins); ins.normalize();
+  });
+  return putCaret(r);
+}
+// Moves what follows r in its paragraph to a new paragraph after it, r to the start of that; false outside a paragraph.
+function splitBlock(r) {
+  const b = elAt(r.startContainer).closest('p,h1,h2,h3,h4,h5,h6,li,blockquote,pre');
+  if (!b || !page.contains(b)) return false;
+  const tail = document.createRange(); tail.setStart(r.startContainer, r.startOffset); tail.setEnd(b, b.childNodes.length);
+  const nb = b.cloneNode(false); nb.removeAttribute('id'); nb.append(tail.extractContents()); b.after(nb);
+  for (const x of [b, nb]) if (!x.textContent && !x.querySelector('br,img')) x.append(document.createElement('br'));
+  r.setStart(nb, 0); r.collapse(true);
+  return true;
+}
+// One tracked edit: r's text marked deleted, then text inserted as yours. Backspace-like (back) leaves the caret before it.
+function trackEdit(r, text, back = false) { ownEdit(() => { const at = r.collapsed ? r : markDeleted(r, back); if (text) markInserted(at, text); }); }
+// beforeinput while tracking: true when the edit was done here (the browser's is to be cancelled).
+function trackInput(e) {
+  const t = e.inputType, tr = /^(delete|insertReplacementText|insertFromDrop)/.test(t) && e.getTargetRanges()[0], s = getSelection(), r = document.createRange(); // typing: the caret as it is (a target range skips a trailing space)
+  if (tr && page.contains(tr.startContainer) && page.contains(tr.endContainer)) { r.setStart(tr.startContainer, tr.startOffset); r.setEnd(tr.endContainer, tr.endOffset); }
+  else if (s.rangeCount) { const q = s.getRangeAt(0); r.setStart(q.startContainer, q.startOffset); r.setEnd(q.endContainer, q.endOffset); }
+  else return false;
+  if (t.startsWith('delete')) return trackEdit(r, '', /Backward/.test(t)), true;
+  if (/^insert(Paragraph|LineBreak)$/.test(t)) { if (r.collapsed) return false; trackEdit(r, ''); document.execCommand(t); return true; }
+  const text = e.data ?? e.dataTransfer?.getData('text/plain');
+  if (!/^insert(Text|ReplacementText|FromPaste|FromDrop|FromYank)$/.test(t) || !text) return false;
+  if (t === 'insertText' && r.collapsed && !inMark(r.startContainer, 'del') && mine(inMark(r.startContainer, 'ins'), 'INS')) return false; // typing on in your insertion: the browser's own, one undo step a word
+  trackEdit(r, text);
+  return true;
+}
+// Accept keeps insertions as plain text and drops deletions; Reject the reverse. The change at the cursor, the
+// changes the selection touches, or all of them; one undo step.
+function resolveChanges(accept, all) {
+  const s = getSelection(), r = s.rangeCount && page.contains(s.anchorNode) ? s.getRangeAt(0) : savedRange;
+  const ms = [...page.querySelectorAll('ins,del')].filter(m => all || (r && (r.collapsed ? m.contains(r.startContainer) : r.intersectsNode(m))));
+  if (!ms.length) return say(accept ? 'Accept' : 'Reject', all ? 'There are no tracked changes.' : 'Put the cursor in a tracked change, or select the changes, first.');
+  pager.lift();
+  ownEdit(() => {
+    const ps = new Set();
+    ms.forEach(m => { ps.add(m.parentNode); (m.tagName === 'INS') === accept ? m.replaceWith(...m.childNodes) : m.remove(); });
+    ps.forEach(p => p.isConnected && p.normalize());
+  });
+}
+function acceptChanges(all) { resolveChanges(true, all); }
+function rejectChanges(all) { resolveChanges(false, all); }
 
 /* ---------- open / save ---------- */
 const MAMMOTH = 'vendor/mammoth.browser.min.js';
@@ -732,6 +906,13 @@ const ribbon = buildRibbon(document.getElementById('ribbon'), [
       { label: 'New comment', icon: '💬', big: true, on: addComment },
       { label: 'Delete all', icon: '🗑', big: true, on: () => { page.querySelectorAll('.cmt').forEach(c => c.replaceWith(...c.childNodes)); changed(); } },
     ] },
+    { name: 'Tracking', items: [
+      { label: 'Track changes', icon: '✎', big: true, id: 'track', title: 'Mark what you insert and delete until it is accepted or rejected', on: () => setTracking(!trackOn) },
+      { label: 'Accept', icon: '✓', big: true, title: 'Accept the change at the cursor, or the changes in the selection', on: () => acceptChanges(false) },
+      { label: 'Reject', icon: '✗', big: true, title: 'Reject the change at the cursor, or the changes in the selection', on: () => rejectChanges(false) },
+      { label: 'Accept all', icon: '✔', big: true, on: () => acceptChanges(true) },
+      { label: 'Reject all', icon: '✘', big: true, on: () => rejectChanges(true) },
+    ] },
   ] },
   { name: 'View', groups: [
     { name: 'Views', items: [
@@ -752,6 +933,7 @@ const ribbon = buildRibbon(document.getElementById('ribbon'), [
 // Show bold/italic/alignment/font of the cursor position in the ribbon.
 function updateState() {
   ['bold', 'italic', 'underline', 'strikeThrough', 'subscript', 'superscript', 'justifyLeft', 'justifyCenter', 'justifyRight', 'justifyFull'].forEach(c => ribbon.el(c)?.classList.toggle('on', document.queryCommandState(c)));
+  ribbon.el('track')?.classList.toggle('on', trackOn);
   const f = ribbon.el('font'), s = ribbon.el('size');
   if (f && document.body.contains(f)) { const v = (document.queryCommandValue('fontName') || '').split(',')[0].replace(/["']/g, ''); if (FONTS.includes(v)) f.value = v; }
   if (s && document.body.contains(s)) { const pt = curFontPt(); if (PTS.includes(pt)) s.value = String(pt); }
@@ -759,7 +941,7 @@ function updateState() {
 document.getElementById('ribbon').addEventListener('tabchange', updateState);
 
 /* ---------- events ---------- */
-page.addEventListener('input', e => { if (/^insertFrom(Paste|Drop)$|^insertHTML$/.test(e.inputType)) pager.scrub(); changed(); });
+page.addEventListener('input', e => { if (/^insertFrom(Paste|Drop)$|^insertHTML$/.test(e.inputType)) pager.scrub(); if (e.inputType === 'historyUndo') nativeRedo++; else if (e.inputType === 'historyRedo') nativeRedo--; else { nativeRedo = 0; ownRedo.length = 0; } changed(); });
 [hdr, ftr].forEach(el => el.addEventListener('input', hfChanged)); // the body's layout does not depend on them
 // Gaps near an edit come out before the browser works out the edit, which it does before beforeinput: Backspace/Delete
 // at a page edge reach real text, and the edit sees only whole text nodes, never a piece a gap split off (normalize
@@ -770,8 +952,10 @@ page.addEventListener('keydown', e => { if (!e.isComposing && (e.key.length === 
 ['compositionstart', 'paste', 'drop'].forEach(t => page.addEventListener(t, stripSel));
 page.addEventListener('beforeinput', e => {
   if (e.inputType.startsWith('history')) { pager.lift(); return repaginate(); } // repaginate: an undo with nothing to undo fires no input
+  const stripped = stripSel();
+  if (trackOn && e.cancelable && trackInput(e)) return e.preventDefault(); // after the strip: the edit sees whole text nodes
   // Text with no key before it (dictation, emoji panel): its insert was worked out against the gaps, so redo it now they're gone.
-  if (stripSel() && e.inputType === 'insertText' && e.cancelable) { e.preventDefault(); document.execCommand('insertText', false, e.data); }
+  if (stripped && e.inputType === 'insertText' && e.cancelable) { e.preventDefault(); document.execCommand('insertText', false, e.data); }
 });
 // The gap takes no caret: a click in it puts the caret on the nearest line above or below.
 page.addEventListener('mousedown', e => {
@@ -824,6 +1008,7 @@ document.addEventListener('keydown', e => {
     return;
   }
   if (e.key === 'Enter') { e.preventDefault(); return pageBreak(); }
+  if ((k === 'z' || k === 'y') && !e.altKey && [page, hdr, ftr].includes(document.activeElement) && ownHistory(k === 'y' || e.shiftKey)) return e.preventDefault();
   if (e.shiftKey && (e.key === '>' || e.key === '.')) { e.preventDefault(); return growFont(1); }
   if (e.shiftKey && (e.key === '<' || e.key === ',')) { e.preventDefault(); return growFont(-1); }
   const map = { s: () => save('docx'), p: () => window.print(), h: () => findReplace(true), f: () => findReplace(false), k: insertLink, e: () => exec('justifyCenter'), l: () => exec('justifyLeft'), r: () => exec('justifyRight'), j: () => exec('justifyFull'), o: openDoc, n: newDoc };
