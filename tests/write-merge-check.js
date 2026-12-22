@@ -364,6 +364,34 @@ window.T = {
     } catch (e) { fails++; console.log(`FAIL print merged PDF — ${e.message.split('\n')[0]}`); }
   });
 
+  await step('each picture stored once', async () => {
+    const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    await ev(`T.recips('three.csv', ${JSON.stringify(THREE)}).then(() => T.open('<p>Dear «First name» <img src="${png}"></p>'))`);
+    await check('merged docx: each picture stored once', `T.zip(() => mergedDocx()).then(async z => { const x = await z.file('word/document.xml').async('string'), ids = [...x.matchAll(/r:embed="(\\w+)"/g)].map(m => m[1]);
+      return [Object.keys(z.files).filter(f => /^word\\/media\\/./.test(f)).length, ids.length, new Set(ids).size, (x.match(/<w:sectPr/g) || []).length]; })`, [1, 3, 1, 3]);
+  });
+
+  await step('a merge locks the page', async () => {
+    await ev(`T.dialogs(); T.open('<p>Dear «First name»,</p>')`);
+    await check('a merge locks the page, once', `(async () => {
+      const p = window.pickFile, d = window.download; let picked = 0, n = 0; window.pickFile = async () => (picked++, new Promise(() => {})); window.download = () => n++;
+      try {
+        const a = mergedDocx(), b = mergedDocx(), during = [page.isContentEditable, hdr.isContentEditable, ftr.isContentEditable];
+        openDoc(); selectRecipients(); newDoc(); const said = T.dialogs();
+        await a; await b;
+        return [during, said, picked, n, page.isContentEditable, hdr.isContentEditable, ftr.isContentEditable, merging];
+      } finally { window.pickFile = p; window.download = d; }
+    })()`, [[false, false, false], Array(3).fill('A merge is running. Try again when it has finished.'), 0, 1, true, true, true, '']);
+  });
+
+  await step('print fallbacks', async () => {
+    await check('print error is shown', `(async () => { const p = window.print; window.print = () => { throw new Error('boom'); }; try { await printMerged(); } finally { window.print = p; } return [T.dialogs(), merging, page.isContentEditable, document.body.classList.contains('mprint')]; })()`,
+      [['Could not print the merged letters: boom'], '', true, false]);
+    await check('no afterprint: done at the next focus', `(async () => { const p = window.print; window.print = () => {}; let done = false; const run = printMerged().then(() => (done = true));
+      try { while (!document.body.classList.contains('mprint')) await T.sleep(10); await T.sleep(100); const before = [done, !!merging]; dispatchEvent(new Event('focus')); await run;
+        return [before, merging, page.isContentEditable, document.getElementById('mergePrint').childElementCount]; } finally { window.print = p; } })()`, [[false, true], '', true, 0]);
+  });
+
   await step('5,000 rows merge', async () => {
     const csv = 'First name,City\r\n' + Array.from({ length: 5000 }, (_, i) => `P${i},C${i}`).join('\r\n') + '\r\n';
     await ev(`T.recips('big.csv', ${JSON.stringify(csv)}).then(() => { load({ html: '<p>Dear «First name»,</p><p>We will see you in <b>«City»</b> soon.</p><p>Regards</p>', header: 'Letterhead' }); return T.settle(); })`);

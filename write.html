@@ -755,6 +755,7 @@ const topOf = n => { while (n && n.parentNode !== page) n = n.parentNode; return
 // Fields from «Name» text in the top-level blocks a through b.
 function chipsBetween(a, b) { for (let x = a; x; x = x.nextSibling) { if (x.nodeType === 1 && !pager.isGap(x)) chipsFromText(x); if (x === b) break; } }
 function insertField(name) {
+  if (mergeBusy()) return;
   if (!mergeData || lastEditable !== page || !savedRange) return; // no fields in the header or footer
   pager.stripAround(savedRange); restoreSel();
   const r = getSelection().getRangeAt(0).cloneRange(), c = chipEl(name);
@@ -769,6 +770,7 @@ function setPreview(on, at = previewAt) {
   updateState();
 }
 async function selectRecipients() {
+  if (mergeBusy()) return;
   const f = await pickFile('.xlsx,.xls,.ods,.csv', 'buffer');
   let d, aoa;
   try {
@@ -794,6 +796,7 @@ const MAMMOTH = 'vendor/mammoth.browser.min.js';
 const DOCXLIB = 'vendor/docx.umd.js';
 
 async function openDoc() {
+  if (mergeBusy()) return;
   const f = await pickFile('.docx,.html,.htm,.txt,.doc,.md,.rtf', 'buffer');
   const name = baseName(f.name);
   try {
@@ -864,6 +867,7 @@ async function docxRevisions(buffer) {
 }
 
 async function newDoc() {
+  if (mergeBusy()) return;
   if (page.innerText.trim() && !(await confirmBox('New document', 'Start a new document? Anything you have not saved to a file will be replaced.', 'New document'))) return;
   load({});
 }
@@ -881,8 +885,9 @@ const plainMarks = f => { document.body.classList.add('plainmarks'); try { retur
 const docxChildren = (root, kit = docxKit()) => plainMarks(() => kit.blocks(root));
 // Word paragraphs from laid-out elements: blocks(root) for the body, lines(el) for the header or footer. Each field is a
 // MERGEFIELD showing «NAME». With rec, one recipient's merged copy: each field is rec's value as plain text, and tracked
-// changes count as accepted (deletions dropped, insertions plain).
-function docxKit(rec) {
+// changes count as accepted (deletions dropped, insertions plain). imgs (a Map) shares one image run per <img> across
+// kits: a merge stores each picture once, not once per recipient.
+function docxKit(rec, imgs) {
   const D = window.docx;
   const hex = c => { const m = String(c).match(/[\d.]+/g); return m && !(m.length === 4 && +m[3] === 0) ? m.slice(0, 3).map(x => Math.round(+x).toString(16).padStart(2, '0')).join('') : undefined; };
   const align = el => ({ center: D.AlignmentType.CENTER, right: D.AlignmentType.RIGHT, justify: D.AlignmentType.JUSTIFIED }[getComputedStyle(el).textAlign]);
@@ -921,8 +926,11 @@ function docxKit(rec) {
     return out;
   }
   function imageRun(img) {
+    if (imgs?.has(img)) return imgs.get(img);
     const m = img.src.match(/^data:image\/(png|jpe?g|gif|bmp);base64,(.*)$/); if (!m) return null;
-    return new D.ImageRun({ data: Uint8Array.from(atob(m[2]), c => c.charCodeAt(0)), transformation: { width: img.offsetWidth || img.naturalWidth, height: img.offsetHeight || img.naturalHeight } });
+    const run = new D.ImageRun({ data: Uint8Array.from(atob(m[2]), c => c.charCodeAt(0)), transformation: { width: img.offsetWidth || img.naturalWidth, height: img.offsetHeight || img.naturalHeight } });
+    imgs?.set(img, run);
+    return run;
   }
   const H = { H1: D.HeadingLevel.HEADING_1, H2: D.HeadingLevel.HEADING_2, H3: D.HeadingLevel.HEADING_3, H4: D.HeadingLevel.HEADING_4 };
   function blocks(root, level = 0, listType = null) {
@@ -980,7 +988,11 @@ function docxDoc(sections) {
 /* ---------- finish & merge ---------- */
 // Finish never touches the page or its autosave: the .docx is built from the laid-out page with each recipient's values
 // put in as text, and print fills #mergePrint, which only print shows.
-let merging = ''; // the progress line while Finish runs
+let merging = '', mergeLock = []; // the progress line while Finish runs; the editables it locked, with their old state
+// While a merge runs the page, header and footer are locked: every copy is made from the same template.
+function mergeStart() { merging = 'Merging…'; mergeLock = [page, hdr, ftr].map(e => [e, e.contentEditable]); mergeLock.forEach(([e]) => (e.contentEditable = 'false')); updateState(); }
+function mergeEnd() { mergeLock.splice(0).forEach(([e, v]) => (e.contentEditable = v)); merging = ''; updateState(); } // safe to call twice
+const mergeBusy = () => !!merging && (say('Finish & merge', 'A merge is running. Try again when it has finished.'), true);
 const showMerge = (done, total) => { merging = `Merging… ${done} of ${total}`; updateState(); };
 const tick = () => new Promise(r => setTimeout(r));
 // Warns once about fields the recipient list lacks: they merge as empty. Fields in deleted text are not merged.
@@ -1006,21 +1018,21 @@ async function mergedCopies(onProgress) {
 async function mergedDocx() {
   const recs = mergeData?.records;
   if (!recs?.length || merging) return;
-  try { await loadScript(DOCXLIB); } catch (err) { return say('Finish & merge', err.message); }
-  mergeWarn(); showMerge(0, recs.length);
+  mergeStart();
   try {
+    try { await loadScript(DOCXLIB); } catch (err) { return say('Finish & merge', err.message); }
+    mergeWarn(); showMerge(0, recs.length);
     paginateNow();
-    const sections = [];
-    // In batches, so the window stays responsive. shortcut: the page is read between batches, so an edit made during a
-    // long merge reaches the later copies; lock the page if that turns out to matter.
+    const sections = [], imgs = new Map();
+    // In batches, so the window stays responsive; the page is locked meanwhile, so every copy reads the same template.
     for (let i = 0; i < recs.length; i += 200) {
       showMerge(i, recs.length); await tick();
-      plainMarks(() => recs.slice(i, i + 200).forEach((rec, k) => { const kit = docxKit(rec); sections.push(docxSection(kit, kit.blocks(page), 1, !(i + k))); }));
+      plainMarks(() => recs.slice(i, i + 200).forEach((rec, k) => { const kit = docxKit(rec, imgs); sections.push(docxSection(kit, kit.blocks(page), 1, !(i + k))); }));
     }
     showMerge(recs.length, recs.length); await tick();
     download(`${docname.value || 'Document'} — merged.docx`, await sharedHeaders(await window.docx.Packer.toBlob(docxDoc(sections))));
   } catch (err) { say('Finish & merge', 'Could not create the merged .docx: ' + err.message); }
-  finally { merging = ''; updateState(); }
+  finally { mergeEnd(); }
 }
 // Every section points at section 1's header and footer parts: two parts, not two per recipient (the library would write
 // one each, and compiling them stalls the window).
@@ -1033,14 +1045,18 @@ async function sharedHeaders(blob) {
 }
 async function printMerged() {
   if (!mergeData?.records.length || merging) return;
-  mergeWarn(); merging = 'Merging…';
+  mergeStart(); mergeWarn();
+  const wait = new AbortController();
+  let timer;
   const box = document.getElementById('mergePrint'), css = document.getElementById('pagecss'), was = css.textContent, [mt, ms] = MARGINS[layout.margin];
   try {
     box.innerHTML = (await mergedCopies(showMerge)).map(h => `<div class="mcopy">${h}</div>`).join('');
     css.textContent = `@page { size: ${layout.size} ${layout.orient}; margin: ${mt}cm ${ms}cm }`; // every page of a copy gets the margins
     document.body.classList.add('mprint');
-    await new Promise(r => { addEventListener('afterprint', r, { once: true }); window.print(); });
-  } finally { document.body.classList.remove('mprint'); box.textContent = ''; css.textContent = was; merging = ''; updateState(); }
+    // Done at afterprint; should a print never send it, at the window's next focus or after a minute.
+    await new Promise(r => { const { signal } = wait; addEventListener('afterprint', r, { signal }); timer = setTimeout(r, 60000); window.print(); addEventListener('focus', r, { signal }); });
+  } catch (err) { say('Finish & merge', 'Could not print the merged letters: ' + err.message); }
+  finally { clearTimeout(timer); wait.abort(); document.body.classList.remove('mprint'); box.textContent = ''; css.textContent = was; mergeEnd(); }
 }
 
 function save(kind) {
