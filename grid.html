@@ -758,6 +758,45 @@ async function customSort() {
   sortRows(c1, start, c2, r2, +r.col, r.order === '1'); // stable sort keeps the "then by" order within ties
   changed();
 }
+// Insert > Summarize (pivot): live SUMIFS/COUNTIFS/AVERAGEIFS summary of the table, on a new sheet.
+// shortcut: label cells are fixed when it runs, so new distinct values need running it again.
+async function summarize(opts) {
+  const [c1, r1, c2, r2] = dataRegion(), src = S();
+  if (r2 - r1 < 2 || !looksHeader(c1, c2, r1)) return say('Summarize', 'Select a table with a header row and at least two rows of data, or click a cell inside it.');
+  const heads = Array.from({ length: c2 - c1 + 1 }, (_, i) => String(valOf(id(c1 + i, r1)) ?? ''));
+  const colVals = i => Array.from({ length: r2 - r1 }, (_, j) => valOf(id(c1 + i - 1, r1 + 1 + j)));
+  if (!opts) {
+    const hs = heads.map((h, i) => [String(i + 1), `${h} (column ${colName(c1 + i)})`]);
+    const r = await ask('Summarize', [{ name: 'rows', label: 'Rows', type: 'select', options: hs }, { name: 'cols', label: 'Columns', type: 'select', options: [['', '(none)'], ...hs] }, { name: 'val', label: 'Values', type: 'select', options: hs, value: String(Math.max(1, ...heads.map((_, i) => i + 1).filter(i => colVals(i).some(v => typeof v === 'number')))) }, { name: 'how', label: 'Combine', type: 'select', options: [['sum', 'Sum'], ['count', 'Count'], ['average', 'Average']], value: heads.some((_, i) => colVals(i + 1).some(v => typeof v === 'number')) ? 'sum' : 'count' }], { ok: 'Summarize' });
+    if (!r) return;
+    opts = { rows: +r.rows, cols: r.cols ? +r.cols : null, values: +r.val, how: r.how };
+  }
+  const { rows, cols, values, how } = opts;
+  const labels = i => [...new Set(colVals(i).filter(v => v !== '' && v != null))].sort((a, b) => (typeof a === 'number') !== (typeof b === 'number') ? (typeof a === 'number' ? -1 : 1) : typeof a === 'number' ? a - b : String(a).localeCompare(String(b), undefined, { sensitivity: 'base' }));
+  const rl = labels(rows), cl = cols ? labels(cols) : [];
+  if (rl.length + 3 > ROWS || cl.length + 3 > COLS) return say('Summarize', 'Too many different values to summarize.');
+  const q = `'${src.name.replace(/'/g, "''")}'!`, rng = i => `${q}$${colName(c1 + i - 1)}$${r1 + 1}:$${colName(c1 + i - 1)}$${r2}`;
+  const V = rng(values), cell = (...pairs) => {
+    const p = pairs.map(([i, ref]) => `,${rng(i)},${ref}`).join('');
+    return how === 'count' ? `=COUNTIFS(${V},"<>"${p})` : pairs.length ? `=${how === 'sum' ? 'SUMIFS' : 'AVERAGEIFS'}(${V}${p})` : `=${how === 'sum' ? 'SUM' : 'AVERAGE'}(${V})`;
+  };
+  snapshot();
+  book.sheets.push(blankSheet(uniqueName('Summary', n => (n > 1 ? ` ${n}` : ''), 1))); useSheet(book.sheets.length - 1);
+  const sh = S(), bold = k => (sh.fmt[k] = { b: true }), tc = cols ? cl.length + 2 : 2, tr = rl.length + 2;
+  sh.cells.A1 = `${{ sum: 'Sum', count: 'Count', average: 'Average' }[how]} of ${heads[values - 1]}`; bold('A1');
+  cl.forEach((v, j) => { sh.cells[id(2 + j, 1)] = String(v); bold(id(2 + j, 1)); });
+  if (cols) { sh.cells[id(tc, 1)] = 'Total'; bold(id(tc, 1)); }
+  sh.cells[id(1, tr)] = 'Total'; bold(id(1, tr));
+  rl.forEach((v, i) => {
+    const r = i + 2, rc = [rows, `$A${r}`]; sh.cells[`A${r}`] = String(v);
+    cl.forEach((_, j) => { sh.cells[id(2 + j, r)] = cell(rc, [cols, `${colName(2 + j)}$1`]); });
+    sh.cells[id(tc, r)] = cell(rc);
+  });
+  cl.forEach((_, j) => { sh.cells[id(2 + j, tr)] = cell([cols, `${colName(2 + j)}$1`]); bold(id(2 + j, tr)); });
+  sh.cells[id(tc, tr)] = cell(); bold(id(tc, tr));
+  if (cols) for (let r = 2; r < tr; r++) bold(id(tc, r));
+  changed();
+}
 function toggleFilter() {
   snapshot();
   if (S().filter) { S().filter = null; return changed(); }
@@ -1270,7 +1309,7 @@ const ribbon = buildRibbon($('ribbon'), [
     ] },
   ] },
   { name: 'Insert', groups: [
-    { name: 'Tables', items: [{ t: 'menu', label: 'Table', icon: '▦', big: true, items: () => [['Blue', '#4472c4'], ['Orange', '#ed7d31'], ['Green', '#70ad47'], ['Gray', '#7f7f7f']].map(([n, c]) => [`${n} table`, () => formatAsTable(c)]) }] },
+    { name: 'Tables', items: [{ label: 'Summarize (pivot)', icon: '∑', big: true, title: 'Summarize a table by one or two columns, on a new sheet', on: () => summarize() }, { t: 'menu', label: 'Table', icon: '▦', big: true, items: () => [['Blue', '#4472c4'], ['Orange', '#ed7d31'], ['Green', '#70ad47'], ['Gray', '#7f7f7f']].map(([n, c]) => [`${n} table`, () => formatAsTable(c)]) }] },
     { name: 'Charts', items: [
       { label: 'Column', icon: '📊', big: true, on: () => addChart('col') },
       { label: 'Bar', icon: '📶', big: true, on: () => addChart('bar') },
