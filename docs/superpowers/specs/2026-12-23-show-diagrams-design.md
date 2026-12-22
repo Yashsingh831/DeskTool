@@ -107,6 +107,70 @@ layout, and it rearranges.
   .pptx writer both draw from that one list, so screen and file match.
 - No Microsoft names in UI text.
 
+## Calls made after the builder check (controller's)
+
+- **Text fit:**
+  - Text wraps on word boundaries. Size is estimated, not measured: a fixed
+    average character width of 0.55 em and a line height of 1.2.
+  - The size is the largest whole point size from 28 down to 8 at which every
+    box's text fits its box. Below 8 pt, text is clipped.
+  - That one pt size is part of the layout result. The screen and the .pptx
+    both use it explicitly, and fit:'shrink' is not used.
+  - The estimate keeps the layout pure (no DOM/font measurement). Screen and
+    file get the same size; the wrap points may differ slightly.
+- **Resize re-runs the layout** in the new box (in reference units of
+  w*5.4*slideRatio() by h*5.4, as charts use).
+  - Cycle and Venn stay true circles, centred and sized to the shorter side.
+  - Process puts boxes in one row and shrinks them. Past 6 items it wraps to
+    a second row, with arrows following the reading order.
+  - List stacks the items, and uses two columns past 8 items.
+- **Rotation:** the whole diagram rotates on screen, like any element. In
+  .pptx each piece is written with the element's rotation added to its own,
+  and its centre is rotated about the element's centre.
+- **Indent:**
+  - One tab or 2 spaces is one level.
+  - The first line is always level 0. A jump of more than one level is
+    clamped to parent level + 1.
+  - Levels deeper than 3 become 3.
+  - Several level-0 lines make several side-by-side trees.
+  - The editor writes indentation back as 2 spaces per level.
+- **Hierarchy layout:** a top-down tidy tree. Leaves are spaced evenly across
+  the width, and each parent is centred over its children. Rows are spaced
+  evenly down the height. Connectors are elbow lines (down, across, down).
+- **Cancel after a fresh insert** removes the new diagram, and no undo step
+  is left.
+- **Pieces in .pptx:**
+  - Boxes are rounded rectangles with their text in them.
+  - Process arrows are right-arrow shapes between boxes.
+  - Cycle arrows are short arc arrows, written as curved-right-arrow shapes
+    or, if pptxgenjs lacks one, as lines with an arrowhead.
+  - Hierarchy connectors are lines with no arrowheads.
+  - Pyramid bands are trapezoids; the top one is a triangle.
+  - Venn circles are ellipses with 50% transparency.
+  - "Right number of shapes" in the checks means the number of pieces.
+  - The SmartArt note is deduped: one entry per file in the existing `left`
+    list.
+- **Colours:**
+  - Accent uses the deck's accent hex. On screen the hex is resolved from
+    the theme, so screen and file match.
+  - Colourful uses CHART_PALETTE by item index (by top-level branch in
+    Hierarchy).
+  - Outline has no fill, an accent border, and text in the deck's text colour.
+  - Text on a filled box is white or near-black, whichever has higher
+    contrast against the fill.
+- **Levels in other layouts:** List, Process, Cycle, Pyramid and Venn use one
+  piece per item, whatever the level. Levels are kept in the data, so
+  switching back to Hierarchy restores the tree.
+  - Venn shows at most 4 circles. Further items are listed below the
+    circles as plain text.
+  - Pyramid has no text floor beyond the global 8 pt.
+- **Integration:**
+  - Add 'diagram' wherever 'chart' is special-cased: elHTML, the text-edit
+    guard, double-click, the format-text guard, cleanEl/deckFromJson,
+    pptxBytes and print.
+  - Ids come from uid().
+  - The builder greps every `'chart'` occurrence and mirrors it.
+
 ## Checks
 
 A new `tests/show-diagram-check.js`, using the same CDP harness style:
