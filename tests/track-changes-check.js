@@ -223,6 +223,18 @@ const restored = () => `T.settle().then(() => [pager.cleanHTML(page) === __befor
     await check('unsupported revision', `(() => { const m = T.dialogs(); return [T.txt(), T.revs(), m.length, /could not be shown/.test(m[0])]; })()`, ['bold text', [], 1, true]);
   });
 
+  await step('moved text once', async () => {
+    await ev(`T.docx('<w:p><w:moveFrom w:id="1" w:author="Ann" w:date="2026-03-04T05:06:00Z"><w:r><w:delText>moved</w:delText></w:r></w:moveFrom><w:r><w:t xml:space="preserve"> stay </w:t></w:r><w:moveTo w:id="2" w:author="Ann" w:date="2026-03-04T05:06:00Z"><w:r><w:t>moved</w:t></w:r></w:moveTo>${rev('ins', 'Bob', '2026-03-05T06:07')}<w:r><w:t>new</w:t></w:r></w:ins></w:p>').then(T.openBytes)`);
+    await check('moved text once', `(() => { const m = T.dialogs(); return [(T.txt().match(/moved/g) || []).length, T.marks(), m.length, /could not be shown/.test(m[0])]; })()`, [1, ['ins:new'], 1, true]);
+    await ev(`T.docx('<w:p><w:moveFrom w:id="1" w:author="Ann" w:date="2026-03-04T05:06:00Z"><w:r><w:delText>moved</w:delText></w:r></w:moveFrom><w:r><w:t xml:space="preserve"> stay </w:t></w:r><w:moveTo w:id="2" w:author="Ann" w:date="2026-03-04T05:06:00Z"><w:r><w:t>moved</w:t></w:r></w:moveTo></w:p>').then(T.openBytes)`);
+    await check('moved text once, no other revisions', `(() => { const m = T.dialogs(); return [T.txt(), T.marks(), m.length]; })()`, [' stay moved', [], 1]);
+  });
+
+  await step('malformed docx', async () => {
+    await ev(`T.open('<p>before</p>', false).then(() => T.docx('<w:p>${rev('ins', 'Ann', '2026-03-04T05:06')}<w:r><w:t>kept</w:t></w:r></w:ins></w:p><w:p><w:r><w:t>after &nope;</w:t></w:r></w:p>')).then(T.openBytes)`);
+    await check('malformed docx', `(() => { const m = T.dialogs(); return [T.txt(), m.length, /^Could not open the file/.test(m[0])]; })()`, ['before', 1, true]);
+  });
+
   await step('no revisions', async () => {
     await ev(`(async () => {
       await loadScript(MAMMOTH); const b = await T.docx('<w:p><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">plain </w:t></w:r><w:hyperlink r:id="rId9"><w:r><w:t>link</w:t></w:r></w:hyperlink></w:p><w:p><w:r><w:t>two</w:t></w:r></w:p>');

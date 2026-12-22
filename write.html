@@ -697,8 +697,10 @@ async function docxRevisions(buffer) {
   const zip = await JSZip.loadAsync(buffer), file = zip.file('word/document.xml');
   if (!file) return same;
   const x = new DOMParser().parseFromString(await file.async('string'), 'application/xml'), revs = [];
+  if (x.getElementsByTagName('parsererror').length) return same; // the original bytes: mammoth reports the error as before
   const els = [...x.getElementsByTagNameNS(W_NS, '*')], kid = (el, name) => [...el.children].find(c => c.localName === name && c.namespaceURI === W_NS);
   const first = (el, name) => kid(el, name) || el.insertBefore(x.createElementNS(W_NS, 'w:' + name), el.firstChild);
+  const moved = els.filter(el => el.localName === 'moveTo'); // mammoth drops moved text: unwrapped, it shows at its new place
   for (const el of els) {
     const k = el.localName;
     if (/Change$|^(moveFrom|moveTo|cellIns|cellDel|cellMerge)$/.test(k)) same.other = true;
@@ -709,8 +711,9 @@ async function docxRevisions(buffer) {
       for (const r of rs) first(first(r, 'rPr'), 'rStyle').setAttributeNS(W_NS, 'w:val', 'DeskRev' + i);
     }
   }
-  if (!revs.length) return same;
-  for (const el of els) if (el.localName === 'delText') { const t = x.createElementNS(W_NS, 'w:t'); t.setAttributeNS('http://www.w3.org/XML/1998/namespace', 'xml:space', 'preserve'); t.textContent = el.textContent; el.replaceWith(t); }
+  if (!revs.length && !moved.length) return same;
+  moved.forEach(el => el.replaceWith(...el.childNodes));
+  for (const v of revs) if (v.tag === 'del') for (const el of [...v.el.getElementsByTagNameNS(W_NS, 'delText')]) { const t = x.createElementNS(W_NS, 'w:t'); t.setAttributeNS('http://www.w3.org/XML/1998/namespace', 'xml:space', 'preserve'); t.textContent = el.textContent; el.replaceWith(t); }
   revs.forEach(v => v.el.replaceWith(...v.el.childNodes));
   zip.file('word/document.xml', new XMLSerializer().serializeToString(x));
   return {
