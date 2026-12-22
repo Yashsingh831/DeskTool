@@ -13,7 +13,7 @@ A new **Mailings** tab in Write (between References and Review) with these butto
 1. **Select recipients** — pick an `.xlsx`, `.xls`, `.ods` or `.csv` file. Desk reads the first sheet; row 1 is the column names, each later non-empty row is one recipient. A status line under the ribbon group shows "42 recipients from Customers.xlsx". Choosing again replaces the list.
 2. **Insert field** — a menu of the column names (disabled until recipients are chosen). Picking one inserts a field chip «First name» at the cursor: a non-editable inline element, grey background, that behaves like one character (select, delete, cut/paste, bold/italic/size apply to it).
 3. **Preview results** — a toggle. On: every chip shows the current recipient's value instead of its name, and ◀ / ▶ buttons with "3 of 42" step through recipients. Off: chips show «names» again. Typing into the document while previewing still edits the template.
-4. **Finish & merge** — makes the merged document: one copy of the template per recipient, separated by page breaks, every field replaced by plain text of that recipient's value. It opens as a **new document** named "<template name> — merged", so the template is never overwritten; the user saves it (.docx) or prints it to PDF with the existing commands. Header and footer fields are merged too.
+4. **Finish & merge** — a menu with **Save merged as .docx** and **Print merged…** (print or PDF). Either builds one copy of the template per recipient, each starting on a new page, every field replaced by plain text of that recipient's value. The merged copy is never put into the editor, so the template (and its autosave) is never touched. The user checks letters with Preview before finishing. (Changed after the builder check — see Calls.)
 
 ## Rules
 
@@ -53,10 +53,20 @@ The template must never be overwritten by a merge. No silent wrong output: missi
 - Rejected: merge straight to PDF/print without a document — the user can't check or fix one letter.
 - Rejected: emails — would need a mail account connection; the user chose letters only.
 
+## Calls made after the builder check (controller's)
+
+- **Where the merged result goes:** Write holds one document per window with one autosave slot, so replacing the page with the merged copy would overwrite the template's only saved copy. Finish therefore writes straight to a .docx download or to print/PDF; nothing merged enters the editor. Checking happens in Preview.
+- **Header and footer:** fields are not supported there. Insert field is disabled while the cursor is in the header or footer. (One header per document can't show different people on different pages.)
+- **Layout of copies:** in .docx each recipient is its own section (new page, page numbers restart at 1, same header/footer and page setup as the template). In print, each copy starts with a forced page break and is laid out by print CSS in a print-only container, without Write's live pagination, so 10,000 copies don't freeze the page.
+- **Reopening a .docx:** the builder verifies with a file Desk itself saved that mammoth gives back the «Name» text. Whatever reaches the page, any text «Name» (in one text node or split across adjacent runs of one paragraph) becomes a chip. If a real Word file loses a field, it opens as plain text — accepted.
+- **Chips with formatting or inside tracked changes:** a chip saves as a MERGEFIELD carrying the chip's bold/italic/underline/size/colour where the library allows. Inside a tracked insertion or deletion it saves as plain «Name» text in that run (reopen still makes a chip).
+- **Preview:** display only. Saving, autosave and Finish always use field names, never previewed values. Pages may reflow while stepping through recipients. Printing the template normally while preview is on prints what is shown.
+- **Where chips can go:** anywhere in the body, including lists and tables.
+
 ## Left to the builder
 
 Chip element markup and CSS; where the recipient status line sits; exact batching size; how preview swaps text (e.g. CSS content vs text swap) as long as saving never captures preview values.
 
 ## Checks
 
-A new `tests/write-merge-check.js` (CDP, like the other Write checks): select a CSV and an .xlsx; insert fields; preview steps; Finish gives N pages with right values and the template unchanged; header/footer fields; missing-field warning; empty-row skip; duplicate/empty headers; markup in values stays text; .docx save contains MERGEFIELD and reopen gives chips; autosave keeps chips not data; 5,000 rows merge without freezing; existing Write checks still pass.
+A new `tests/write-merge-check.js` (CDP, like the other Write checks): select a CSV and an .xlsx; insert fields; preview steps; Finish gives N pages with right values and the template unchanged; fields refused in header/footer; each recipient its own .docx section; missing-field warning; empty-row skip; duplicate/empty headers; markup in values stays text; .docx save contains MERGEFIELD and reopen gives chips; autosave keeps chips not data; 5,000 rows merge without freezing; existing Write checks still pass.
