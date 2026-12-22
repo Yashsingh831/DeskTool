@@ -8,7 +8,7 @@
   "scripts": {
     "vendor": "node vendor.js",
     "start": "npm run vendor && electron .",
-    "test": "node formula.test.js",
+    "test": "node formula.test.js && node diagram.test.js",
     "dist": "npm run vendor && electron-builder --win nsis"
   },
   "devDependencies": {
@@ -35,6 +35,7 @@
       "pager.js",
       "common.css",
       "formula.js",
+      "diagram.js",
       "xlsxcharts.js",
       "vendor/**",
       "icons/*.png"
