@@ -95,3 +95,11 @@ Fields per type follow Word's source dialog and its bibliography XML (`b:Title`,
 ## Left to the builder
 
 Exact dialog layout within the house `ask()` dialog style; tag generation details; how markers survive mammoth; the per-style pattern tables; which published examples form the tests (at least: each style × book, journal article, web site, plus 1/2/3/many authors, corporate, no author, no date, same-author-same-year).
+
+## Calls made after the builder check
+
+- **Bibliography lists every source in the document** (not only cited ones), as Word's BIBLIOGRAPHY field does, so Word's Update gives the same list. Placeholders stay out. Numbered styles number cited sources in order of first citation, then uncited ones after them in the style's sort order. (Replaces "listing every cited source" above.)
+- **Style changes, renumbering and bibliography refreshes are not tracked**, even with Track Changes on: they are field updates, as in Word. Inserting or deleting a citation is tracked.
+- **Source edits in Manage sources are not on the undo stack** (Word's aren't either). A citation whose source is missing — restored by undo after its source was deleted, or opened from a file — shows its tag like a placeholder; Insert citation › Add new source with that tag reconnects it.
+- **Word style names:** on save, `SelectedStyle`/`StyleName` name the Word style of the same family (the builder takes the exact values from the Word samples); on open, any edition of a family (APA 6th or 7th, MLA 7th or 9th, Chicago 16th or 17th, Turabian 6th or 9th) maps to Desk's current edition of it. An unknown style opens in APA, and its original `SelectedStyle` is written back unchanged on save until the user picks a style.
+- **One branch, merged after both stages**, so the Style menu always lists all 12.
