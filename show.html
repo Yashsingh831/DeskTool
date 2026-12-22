@@ -409,7 +409,7 @@ async function editChart(id) {
 /* ---------- video and audio ---------- */
 // Bytes live in IndexedDB (id -> Blob); the deck holds only the id and a small JPEG poster, so autosave and undo stay light.
 const MEDIA = { video: 'Video', audio: 'Audio' };
-const MEDIA_MAX = 200 * 2 ** 20; // per clip: .pptx and .show.json saves hold the bytes in memory as base64
+let MEDIA_MAX = 200 * 2 ** 20; // per clip: .pptx and .show.json saves hold the bytes in memory as base64. `let` only so the check script can lower it.
 const SPEAKER = '<svg viewBox="0 0 24 24" role="img" aria-label="Audio"><path d="M3 9v6h4l5 4V5L7 9z" fill="currentColor"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
 let mediaDb;
 function mediaStore(mode, fn) {
@@ -437,13 +437,16 @@ function probeMedia(kind, blob) {
     m.muted = true; m.preload = 'auto'; m.onloadeddata = () => done(true); m.onerror = () => done(false); m.src = url;
   });
 }
+// A JPEG poster at most 480 px wide, from a loaded <video> or <img>.
 function frameOf(v) {
-  if (!v?.videoWidth) return null;
-  const k = Math.min(1, 480 / v.videoWidth), c = Object.assign(document.createElement('canvas'), { width: Math.round(v.videoWidth * k), height: Math.round(v.videoHeight * k) });
+  const w = v?.videoWidth || v?.naturalWidth, h = v?.videoHeight || v?.naturalHeight;
+  if (!w) return null;
+  const k = Math.min(1, 480 / w), c = Object.assign(document.createElement('canvas'), { width: Math.round(w * k), height: Math.round(h * k) });
   c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
   return c.toDataURL('image/jpeg', 0.7);
 }
 const posterOf = async blob => frameOf(await probeMedia('video', blob));
+const loadImg = async src => { const img = new Image(); img.src = src; await img.decode(); return img; };
 async function insertMedia(kind, file) {
   const { name = '', blob } = file || {}, what = name || 'This file';
   if (!blob) return null;
@@ -561,6 +564,25 @@ const hex6 = c => { if (!c) return undefined; if (c.startsWith('#')) return c.sl
 
 async function savePptx() {
   try { await loadScript(PPTXGEN); } catch (err) { return say('Save', err.message + '\nYou can still save as a Show file or PDF.'); }
+  const left = [], bytes = await pptxBytes(left);
+  download((docname.value || 'Presentation') + '.pptx', bytes, 'application/vnd.openxmlformats-officedocument.presentationml.presentation');
+  $('saved').textContent = 'Saved to Downloads';
+  if (left.length) say('Save', 'Saved, but some parts could not go into the .pptx:\n' + left.map(x => '• ' + x).join('\n'));
+}
+const PPTX_CHARTS = { col: ['bar', { barDir: 'col' }], stacked: ['bar', { barDir: 'col', barGrouping: 'stacked' }], bar: ['bar', { barDir: 'bar' }], line: ['line'], area: ['area'], scatter: ['scatter'], pie: ['pie'], doughnut: ['doughnut'] };
+const PPTX_PALETTE = Array.from({ length: CHART_MAX.rows }, (_, i) => CHART_PALETTE[i % CHART_PALETTE.length].slice(1)); // pie colours go per category
+// pptxgenjs data: one entry per series; scatter puts the X values first (categories that aren't numbers become 1, 2, 3...).
+function pptxChartData(c) {
+  const cats = c.cats.length ? c.cats : [''], series = c.series.length ? c.series : [{ name: 'Series 1', vals: [] }]; // shortcut: an empty chart is saved with one blank point, as pptxgenjs needs data
+  const rows = series.map(s => ({ name: s.name, labels: cats, values: cats.map((_, i) => s.vals[i] ?? 0) }));
+  return c.type === 'scatter' ? [{ name: 'X', values: cats.map((x, i) => (Number.isFinite(+x) && x !== '' ? +x : i + 1)) }, ...rows] : rows;
+}
+const blobDataUrl = b => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(r.error); r.readAsDataURL(b); });
+// pptxgenjs stores every media cover as .png: re-encode so the bytes match the name.
+const pngOf = async (src, size) => { const img = await loadImg(src), c = Object.assign(document.createElement('canvas'), { width: size || img.naturalWidth, height: size || img.naturalHeight }); c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); return c.toDataURL('image/png'); };
+// Builds the .pptx without downloading it. Anything it can't write is named in `left`.
+async function pptxBytes(left = []) {
+  await loadScript(PPTXGEN);
   stopEditing();
   const p = new PptxGenJS(); p.layout = 'LAYOUT_WIDE'; p.title = docname.value;
   const W = 13.333, H = 7.5, [bgc, fgc, acc] = THEME_COLORS[deck.theme] || THEME_COLORS.office;
@@ -574,7 +596,20 @@ async function savePptx() {
     for (const e of s.els) {
       const pos = { x: (e.x / 100) * W, y: (e.y / 100) * H, w: (e.w / 100) * W, h: (e.h / 100) * H, rotate: e.rot || 0 };
       if (e.type === 'image') { sl.addImage({ data: e.src, ...pos }); continue; }
-      if (e.type === 'chart' || MEDIA[e.type]) continue; // shortcut: charts, video and audio are not written to .pptx yet
+      if (e.type === 'chart') {
+        const [kind, extra] = PPTX_CHARTS[e.chart.type] || PPTX_CHARTS.col;
+        if (/^(pie|doughnut)$/.test(e.chart.type) && e.chart.series.length > 1) left.push(`chart "${e.chart.title}": series after the first (a ${e.chart.type} chart file holds one)`);
+        sl.addChart(p.ChartType[kind], pptxChartData(e.chart), { ...pos, rotate: undefined, ...extra, title: e.chart.title || undefined, showTitle: !!e.chart.title, showLegend: e.chart.series.length > 1 || /^(pie|doughnut)$/.test(e.chart.type), legendPos: 'r', chartColors: PPTX_PALETTE });
+        continue;
+      }
+      if (MEDIA[e.type]) {
+        const b = await mediaGet(e.media);
+        if (!b) { left.push(`${MEDIA[e.type].toLowerCase()} "${e.name}" (its media is missing on this computer)`); continue; }
+        const ext = /\.(\w{1,5})$/.exec(e.name || '')?.[1].toLowerCase() || (e.mime || '').split('/')[1]?.replace(/\W/g, '') || 'mp4';
+        const cover = e.type === 'audio' ? await pngOf('data:image/svg+xml;base64,' + btoa(SPEAKER.replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" ').replace(/currentColor/g, '#' + acc)), 96) : e.poster && (await pngOf(e.poster).catch(() => undefined));
+        sl.addMedia({ ...pos, type: e.type, data: await blobDataUrl(b), extn: ext, cover, objectName: e.name || undefined });
+        continue;
+      }
       const d = host.querySelector(`.el[data-id="${e.id}"]`), txt = d.querySelector('.txt');
       const runs = txt ? textRuns(txt) : [];
       const base = { ...pos, valign: e.va === 'middle' || e.type === 'shape' ? 'middle' : e.va === 'bottom' ? 'bottom' : 'top', margin: 4, fit: 'shrink' };
@@ -588,8 +623,17 @@ async function savePptx() {
     if (s.notes) sl.addNotes(s.notes);
   }
   host.remove();
-  await p.writeFile({ fileName: (docname.value || 'Presentation') + '.pptx' });
-  $('saved').textContent = 'Saved to Downloads';
+  const bytes = await p.write({ outputType: 'uint8array' });
+  if (!deck.slides.some(s => s.els.some(e => e.type === 'audio'))) return bytes;
+  // pptxgenjs writes audio as <a:videoFile>: point each link to an audio relationship at <a:audioFile> instead.
+  await loadScript(JSZIPLIB);
+  const z = await JSZip.loadAsync(bytes);
+  for (const f of z.file(/^ppt\/slides\/slide\d+\.xml$/)) {
+    const rels = (await z.file(f.name.replace('slides/', 'slides/_rels/') + '.rels')?.async('string')) || '';
+    const audio = new Set([...rels.matchAll(/Id="(rId\d+)" Type="[^"]*\/relationships\/audio"/g)].map(m => m[1]));
+    if (audio.size) z.file(f.name, (await f.async('string')).replace(/<a:videoFile r:link="(rId\d+)"\/>/g, (m, id) => (audio.has(id) ? `<a:audioFile r:link="${id}"/>` : m)));
+  }
+  return z.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
 }
 // Converts a rendered text box into pptxgenjs text runs (one paragraph per block / list item).
 function textRuns(root) {
@@ -630,22 +674,42 @@ function textRuns(root) {
   return out.filter(r => r.text !== '' || r.options.breakLine || out.length === 1);
 }
 
-// Basic .pptx import: text boxes, placeholders, pictures, simple shapes, solid backgrounds and notes.
+// What a chart part holds, as a Show chart: the first plot and its cached numbers. Anything it can't keep goes to skip().
+function pptxChart(doc, skip) {
+  const kid = (n, tag) => n && [...n.children].find(c => c.tagName === tag), val = (n, tag) => n.getElementsByTagName(tag)[0]?.getAttribute('val');
+  const plots = [...(doc.getElementsByTagName('c:plotArea')[0]?.children || [])].filter(n => /Chart$/.test(n.localName)), kind = n => n.localName.replace(/Chart$/, '');
+  const [first, ...rest] = plots, simple = { lineChart: 'line', areaChart: 'area', scatterChart: 'scatter', pieChart: 'pie', doughnutChart: 'doughnut' };
+  if (first?.localName !== 'barChart' && !simple[first?.localName]) { skip(`a ${first ? kind(first) : 'unknown'} chart (this kind of chart can't be opened)`); return null; }
+  rest.forEach(n => skip(`the ${kind(n)} part of a combined chart (only the ${kind(first)} part was kept)`));
+  const type = simple[first.localName] || (val(first, 'c:barDir') === 'bar' ? 'bar' : /stacked/i.test(val(first, 'c:grouping') || '') ? 'stacked' : 'col');
+  const pts = n => { const out = []; for (const p of n?.getElementsByTagName('c:pt') || []) { const i = +p.getAttribute('idx') || 0; if (i <= CHART_MAX.rows) out[i] = p.getElementsByTagName('c:v')[0]?.textContent ?? ''; } return out; }; // a file's idx can be huge: one past the cap is enough to tell
+  const text = n => (n ? [...n.getElementsByTagName('a:t')].map(t => t.textContent).join('') || [...n.getElementsByTagName('c:v')].map(t => t.textContent).join('') : '');
+  const sers = [...first.children].filter(n => n.tagName === 'c:ser');
+  const series = sers.map((s, i) => ({ name: text(kid(s, 'c:tx')) || `Series ${i + 1}`, vals: pts(kid(s, 'c:val') || kid(s, 'c:yVal')) }));
+  const catLists = sers.map(s => pts(kid(s, 'c:cat') || kid(s, 'c:xVal'))), cats = catLists.reduce((a, b) => (b.length > a.length ? b : a), []);
+  const n = Math.max(cats.length, ...series.map(s => s.vals.length), 0);
+  if (!n) skip('a chart with no data in the file (opened empty)');
+  if (n > CHART_MAX.rows || series.length > CHART_MAX.series) skip(`chart data past ${CHART_MAX.rows} categories or ${CHART_MAX.series} series`);
+  return normChart({ type, title: text(kid(kid(doc.getElementsByTagName('c:chart')[0], 'c:title'), 'c:tx')), cats: Array.from({ length: Math.min(n, CHART_MAX.rows) }, (_, i) => cats[i] ?? (cats.length ? '' : String(i + 1))), series });
+}
+const MEDIA_MIME = { mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm', ogv: 'video/ogg', wmv: 'video/x-ms-wmv', avi: 'video/x-msvideo', mpg: 'video/mpeg', mpeg: 'video/mpeg', mp3: 'audio/mpeg', m4a: 'audio/mp4', wav: 'audio/wav', ogg: 'audio/ogg', oga: 'audio/ogg', wma: 'audio/x-ms-wma', aac: 'audio/aac' };
+// Basic .pptx import: text boxes, placeholders, pictures, simple shapes, solid backgrounds, notes, charts, video and audio.
+// The deck comes back with `skipped`: what was left out, one line each.
 async function openPptx(buffer, name) {
   await loadScript(JSZIPLIB);
   const zip = await JSZip.loadAsync(buffer);
   const read = p => zip.file(p)?.async('string');
   const parse = s => new DOMParser().parseFromString(s, 'application/xml');
-  const rels = async p => { const dir = p.replace(/[^/]+$/, ''), rp = dir + '_rels/' + p.split('/').pop() + '.rels', x = await read(rp); const m = {}; if (x) parse(x).querySelectorAll('Relationship').forEach(r => { const t = r.getAttribute('Target'); m[r.getAttribute('Id')] = { type: r.getAttribute('Type'), target: t.startsWith('/') ? t.slice(1) : new URL(t, 'http://x/' + dir).pathname.slice(1) }; }); return m; };
+  const rels = async p => { const dir = p.replace(/[^/]+$/, ''), rp = dir + '_rels/' + p.split('/').pop() + '.rels', x = await read(rp); const m = {}; if (x) parse(x).querySelectorAll('Relationship').forEach(r => { const t = r.getAttribute('Target'); m[r.getAttribute('Id')] = { type: r.getAttribute('Type'), ext: r.getAttribute('TargetMode') === 'External', target: r.getAttribute('TargetMode') === 'External' ? t : t.startsWith('/') ? t.slice(1) : new URL(t, 'http://x/' + dir).pathname.slice(1) }; }); return m; };
   const pres = parse(await read('ppt/presentation.xml'));
   const sz = pres.getElementsByTagName('p:sldSz')[0];
   const CX = +(sz?.getAttribute('cx') || 12192000), CY = +(sz?.getAttribute('cy') || 6858000);
   const presRels = await rels('ppt/presentation.xml');
   const ids = [...pres.getElementsByTagName('p:sldId')].map(n => n.getAttribute('r:id'));
-  const xfrm = sp => { const x = sp.getElementsByTagName('a:xfrm')[0]; if (!x) return null; const off = x.getElementsByTagName('a:off')[0], ext = x.getElementsByTagName('a:ext')[0]; return off && ext ? { x: (+off.getAttribute('x') / CX) * 100, y: (+off.getAttribute('y') / CY) * 100, w: (+ext.getAttribute('cx') / CX) * 100, h: (+ext.getAttribute('cy') / CY) * 100, rot: x.getAttribute('rot') ? Math.round(+x.getAttribute('rot') / 60000) : 0 } : null; };
+  const xfrm = sp => { const x = sp.getElementsByTagName('a:xfrm')[0] || sp.getElementsByTagName('p:xfrm')[0]; if (!x) return null; const off = x.getElementsByTagName('a:off')[0], ext = x.getElementsByTagName('a:ext')[0]; return off && ext ? { x: (+off.getAttribute('x') / CX) * 100, y: (+off.getAttribute('y') / CY) * 100, w: (+ext.getAttribute('cx') / CX) * 100, h: (+ext.getAttribute('cy') / CY) * 100, rot: x.getAttribute('rot') ? Math.round(+x.getAttribute('rot') / 60000) : 0 } : null; };
   const phOf = sp => { const ph = sp.getElementsByTagName('p:ph')[0]; return ph ? { type: ph.getAttribute('type') || 'body', idx: ph.getAttribute('idx') || '' } : null; };
-  const color = n => n?.getElementsByTagName('a:srgbClr')[0]?.getAttribute('val');
-  const slides = [];
+  const color = n => { const v = n?.getElementsByTagName('a:srgbClr')[0]?.getAttribute('val'); return /^[0-9a-f]{6}$/i.test(v || '') ? v : undefined; }; // reaches style="..."
+  const slides = [], skipped = [];
   for (const rid of ids) {
     const path = presRels[rid]?.target; if (!path) continue;
     const doc = parse(await read(path)), sRels = await rels(path);
@@ -656,7 +720,7 @@ async function openPptx(buffer, name) {
       const lRels = await rels(layoutPath), masterPath = Object.values(lRels).find(r => r.type.endsWith('/slideMaster'))?.target;
       for (const p of [masterPath, layoutPath]) { if (!p) continue; const x = parse(await read(p)); [...x.getElementsByTagName('p:sp')].forEach(sp => { const ph = phOf(sp), pos = xfrm(sp); if (ph && pos) { phPos[ph.type] = pos; if (ph.idx) phPos['idx' + ph.idx] = pos; } }); }
     }
-    const s = { ...newSlide('blank'), layout: 'blank' };
+    const s = { ...newSlide('blank'), layout: 'blank' }, skip = what => skipped.push(`Slide ${slides.length + 1}: ${what}`);
     const bg = doc.getElementsByTagName('p:bg')[0]; if (bg && color(bg)) s.bg = '#' + color(bg);
     for (const sp of doc.getElementsByTagName('p:spTree')[0]?.children || []) {
       if (sp.tagName === 'p:sp') {
@@ -685,6 +749,31 @@ async function openPptx(buffer, name) {
         const shape = Object.entries(PPTX_SHAPES).find(([, v]) => v === prst)?.[0];
         if (!ph && shape && (fill || prst !== 'rect')) s.els.push({ id: uid(), type: 'shape', shape, ...pos, fill: fill ? '#' + fill : undefined, html });
         else if (html || ph) s.els.push({ id: uid(), type: 'text', role, ...pos, html, fill: !ph && fill ? '#' + fill : undefined });
+      } else if (sp.tagName === 'p:graphicFrame') {
+        const rid = sp.getElementsByTagName('c:chart')[0]?.getAttribute('r:id'), part = sRels[rid]?.target, pos = xfrm(sp);
+        if (!rid || !pos) continue; // tables and other frames: not read yet
+        if (!part || !zip.file(part)) { skip('a chart whose data is missing from the file'); continue; }
+        const chart = pptxChart(parse(await read(part)), skip);
+        if (chart) s.els.push({ id: uid(), type: 'chart', chart, ...pos });
+      } else if (sp.tagName === 'p:pic' && [...(sp.getElementsByTagName('p:nvPr')[0]?.children || [])].some(c => c.tagName === 'a:videoFile' || c.tagName === 'a:audioFile')) {
+        // A clip is a p:pic too: it must not also open as a picture. Its a:blip picture becomes the poster.
+        const kind = sp.getElementsByTagName('a:audioFile')[0] ? 'audio' : 'video', link = sp.getElementsByTagName(`a:${kind}File`)[0].getAttribute('r:link');
+        const rel = sRels[sp.getElementsByTagName('p14:media')[0]?.getAttribute('r:embed')] || sRels[link], pos = xfrm(sp) || { x: 10, y: 10, w: 40, h: 40 };
+        const file = rel && !rel.ext && zip.file(rel.target), fname = (rel?.target || '').split('/').pop() || sp.getElementsByTagName('p:cNvPr')[0]?.getAttribute('name') || MEDIA[kind];
+        const what = `${MEDIA[kind].toLowerCase()} "${fname}"`;
+        if (rel?.ext) { skip(`${what} (linked to a file outside the presentation)`); continue; }
+        if (!file) { skip(`${what} (its file is missing)`); continue; }
+        if ((file._data?.uncompressedSize ?? 0) > MEDIA_MAX) { skip(`${what} (larger than 200 MB)`); continue; } // shortcut: JSZip's own record of the size, read before unpacking
+        const bytes = await file.async('uint8array');
+        if (bytes.length > MEDIA_MAX) { skip(`${what} (larger than 200 MB)`); continue; }
+        const ext = fname.split('.').pop().toLowerCase(), mime = MEDIA_MIME[ext]?.startsWith(kind) ? MEDIA_MIME[ext] : `${kind}/${/^\w+$/.test(ext) ? ext : 'unknown'}`, blob = new Blob([bytes], { type: mime });
+        let poster;
+        if (kind === 'video') {
+          const pic = zip.file(sRels[sp.getElementsByTagName('a:blip')[0]?.getAttribute('r:embed')]?.target || '\0'), url = pic && URL.createObjectURL(await pic.async('blob'));
+          poster = (url && (await loadImg(url).then(frameOf, () => null))) || (await posterOf(blob)) || undefined;
+          if (url) URL.revokeObjectURL(url);
+        }
+        s.els.push({ id: uid(), type: kind, media: await mediaPut(blob), mime, name: fname, poster, ...pos });
       } else if (sp.tagName === 'p:pic') {
         const emb = sp.getElementsByTagName('a:blip')[0]?.getAttribute('r:embed'), media = sRels[emb]?.target, pos = xfrm(sp);
         if (!media || !pos || !zip.file(media)) continue;
@@ -695,10 +784,12 @@ async function openPptx(buffer, name) {
     if (s.els.some(e => e.role === 'title') && s.els.filter(e => e.role).length <= 2) s.layout = s.els.some(e => e.role === 'subtitle') ? 'title' : 'content';
     const notesPath = Object.values(sRels).find(r => r.type.endsWith('/notesSlide'))?.target;
     if (notesPath) { const nd = parse(await read(notesPath)); s.notes = [...nd.getElementsByTagName('p:sp')].filter(sp => phOf(sp)?.type === 'body').map(sp => [...sp.getElementsByTagName('a:t')].map(t => t.textContent).join(' ')).join('\n'); }
+    // Same checks as a .show.json open; clips keep the id and type of the bytes just stored.
+    s.els = s.els.map(e => (MEDIA[e.type] ? { ...cleanEl(e), media: e.media, mime: e.mime } : cleanEl(e))).filter(e => e.type !== 'image' || e.src);
     slides.push(s);
   }
   if (!slides.length) throw new Error('No slides found.');
-  return { name, theme: 'office', slides };
+  return { name, theme: 'office', slides, skipped };
 }
 
 // Everything from a file that reaches an HTML attribute is checked: numbers, known words, #hex colours, base64 data URLs.
@@ -750,7 +841,11 @@ async function openDeck() {
   const f = await pickFile('.pptx,.json', 'buffer');
   try {
     let d;
-    if (/\.pptx$/i.test(f.name)) d = await openPptx(f.buffer, baseName(f.name));
+    if (/\.pptx$/i.test(f.name)) {
+      d = await openPptx(f.buffer, baseName(f.name));
+      if (d.skipped.length) say('Open', 'Some parts of this file could not be opened:\n' + d.skipped.map(x => '• ' + x).join('\n'));
+      delete d.skipped;
+    }
     else {
       d = deckFromJson(new TextDecoder().decode(f.buffer));
       d.name = baseName(f.name);

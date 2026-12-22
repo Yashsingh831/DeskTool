@@ -260,6 +260,132 @@ const mediaChecks = async () => {
   });
 };
 
+// An ordinary 2-slide deck, and the slide XML the code before charts and media went into .pptx (commit 39b6d6d) saved for it.
+const PLAIN = `{ name: 'Plain', theme: 'office', slides: [
+  { id: 's1', layout: 'title', notes: 'First notes', transition: '', bg: '', bgImg: '', hidden: false, els: [
+    { id: 'a1', type: 'text', role: 'title', x: 8, y: 26, w: 84, h: 24, va: 'bottom', html: 'Hello <b>world</b>' },
+    { id: 'a2', type: 'text', role: 'subtitle', x: 15, y: 53, w: 70, h: 14, html: 'A plain deck' } ] },
+  { id: 's2', layout: 'content', notes: '', transition: 'fade', bg: '#f2f2f2', bgImg: '', hidden: false, els: [
+    { id: 'b1', type: 'text', role: 'title', x: 5, y: 5, w: 90, h: 15, va: 'middle', html: 'Second' },
+    { id: 'b2', type: 'text', role: 'body', x: 5, y: 23, w: 44, h: 70, html: '<ul><li>One</li><li><i>Two</i></li></ul>' },
+    { id: 'b3', type: 'shape', shape: 'rounded', x: 55, y: 25, w: 30, h: 20, fill: '#4472c4', html: 'Box' },
+    { id: 'b4', type: 'image', x: 55, y: 55, w: 20, h: 20, src: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==' } ] } ] }`;
+const PLAIN_XML = ["<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n<p:sld xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"><p:cSld name=\"Slide 1\"><p:bg><p:bgPr><a:solidFill><a:srgbClr val=\"FFFFFF\"/></a:solidFill></p:bgPr></p:bg><p:spTree><p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/><a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"0\" cy=\"0\"/></a:xfrm></p:grpSpPr><p:sp><p:nvSpPr><p:cNvPr id=\"2\" name=\"Text 0\"></p:cNvPr><p:cNvSpPr/><p:nvPr></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x=\"975336\" y=\"1783080\"/><a:ext cx=\"10241024\" cy=\"1645920\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst></a:avLst></a:prstGeom><a:noFill/><a:ln></a:ln></p:spPr><p:txBody><a:bodyPr wrap=\"square\" lIns=\"50800\" tIns=\"50800\" rIns=\"50800\" bIns=\"50800\" rtlCol=\"0\" anchor=\"b\"><a:normAutofit/></a:bodyPr><a:lstStyle/><a:p><a:pPr algn=\"ctr\" indent=\"0\" marL=\"0\"><a:buNone/></a:pPr><a:r><a:rPr lang=\"en-US\" sz=\"5400\" b=\"1\" dirty=\"0\"><a:solidFill><a:srgbClr val=\"B7472A\"/></a:solidFill><a:latin typeface=\"Segoe UI Semibold\" pitchFamily=\"34\" charset=\"0\"/><a:ea typeface=\"Segoe UI Semibold\" pitchFamily=\"34\" charset=\"-122\"/><a:cs typeface=\"Segoe UI Semibold\" pitchFamily=\"34\" charset=\"-120\"/></a:rPr><a:t>Hello </a:t></a:r><a:pPr indent=\"0\" marL=\"0\"><a:buNone/></a:pPr><a:r><a:rPr lang=\"en-US\" sz=\"5400\" b=\"1\" dirty=\"0\"><a:solidFill><a:srgbClr val=\"B7472A\"/></a:solidFill><a:latin typeface=\"Segoe UI Semibold\" pitchFamily=\"34\" charset=\"0\"/><a:ea typeface=\"Segoe UI Semibold\" pitchFamily=\"34\" charset=\"-122\"/><a:cs typeface=\"Segoe UI Semibold\" pitchFamily=\"34\" charset=\"-120\"/></a:rPr><a:t>world</a:t></a:r><a:endParaRPr lang=\"en-US\" sz=\"5400\" dirty=\"0\"/></a:p></p:txBody></p:sp><p:sp><p:nvSpPr><p:cNvPr id=\"3\" name=\"Text 1\"></p:cNvPr><p:cNvSpPr/><p:nvPr></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x=\"1828754\" y=\"3634740\"/><a:ext cx=\"8534187\" cy=\"960120\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst></a:avLst></a:prstGeom><a:noFill/><a:ln></a:ln></p:spPr><p:txBody><a:bodyPr wrap=\"square\" lIns=\"50800\" tIns=\"50800\" rIns=\"50800\" bIns=\"50800\" rtlCol=\"0\" anchor=\"t\"><a:normAutofit/></a:bodyPr><a:lstStyle/><a:p><a:pPr algn=\"ctr\" indent=\"0\" marL=\"0\"><a:buNone/></a:pPr><a:r><a:rPr lang=\"en-US\" sz=\"2200\" dirty=\"0\"><a:solidFill><a:srgbClr val=\"262626\"/></a:solidFill><a:latin typeface=\"Segoe UI\" pitchFamily=\"34\" charset=\"0\"/><a:ea typeface=\"Segoe UI\" pitchFamily=\"34\" charset=\"-122\"/><a:cs typeface=\"Segoe UI\" pitchFamily=\"34\" charset=\"-120\"/></a:rPr><a:t>A plain deck</a:t></a:r><a:endParaRPr lang=\"en-US\" sz=\"2200\" dirty=\"0\"/></a:p></p:txBody></p:sp></p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>","<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n<p:sld xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"><p:cSld name=\"Slide 2\"><p:bg><p:bgPr><a:solidFill><a:srgbClr val=\"F2F2F2\"/></a:solidFill></p:bgPr></p:bg><p:spTree><p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/><a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"0\" cy=\"0\"/></a:xfrm></p:grpSpPr><p:sp><p:nvSpPr><p:cNvPr id=\"2\" name=\"Text 0\"></p:cNvPr><p:cNvSpPr/><p:nvPr></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x=\"609585\" y=\"342900\"/><a:ext cx=\"10972526\" cy=\"1028700\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst></a:avLst></a:prstGeom><a:noFill/><a:ln></a:ln></p:spPr><p:txBody><a:bodyPr wrap=\"square\" lIns=\"50800\" tIns=\"50800\" rIns=\"50800\" bIns=\"50800\" rtlCol=\"0\" anchor=\"ctr\"><a:normAutofit/></a:bodyPr><a:lstStyle/><a:p><a:pPr algn=\"l\" indent=\"0\" marL=\"0\"><a:buNone/></a:pPr><a:r><a:rPr lang=\"en-US\" sz=\"4000\" b=\"1\" dirty=\"0\"><a:solidFill><a:srgbClr val=\"B7472A\"/></a:solidFill><a:latin typeface=\"Segoe UI Semibold\" pitchFamily=\"34\" charset=\"0\"/><a:ea typeface=\"Segoe UI Semibold\" pitchFamily=\"34\" charset=\"-122\"/><a:cs typeface=\"Segoe UI Semibold\" pitchFamily=\"34\" charset=\"-120\"/></a:rPr><a:t>Second</a:t></a:r><a:endParaRPr lang=\"en-US\" sz=\"4000\" dirty=\"0\"/></a:p></p:txBody></p:sp><p:sp><p:nvSpPr><p:cNvPr id=\"3\" name=\"Text 1\"></p:cNvPr><p:cNvSpPr/><p:nvPr></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x=\"609585\" y=\"1577340\"/><a:ext cx=\"5364346\" cy=\"4800600\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst></a:avLst></a:prstGeom><a:noFill/><a:ln></a:ln></p:spPr><p:txBody><a:bodyPr wrap=\"square\" lIns=\"50800\" tIns=\"50800\" rIns=\"50800\" bIns=\"50800\" rtlCol=\"0\" anchor=\"t\"><a:normAutofit/></a:bodyPr><a:lstStyle/><a:p><a:pPr algn=\"l\" marL=\"342900\" indent=\"-342900\"><a:buSzPct val=\"100000\"/><a:buChar char=\"&#x2022;\"/></a:pPr><a:r><a:rPr lang=\"en-US\" sz=\"2200\" dirty=\"0\"><a:solidFill><a:srgbClr val=\"262626\"/></a:solidFill><a:latin typeface=\"Segoe UI\" pitchFamily=\"34\" charset=\"0\"/><a:ea typeface=\"Segoe UI\" pitchFamily=\"34\" charset=\"-122\"/><a:cs typeface=\"Segoe UI\" pitchFamily=\"34\" charset=\"-120\"/></a:rPr><a:t>One</a:t></a:r><a:endParaRPr lang=\"en-US\" sz=\"2200\" dirty=\"0\"/></a:p><a:p><a:pPr algn=\"l\" marL=\"342900\" indent=\"-342900\"><a:buSzPct val=\"100000\"/><a:buChar char=\"&#x2022;\"/></a:pPr><a:r><a:rPr lang=\"en-US\" sz=\"2200\" i=\"1\" dirty=\"0\"><a:solidFill><a:srgbClr val=\"262626\"/></a:solidFill><a:latin typeface=\"Segoe UI\" pitchFamily=\"34\" charset=\"0\"/><a:ea typeface=\"Segoe UI\" pitchFamily=\"34\" charset=\"-122\"/><a:cs typeface=\"Segoe UI\" pitchFamily=\"34\" charset=\"-120\"/></a:rPr><a:t>Two</a:t></a:r><a:endParaRPr lang=\"en-US\" sz=\"2200\" dirty=\"0\"/></a:p></p:txBody></p:sp><p:sp><p:nvSpPr><p:cNvPr id=\"4\" name=\"Text 2\"></p:cNvPr><p:cNvSpPr/><p:nvPr></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x=\"6705432\" y=\"1714500\"/><a:ext cx=\"3657509\" cy=\"1371600\"/></a:xfrm><a:prstGeom prst=\"roundRect\"><a:avLst></a:avLst></a:prstGeom><a:solidFill><a:srgbClr val=\"4472C4\"/></a:solidFill><a:ln></a:ln></p:spPr><p:txBody><a:bodyPr wrap=\"square\" lIns=\"50800\" tIns=\"50800\" rIns=\"50800\" bIns=\"50800\" rtlCol=\"0\" anchor=\"ctr\"><a:normAutofit/></a:bodyPr><a:lstStyle/><a:p><a:pPr algn=\"ctr\" indent=\"0\" marL=\"0\"><a:buNone/></a:pPr><a:r><a:rPr lang=\"en-US\" sz=\"1800\" dirty=\"0\"><a:solidFill><a:srgbClr val=\"FFFFFF\"/></a:solidFill><a:latin typeface=\"Segoe UI\" pitchFamily=\"34\" charset=\"0\"/><a:ea typeface=\"Segoe UI\" pitchFamily=\"34\" charset=\"-122\"/><a:cs typeface=\"Segoe UI\" pitchFamily=\"34\" charset=\"-120\"/></a:rPr><a:t>Box</a:t></a:r><a:endParaRPr lang=\"en-US\" sz=\"1800\" dirty=\"0\"/></a:p></p:txBody></p:sp><p:pic>  <p:nvPicPr><p:cNvPr id=\"5\" name=\"Image 0\" descr=\"preencoded.png\">    </p:cNvPr>    <p:cNvPicPr><a:picLocks noChangeAspect=\"1\"/></p:cNvPicPr>    <p:nvPr></p:nvPr>  </p:nvPicPr><p:blipFill><a:blip r:embed=\"rId1\"></a:blip>  <a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr> <a:xfrm>  <a:off x=\"6705432\" y=\"3771900\"/>  <a:ext cx=\"2438339\" cy=\"1371600\"/> </a:xfrm> <a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr></p:pic></p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>"];
+
+// Builds a one-slide .pptx by hand: `tree` goes into p:spTree, `rels` are [id, type, target, external?], `files` are extra parts.
+const PPTX_HELPERS = `
+  window.mkPptx = async (tree, rels = [], files = {}, bg = '') => {
+    await loadScript(JSZIPLIB); const z = new JSZip(), R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+    const NS = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="' + R + '" xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main"';
+    const relsXml = list => '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + list.map(([id, type, target, ext]) => '<Relationship Id="' + id + '" Type="' + R + '/' + type + '" Target="' + target + '"' + (ext ? ' TargetMode="External"' : '') + '/>').join('') + '</Relationships>';
+    z.file('ppt/presentation.xml', '<p:presentation ' + NS + '><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/></p:presentation>');
+    z.file('ppt/_rels/presentation.xml.rels', relsXml([['rId1', 'slide', 'slides/slide1.xml']]));
+    z.file('ppt/slides/slide1.xml', '<p:sld ' + NS + '><p:cSld>' + bg + '<p:spTree>' + tree + '</p:spTree></p:cSld></p:sld>');
+    z.file('ppt/slides/_rels/slide1.xml.rels', relsXml(rels));
+    for (const [k, v] of Object.entries(files)) z.file(k, v);
+    return z.generateAsync({ type: 'arraybuffer' });
+  };
+  const XF = '<p:xfrm><a:off x="0" y="0"/><a:ext cx="6096000" cy="3429000"/></p:xfrm>';
+  window.frame = rid => '<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="2" name="C"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>' + XF + '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart r:id="' + rid + '"/></a:graphicData></a:graphic></p:graphicFrame>';
+  window.chartXml = plots => '<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:plotArea>' + plots + '</c:plotArea></c:chart></c:chartSpace>';
+  window.ser = (name, cats, vals) => '<c:ser><c:tx><c:strRef><c:strCache><c:pt idx="0"><c:v>' + name + '</c:v></c:pt></c:strCache></c:strRef></c:tx><c:cat><c:strRef><c:strCache>' + cats.map((c, i) => '<c:pt idx="' + i + '"><c:v>' + c + '</c:v></c:pt>').join('') + '</c:strCache></c:strRef></c:cat><c:val><c:numRef><c:numCache>' + vals.map((v, i) => '<c:pt idx="' + i + '"><c:v>' + v + '</c:v></c:pt>').join('') + '</c:numCache></c:numRef></c:val></c:ser>';
+  // A clip: a:videoFile r:link, optional p14:media r:embed, optional poster blip.
+  window.clip = (link, embed, blip) => '<p:pic><p:nvPicPr><p:cNvPr id="3" name="V"/><p:cNvPicPr/><p:nvPr><a:videoFile r:link="' + link + '"/>' + (embed ? '<p:extLst><p:ext uri="{DAA4B4D4-6D71-4841-9C94-3DE7FCFB9230}"><p14:media r:embed="' + embed + '"/></p:ext></p:extLst>' : '') + '</p:nvPr></p:nvPicPr><p:blipFill>' + (blip ? '<a:blip r:embed="' + blip + '"/>' : '') + '</p:blipFill><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="3048000" cy="1714500"/></a:xfrm></p:spPr></p:pic>';
+  window.unzip = async bytes => { await loadScript(JSZIPLIB); return JSZip.loadAsync(bytes); };
+  0`;
+const CHART_TYPES = ['col', 'stacked', 'bar', 'line', 'area', 'scatter', 'pie', 'doughnut'];
+
+const pptxChecks = async () => {
+  await ev(HELPERS); await ev(PPTX_HELPERS);
+  await check('pptx chart xml', async () => {
+    await reset();
+    const r = await ev(`(async () => {
+      addEl({ type: 'chart', chart: { type: 'stacked', title: 'Sales', cats: ['Jan', 'Feb'], series: [{ name: 'A', vals: [1, 2.5] }, { name: 'B', vals: [3, 4] }] }, x: 10, y: 10, w: 50, h: 50 });
+      const z = await unzip(await pptxBytes()), f = z.file(/^ppt\\/charts\\/chart\\d*\\.xml$/)[0];
+      const d = new DOMParser().parseFromString(await f.async('string'), 'application/xml'), v = n => d.getElementsByTagName(n)[0]?.getAttribute('val');
+      const pts = tag => [...d.getElementsByTagName('c:ser')].map(s => [...s.getElementsByTagName(tag)[0].getElementsByTagName('c:pt')].map(p => p.textContent));
+      return [!!d.getElementsByTagName('c:barChart')[0], v('c:barDir'), v('c:grouping'), pts('c:cat'), pts('c:val')];
+    })()`);
+    eq('pptx chart xml: stacked column with its caches', r, [true, 'col', 'stacked', [['Jan', 'Feb'], ['Jan', 'Feb']], [['1', '2.5'], ['3', '4']]]);
+  });
+  await check('pptx media', async () => {
+    await reset();
+    const r = await ev(`(async () => {
+      const v = await addVideo(), wav = mkWav(); await insertMedia('audio', { name: 'beep.wav', blob: wav });
+      const z = await unzip(await pptxBytes()), parts = z.file(/^ppt\\/media\\//), x = await z.file('ppt/slides/slide1.xml').async('string');
+      const bytes = await Promise.all(parts.map(f => f.async('uint8array'))), same = async b => { const u = new Uint8Array(await b.arrayBuffer()).join(); return bytes.some(p => p.length === b.size && p.join() === u); };
+      return [await same(await mediaGet(v.id)), await same(wav), /p14:media|a:videoFile/.test(x), /a:audioFile/.test(x)];
+    })()`);
+    eq('pptx media: bytes under ppt/media, video and audio in the slide XML', r, [true, true, true, true]);
+  });
+  await check('pptx round trip', async () => {
+    await reset();
+    const r = await ev(`(async () => {
+      S().els = [];
+      const made = ${JSON.stringify(CHART_TYPES)}.map((t, i) => addEl({ type: 'chart', chart: { type: t, title: 'T ' + t, cats: t === 'scatter' ? ['1', '2.5', '4'] : ['Jan', 'Feb', 'Mar'], series: [{ name: 'A', vals: [1, 2, 3] }, { name: 'B', vals: [4, 5.5, 6] }] }, x: (i % 4) * 25, y: i < 4 ? 0 : 50, w: 24, h: 40 }).chart);
+      const v = await addVideo(), wav = mkWav(); await insertMedia('audio', { name: 'beep.wav', blob: wav });
+      const left = [], d = await openPptx(await pptxBytes(left), 'rt'), els = d.slides[0].els, size = async e => (await mediaGet(e?.media))?.size;
+      made.forEach(c => /^(pie|doughnut)$/.test(c.type) && c.series.splice(1)); // the file format holds one series for these
+      const vid = els.find(e => e.type === 'video'), aud = els.find(e => e.type === 'audio');
+      return { charts: els.filter(e => e.type === 'chart').map(e => e.chart), made, video: [await size(vid), v.size, /^data:image\\/jpeg/.test(vid?.poster)], audio: [await size(aud), wav.size], skipped: d.skipped, left: left.map(x => x.split(':')[0]) };
+    })()`);
+    eq('pptx round trip: 8 chart types', r.charts, r.made);
+    eq('pptx round trip: video bytes and poster', r.video, [r.video[1], r.video[1], true]);
+    eq('pptx round trip: audio bytes', r.audio, [r.audio[1], r.audio[1]]);
+    eq('pptx round trip: nothing skipped', r.skipped, []);
+    eq('pptx round trip: pie and doughnut extra series named on save', r.left, ['chart "T pie"', 'chart "T doughnut"']);
+  });
+  await check('no duplicate picture', async () => {
+    await reset();
+    const r = await ev(`(async () => { S().els = []; await addVideo(); const d = await openPptx(await pptxBytes(), 'v'); return d.slides[0].els.map(e => e.type); })()`);
+    eq('no duplicate picture: a clip opens as one video', r, ['video']);
+  });
+  await check('skipped message', async () => {
+    await reset();
+    const r = await ev(`(async () => {
+      const buf = await mkPptx(frame('rId2') + frame('rId3') + frame('rId4') + clip('rId5') + clip('rId6', 'rId6'),
+        [['rId2', 'chart', '../charts/chart1.xml'], ['rId3', 'chart', '../charts/chart2.xml'], ['rId4', 'chart', '../charts/chart3.xml'], ['rId5', 'video', 'file:///C:/clips/outside.mp4', true], ['rId6', 'video', '../media/big.mp4']],
+        { 'ppt/charts/chart1.xml': chartXml('<c:radarChart>' + ser('R', ['a', 'b'], [1, 2]) + '</c:radarChart>'),
+          'ppt/charts/chart2.xml': chartXml('<c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:ser><c:tx><c:v>Empty</c:v></c:tx></c:ser></c:barChart>'),
+          'ppt/charts/chart3.xml': chartXml('<c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>' + ser('Bars', ['X', 'Y'], [5, 6]) + '</c:barChart><c:lineChart>' + ser('Line', ['X', 'Y'], [7, 8]) + '</c:lineChart>'),
+          'ppt/media/big.mp4': new Uint8Array(1000) });
+      const pf = pickFile, cap = MEDIA_MAX;
+      try { pickFile = async () => ({ name: 'parts.pptx', buffer: buf }); MEDIA_MAX = 500; await openDeck(); } finally { pickFile = pf; MEDIA_MAX = cap; }
+      const msgs = ${closeDialogs};
+      return { msgs, charts: S().els.filter(e => e.type === 'chart').map(e => e.chart), media: S().els.filter(e => MEDIA[e.type] || e.type === 'image').length, flag: 'skipped' in deck };
+    })()`);
+    const m = r.msgs[0] || '';
+    eq('skipped message: one dialog', r.msgs.length, 1);
+    eq('skipped message: names radar, empty, combo, outside link, too large', [/could not be opened/.test(m), /radar/i.test(m), /no data/i.test(m), /line/i.test(m), /outside/i.test(m), /200 MB/.test(m)], [true, true, true, true, true, true]);
+    eq('skipped message: radar left out, empty opens empty, combo keeps the bar', r.charts, [{ type: 'col', title: '', cats: [], series: [{ name: 'Empty', vals: [] }] }, { type: 'col', title: '', cats: ['X', 'Y'], series: [{ name: 'Bars', vals: [5, 6] }] }]);
+    eq('skipped message: no clip or picture, list not kept on the deck', [r.media, r.flag], [0, false]);
+  });
+  await check('unplayable on open', async () => {
+    await reset();
+    const r = await ev(`(async () => {
+      const png = Object.assign(document.createElement('canvas'), { width: 40, height: 20 }).toDataURL('image/png').split(',')[1];
+      const buf = await mkPptx(clip('rId2', 'rId2', 'rId3'), [['rId2', 'video', '../media/clip.wmv'], ['rId3', 'image', '../media/poster.png']], { 'ppt/media/clip.wmv': 'junk', 'ppt/media/poster.png': Uint8Array.from(atob(png), c => c.charCodeAt(0)) });
+      const d = await openPptx(buf, 'w'), e = d.slides[0].els[0], img = new Image(); img.src = e?.poster || ''; await img.decode().catch(() => {});
+      return [d.slides[0].els.map(x => x.type), e?.mime, /^data:image\\/jpeg/.test(e?.poster), img.naturalWidth, (await mediaGet(e?.media))?.size, d.skipped];
+    })()`);
+    eq('unplayable on open: a .wmv opens as a video with the file picture as poster', r, [['video'], 'video/x-ms-wmv', true, 40, 4, []]);
+  });
+  await check('plain deck unchanged', async () => {
+    const r = await ev(`(async () => { deck = ${PLAIN}; current = 0; changed(); const z = await unzip(await pptxBytes()); return [await z.file('ppt/slides/slide1.xml').async('string'), await z.file('ppt/slides/slide2.xml').async('string')]; })()`);
+    eq('plain deck unchanged: slide XML as before', r, PLAIN_XML);
+  });
+  await check('pptx colour injection', async () => {
+    const r = await ev(`(async () => {
+      const bad = '<a:solidFill><a:srgbClr val=\\'red" onmouseover="x\\'/></a:solidFill>';
+      const buf = await mkPptx('<p:sp><p:nvSpPr><p:cNvPr id="2" name="S"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="3048000" cy="1714500"/></a:xfrm><a:prstGeom prst="ellipse"/>' + bad + '</p:spPr><p:txBody><a:p><a:r><a:rPr>' + bad + '</a:rPr><a:t>Hi</a:t></a:r></a:p></p:txBody></p:sp>', [], {}, '<p:bg><p:bgPr>' + bad + '</p:bgPr></p:bg>');
+      const d = await openPptx(buf, 'x'), s = d.slides[0]; deck = d; current = 0; changed();
+      const html = slideHTML(s, 'show') + slideHTML(s, 'edit') + editor.innerHTML;
+      return [/onmouseover/.test(html), s.bg, s.els.map(e => e.type), editor.querySelector('.el-shape .txt')?.textContent];
+    })()`);
+    eq('pptx colour injection: nothing reaches the HTML', r, [false, '', ['shape'], 'Hi']);
+  });
+};
+
 (async () => {
   const tabs = await (await fetch(`http://127.0.0.1:${PORT}/json`)).json();
   const page = tabs.find(t => t.type === 'page' && /(grid|show)\.html$/.test(t.url));
@@ -267,7 +393,7 @@ const mediaChecks = async () => {
   ws = new WebSocket(page.webSocketDebuggerUrl);
   await new Promise(r => (ws.onopen = r));
   ws.onmessage = e => { const m = JSON.parse(e.data); pend.get(m.id)?.(m); };
-  if (page.url.endsWith('grid.html')) await gridChecks(); else { await showChecks(); await mediaChecks(); }
+  if (page.url.endsWith('grid.html')) await gridChecks(); else { await showChecks(); await mediaChecks(); await pptxChecks(); }
   if (page.url.endsWith('show.html')) await ev(`deck = blankDeck(); current = 0; undoStack.length = 0; redoStack.length = 0; changed(); 0`);
   console.log(fails ? `\n${fails} FAILED` : '\nall checks OK');
   process.exit(fails ? 1 : 0);
