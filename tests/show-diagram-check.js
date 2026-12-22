@@ -262,6 +262,78 @@ const checks = async () => {
     })()`);
     eq('double-click opens editor', r, [true, null]);
   });
+  // ---- .pptx saving ----
+  await ev(`
+    window.unzip = async b => { await loadScript(JSZIPLIB); return JSZip.loadAsync(b); };
+    window.putDg = (layout, items, o = {}) => { const e = cleanEl({ type: 'diagram', diagram: { layout, style: 'accent', items: items.map(t => ({ text: t, level: 0 })) }, x: 10, y: 20, w: 60, h: 40, ...o }); S().els.push(e); return e; };
+    window.slideXml = async (left, n = 1) => (await (await unzip(await pptxBytes(left))).file('ppt/slides/slide' + n + '.xml').async('string'));
+    0`);
+  await check('pptx piece count', async () => {
+    await reset();
+    const r = await ev(`(async () => {
+      S().els = []; const e = putDg('process', ['A', 'B', 'C', 'D']), pt = Diagram.layoutDiagram(e.diagram, e.w * 5.4 * slideRatio(), e.h * 5.4, diagramColors()).pt;
+      const x = await slideXml([]); const sp = x.match(/<p:sp>/g)?.length, texts = [...x.matchAll(/<a:rPr[^>]*sz="(\\d+)"[^>]*>(?:(?!<\\/a:r>).)*?<a:t>([A-D])<\\/a:t>/g)].map(m => [m[2], +m[1] / 100]);
+      return { sp, texts, pt };
+    })()`);
+    eq('pptx piece count: 7 shapes', r.sp, 7);
+    eq('pptx piece count: texts A-D at the layout pt', r.texts, ['A', 'B', 'C', 'D'].map(t => [t, r.pt]));
+  });
+  await check('smartart note once', async () => {
+    await reset();
+    const r = await ev(`(async () => {
+      S().els = []; putDg('list', ['A', 'B']); deck.slides.push(newSlide('title')); deck.slides[1].els = []; current = 1; putDg('cycle', ['A', 'B', 'C']); current = 0;
+      const left = []; await pptxBytes(left); return left.filter(l => l === 'Diagrams were saved as shapes, not as SmartArt.').length;
+    })()`);
+    eq('smartart note once', r, 1);
+  });
+  await check('rotated diagram saves rotated pieces', async () => {
+    await reset();
+    const r = await ev(`(async () => {
+      S().els = []; putDg('list', ['A', 'B'], { x: 25, y: 25, w: 50, h: 50, rot: 90 });
+      const x = await slideXml([]), W = 13.333 * 914400, H = 7.5 * 914400;
+      const bx = [...x.matchAll(/<p:sp>.*?<\\/p:sp>/gs)].map(m => m[0]).filter(t => /<a:t>[AB]<\\/a:t>/.test(t)).map(t => ({ rot: /rot="(\\d+)"/.exec(t)?.[1], cx: (+/<a:off x="(\\d+)"/.exec(t)[1] + +/<a:ext cx="(\\d+)"/.exec(t)[1] / 2) / W * 100, cy: (+/<a:off x="\\d+" y="(\\d+)"/.exec(t)[1] + +/<a:ext cx="\\d+" cy="(\\d+)"/.exec(t)[1] / 2) / H * 100 }));
+      return bx.map(b => [b.rot, Math.round(b.cx), Math.round(b.cy)]);
+    })()`);
+    // Unrotated: boxes stack above/below the centre (50,50). 90 degrees clockwise: the top box goes to the right.
+    eq('rotated diagram: rot and mirrored centres', [r.map(b => b[0]), r[0][1] > 50, r[0][2], r[1][1] < 50, r[1][2]], [['5400000', '5400000'], true, 50, true, 50]);
+  });
+  await check('4:3 diagram pptx', async () => {
+    await reset();
+    const r = await ev(`(async () => {
+      S().els = []; deck.size = '4:3'; const out = [];
+      for (const l of ['list', 'process', 'cycle', 'hierarchy', 'pyramid', 'venn']) {
+        S().els = []; putDg(l, ['A', 'B', 'C', 'D', 'E'], { x: 10, y: 10, w: 50, h: 60 });
+        const x = await slideXml([]), W = 10 * 914400, H = 7.5 * 914400;
+        for (const m of x.matchAll(/<a:off x="(-?\\d+)" y="(-?\\d+)"\\/><a:ext cx="(\\d+)" cy="(\\d+)"/g)) { const [X, Y, w, h] = m.slice(1).map(Number); if (!w && !h) continue; if (X < 0.1 * W - 2000 || Y < 0.1 * H - 2000 || X + w > 0.6 * W + 2000 || Y + h > 0.7 * H + 2000) out.push(l + ':' + m[0]); }
+      }
+      deck.size = '16:9'; return out;
+    })()`);
+    eq('4:3 diagram pptx: all pieces inside the box', r, []);
+  });
+  await check('reopen gives shapes', async () => {
+    await reset();
+    const r = await ev(`(async () => {
+      S().els = []; putDg('process', ['A', 'B', 'C', 'D']);
+      const d = await openPptx(await pptxBytes([]), 'rt'), els = d.slides[0].els;
+      return { types: [...new Set(els.map(e => e.type))].sort(), diagram: els.some(e => e.type === 'diagram'), texts: ['A', 'B', 'C', 'D'].map(t => els.some(e => new RegExp('>' + t + '<').test(e.html || ''))) };
+    })()`);
+    eq('reopen gives shapes: no diagram, no throw', r.diagram, false);
+    eq('reopen gives shapes: texts A-D', r.texts.every(Boolean), true);
+  });
+  await check('no repair markers', async () => {
+    await reset();
+    const r = await ev(`(async () => {
+      const bad = [];
+      for (const size of ['16:9', '4:3']) for (const l of ['list', 'process', 'cycle', 'hierarchy', 'pyramid', 'venn']) for (const st of ['accent', 'colourful', 'outline']) {
+        deck.size = size; S().els = []; const e = putDg(l, ['A', 'B', 'C', 'D', 'E', 'F'], { rot: 30 }); e.diagram.style = st;
+        const x = await slideXml([]);
+        if (/NaN|undefined|Infinity/.test(x) || /c[xy]="-/.test(x) || [...x.matchAll(/<a:srgbClr val="([^"]*)"/g)].some(m => !/^[0-9A-Fa-f]{6}$/.test(m[1]))) bad.push(size + l + st);
+      }
+      deck.size = '16:9'; return bad;
+    })()`);
+    eq('no repair markers', r, []);
+  });
+
 };
 
 (async () => {

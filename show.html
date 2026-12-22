@@ -695,7 +695,27 @@ function pptxChartData(c) {
 const blobDataUrl = b => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(r.error); r.readAsDataURL(b); });
 // pptxgenjs stores every media cover as .png: re-encode so the bytes match the name.
 const pngOf = async (src, size) => { const img = await loadImg(src), c = Object.assign(document.createElement('canvas'), { width: size || img.naturalWidth, height: size || img.naturalHeight }); c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); return c.toDataURL('image/png'); };
+// Saves a diagram as plain shapes at the same pt as the screen (no SmartArt, no `fit`). Pieces turn about the diagram's centre, as the element does.
+function pptxDiagram(sl, p, e, W, H) {
+  const Wr = e.w * 5.4 * slideRatio(), Hr = e.h * 5.4, { pt, pieces } = Diagram.layoutDiagram(e.diagram, Wr, Hr, diagramColors());
+  const k = ((e.w / 100) * W) / (Wr || 1), ox = (e.x / 100) * W, oy = (e.y / 100) * H, ecx = ox + (e.w / 200) * W, ecy = oy + (e.h / 200) * H, a = ((e.rot || 0) * Math.PI) / 180;
+  const at = (ux, uy) => { const dx = ox + ux * k - ecx, dy = oy + uy * k - ecy; return [ecx + dx * Math.cos(a) - dy * Math.sin(a), ecy + dx * Math.sin(a) + dy * Math.cos(a)]; };
+  const box = (x, y, w, h, rot) => { const [cx, cy] = at(x + w / 2, y + h / 2); w = Math.max(0, w * k); h = Math.max(0, h * k); return { x: cx - w / 2, y: cy - h / 2, w, h, rotate: ((rot || 0) + (e.rot || 0)) % 360 }; };
+  const seg = (u, v, color, width, arrow) => { const [x1, y1] = at(...u), [x2, y2] = at(...v); if (x1 === x2 && y1 === y2) return; sl.addShape(p.ShapeType.line, { x: Math.min(x1, x2), y: Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1), flipH: x2 < x1, flipV: y2 < y1, line: { color: hex6(color) || 'FFFFFF', width, endArrowType: arrow ? 'triangle' : undefined } }); };
+  for (const q of pieces) {
+    const font = { fontSize: q.pt ?? pt, color: hex6(q.color), align: 'center', valign: 'middle' }, fill = solidFill(q.fill), line = q.stroke ? { color: hex6(q.stroke), width: 1.5 } : undefined;
+    if (q.kind === 'line') { const n = q.points.length - 1; q.points.slice(1).forEach((v, i) => seg(q.points[i], v, q.stroke, 1.5, q.arrow && i === n - 1)); continue; }
+    if (q.kind === 'arc') { const [s0, m, b] = q.points, col = q.fill || q.stroke, w = Math.max(1.5, Math.hypot(b[0] - s0[0], b[1] - s0[1]) * (q.fill ? 0.08 : 0.03)); seg(s0, m, col, w); seg(m, b, col, w, true); continue; } // shortcut: a bent two-leg line with a head, not a curved-arrow shape
+    const g = box(q.x, q.y, q.w, q.h, q.rot);
+    if (q.kind === 'box') { sl.addText(q.text || '', { ...g, ...font, shape: p.ShapeType.roundRect, rectRadius: Math.min(q.w, q.h) / 6 * k, fill, line, margin: 6 }); continue; }
+    if (q.kind === 'arrow') sl.addShape(p.ShapeType.rightArrow, { ...g, fill, line });
+    else if (q.kind === 'band') sl.addShape(p.ShapeType[q.shape === 'triangle' ? 'triangle' : 'trapezoid'], { ...g, fill, line });
+    else if (q.kind === 'circle') sl.addShape(p.ShapeType.ellipse, { ...g, fill: fill && { ...fill, transparency: Math.round((1 - q.alpha) * 100) }, line });
+    if (q.text) { const r = Diagram.textRect(q); sl.addText(q.text, { ...box(r.x, r.y, r.w, r.h, q.rot), ...font, margin: 0 }); }
+  }
+}
 // Builds the .pptx without downloading it. Anything it can't write is named in `left`.
+const DIAGRAM_NOTE = 'Diagrams were saved as shapes, not as SmartArt.';
 async function pptxBytes(left = []) {
   await loadScript(PPTXGEN);
   stopEditing();
@@ -717,6 +737,7 @@ async function pptxBytes(left = []) {
         sl.addChart(p.ChartType[kind], pptxChartData(e.chart), { ...pos, rotate: undefined, ...extra, title: e.chart.title || undefined, showTitle: !!e.chart.title, showLegend: e.chart.series.length > 1 || /^(pie|doughnut)$/.test(e.chart.type), legendPos: 'r', chartColors: PPTX_PALETTE });
         continue;
       }
+      if (e.type === 'diagram') { pptxDiagram(sl, p, e, W, H); if (!left.includes(DIAGRAM_NOTE)) left.push(DIAGRAM_NOTE); continue; }
       if (MEDIA[e.type]) {
         const b = await mediaGet(e.media);
         if (!b) { left.push(`${MEDIA[e.type].toLowerCase()} "${e.name}" (its media is missing on this computer)`); continue; }
