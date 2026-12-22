@@ -128,6 +128,42 @@ There are no real problem files. Tests build representative .pptx files in code.
 - **Opening as 4:3:** when a 4:3 file opens, Show switches to 4:3 and uses the
   file's own colours. It doesn't apply a Show theme.
 
+## Calls made after the builder check (controller's)
+
+- **Decks with no `size` are 16:9.** There is no migration or version step.
+  An older Desk build would show a 4:3 deck stretched, which is acceptable
+  because the app is updated with the code.
+- **Text size is unchanged by slide size.** Font sizes are relative to slide
+  width (`cqw`), so a 4:3 slide keeps the same text size and only box heights
+  change. No text-scaling step.
+- **Imported decks keep `theme: 'office'`, as today.**
+  - The file's colours are written onto each element or run.
+  - Each slide's `bg` comes from the file.
+  - A text element whose runs have no colour gets `fg` set to `tx1`, resolved
+    through the colour map, so dark-background decks stay readable.
+  - A missing theme part means Show's default scheme. The open continues.
+- **Background order:** the slide's own `p:bg`, otherwise the layout's, otherwise
+  the master's. `showMasterSp` affects pictures only, never backgrounds.
+- **Picture order:** master pictures, then layout pictures, then the slide's own
+  content.
+  - Only `p:pic` elements that are not placeholders are copied.
+  - `showMasterSp="0"` on the slide hides both master and layout pictures.
+  - `showMasterSp="0"` on the layout hides the master's pictures.
+  - No de-duplication.
+- **SmartArt drawing positions are relative to the diagram frame.** Read them
+  with the same shape reader as slide shapes (colours through the same
+  resolver), offset into the frame. The drawing part goes through the same
+  part-size and relationship checks as any other part.
+- **Group rotation and flips:**
+  - A group's `rot` is added to each child's `rot`. Children positions map
+    through `chOff`/`chExt` without rotating the layout.
+  - Flips (`flipH`/`flipV`) on groups or shapes are not reproduced. They are
+    named once in the message.
+- **Table html is sanitised.** It goes through the same `cleanHtml` as all
+  text html. If `cleanHtml` strips `colspan`/`rowspan`, extend it to allow them
+  as positive integers only (capped at 50). That is the only sanitiser change,
+  and it needs its own check.
+
 ## Checks
 
 Extend `tests/show-media-check.js`, or add `tests/pptx-import-check.js` if that
