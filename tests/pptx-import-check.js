@@ -134,13 +134,13 @@ const sizeChecks = async () => {
 };
 
 // Builds a full package in the page: window.mkDeck({ slides: [{ tree, bg, attrs, layout, rels }], layouts: [{ tree, bg, attrs, rels }], master: { tree, bg, clrMap, rels }, theme, media }).
-// Each rels entry is [id, type, target]; targets are relative to the part.
+// Each rels entry is [id, type, target] (targets relative to the part) or a raw <Relationship> string.
 const DECK = `
   window.PNG = color => { const c = document.createElement('canvas'); c.width = c.height = 2; const g = c.getContext('2d'); g.fillStyle = color; g.fillRect(0, 0, 2, 2); return Uint8Array.from(atob(c.toDataURL('image/png').split(',')[1]), ch => ch.charCodeAt(0)); };
   window.mkDeck = async ({ slides, layouts = [{}], master = {}, theme, media = {} }) => {
     await loadScript(JSZIPLIB); const z = new JSZip(), R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
     const NS = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="' + R + '"';
-    const rel = list => '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + list.map(([id, type, t]) => '<Relationship Id="' + id + '" Type="' + R + '/' + type + '" Target="' + t + '"/>').join('') + '</Relationships>';
+    const rel = list => '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + list.map(x => typeof x === 'string' ? x : '<Relationship Id="' + x[0] + '" Type="' + R + '/' + x[1] + '" Target="' + x[2] + '"/>').join('') + '</Relationships>';
     const part = (tag, p) => '<p:' + tag + ' ' + NS + (p.attrs || '') + '><p:cSld>' + (p.bg ? '<p:bg>' + p.bg + '</p:bg>' : '') + '<p:spTree>' + (p.tree || '') + '</p:spTree></p:cSld>' + (p.tail || '') + '</p:' + tag + '>';
     z.file('ppt/presentation.xml', '<p:presentation ' + NS + '><p:sldIdLst>' + slides.map((s, i) => '<p:sldId id="' + (256 + i) + '" r:id="rId' + (i + 1) + '"/>').join('') + '</p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/></p:presentation>');
     z.file('ppt/_rels/presentation.xml.rels', rel(slides.map((s, i) => ['rId' + (i + 1), 'slide', 'slides/slide' + (i + 1) + '.xml'])));
@@ -157,9 +157,9 @@ const DECK = `
     return '<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="T"><a:themeElements><a:clrScheme name="T">' + Object.entries(c).map(([k, v]) => '<a:' + k + '><a:srgbClr val=\\'' + v + '\\'/></a:' + k + '>').join('') + '</a:clrScheme><a:fontScheme name="T"><a:majorFont><a:latin typeface="' + major + '"/></a:majorFont><a:minorFont><a:latin typeface="' + minor + '"/></a:minorFont></a:fontScheme></a:themeElements></a:theme>';
   };
   window.XF = (rot = '') => '<a:xfrm' + rot + '><a:off x="0" y="0"/><a:ext cx="3048000" cy="1714500"/></a:xfrm>';
-  window.SP = (spPr, body = '', nvPr = '') => '<p:sp><p:nvSpPr><p:cNvPr id="2" name="S"/><p:cNvSpPr/><p:nvPr>' + nvPr + '</p:nvPr></p:nvSpPr><p:spPr>' + spPr + '</p:spPr>' + (body ? '<p:txBody><a:bodyPr/>' + body + '</p:txBody>' : '') + '</p:sp>';
+  window.SP = (spPr, body = '', nvPr = '', style = '') => '<p:sp><p:nvSpPr><p:cNvPr id="2" name="S"/><p:cNvSpPr/><p:nvPr>' + nvPr + '</p:nvPr></p:nvSpPr><p:spPr>' + spPr + '</p:spPr>' + style + (body ? '<p:txBody><a:bodyPr/>' + body + '</p:txBody>' : '') + '</p:sp>';
   window.PIC = (rid, extra = '') => '<p:pic><p:nvPicPr><p:cNvPr id="3" name="Logo"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="' + rid + '"/>' + extra + '</p:blipFill><p:spPr>' + XF() + '</p:spPr></p:pic>';
-  window.fontsOf = html => [...new DOMParser().parseFromString(html, 'text/html').querySelectorAll('span')].map(s => s.style.fontFamily);
+  window.fontsOf = html => [...new DOMParser().parseFromString(html, 'text/html').querySelectorAll('span')].map(s => s.style.fontFamily.replace(/"/g, ''));
   0`;
 const hexNear = (got, want) => typeof got === 'string' && /^#[0-9a-f]{6}$/.test(got) && [1, 3, 5].every(i => Math.abs(parseInt(got.substr(i, 2), 16) - parseInt(want.substr(i, 2), 16)) <= 2);
 
@@ -243,6 +243,45 @@ const themeChecks = async () => {
       return [/onmouseover/.test(document.body.innerHTML), /^#[0-9a-f]{6}$/.test(d.slides[0].els[0].fill)];
     })()`);
     eq('theme injection: not in rendered HTML, fill still a hex colour', r, [false, true]);
+  });
+  await check('outline-only shapes', async () => {
+    const r = await ev(`(async () => {
+      const ln = '<a:ln><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></a:ln>';
+      const d = await openPptx(await mkDeck({ slides: [{ tree: SP(XF() + '<a:prstGeom prst="rect"/><a:noFill/>' + ln) + SP(XF() + '<a:prstGeom prst="rect"/>' + ln) }] }), 'x');
+      return d.slides[0].els.map(e => [e.type, e.fill ?? null, e.line]);
+    })()`);
+    eq('outline-only rect: transparent fill, green line', r[0], ['shape', 'transparent', '#00ff00']);
+    eq('no fill, line only: still a shape', r[1], ['shape', null, '#00ff00']);
+    const t = await ev(`(async () => (await openPptx(await mkDeck({ slides: [{ tree: SP(XF() + '<a:prstGeom prst="rect"/><a:noFill/>', '<a:p><a:r><a:t>Box</a:t></a:r></a:p>') + SP(XF() + '<a:prstGeom prst="rect"/><a:noFill/><a:ln><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></a:ln>', '<a:p><a:r><a:t>Framed</a:t></a:r></a:p>') }] }), 'x')).slides[0].els.map(e => [e.type, e.line ?? null]))()`);
+    eq('text boxes with no fill stay text, outline kept', t, [['text', null], ['text', '#00ff00']]);
+  });
+  await check('p:style colours', async () => {
+    const r = await ev(`(async () => {
+      const style = idx => '<p:style><a:lnRef idx="2"><a:schemeClr val="accent1"><a:shade val="50000"/></a:schemeClr></a:lnRef><a:fillRef idx="' + idx + '"><a:schemeClr val="accent1"/></a:fillRef><a:effectRef idx="0"><a:schemeClr val="accent1"/></a:effectRef><a:fontRef idx="minor"><a:schemeClr val="lt1"/></a:fontRef></p:style>';
+      const d = await openPptx(await mkDeck({ theme: themeXml(), slides: [{ tree: SP(XF() + '<a:prstGeom prst="ellipse"/>', '<a:p><a:r><a:t>Go</a:t></a:r></a:p>', '', style(1)) + SP(XF() + '<a:prstGeom prst="ellipse"/>', '', '', style(0)) }] }), 'x');
+      const [a, b] = d.slides[0].els; return [a.fill, a.line, a.fg, b.fill];
+    })()`);
+    eq('p:style colours: fill accent1, line accent1 shade 50%, text lt1; fillRef idx 0 is transparent', [r[0], hexNear(r[1], '#223962'), r[2], r[3]], ['#4472c4', true, '#ffffff', 'transparent']);
+  });
+  await check('font families by prefix', async () => {
+    const r = await ev(`(async () => {
+      const run = f => '<a:r><a:rPr><a:latin typeface="' + f + '"/></a:rPr><a:t>x</a:t></a:r>';
+      const d = await openPptx(await mkDeck({ slides: [{ tree: SP(XF(), '<a:p>' + run('Arial Narrow') + run('Segoe UI Light') + run('Franklin Gothic Book') + run('Arial Black') + '</a:p>') }] }), 'x');
+      return fontsOf(d.slides[0].els[0].html);
+    })()`);
+    eq('font families by prefix: Arial Narrow, Segoe UI Light, Franklin Gothic Book, Arial Black', r, ['Arial', 'Segoe UI', 'Calibri', 'Arial Black']);
+  });
+  await check('outline width capped', async () => {
+    const r = await ev(`(async () => (await openPptx(await mkDeck({ slides: [{ tree: SP(XF() + '<a:prstGeom prst="ellipse"/><a:ln w="635000"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln>') }] }), 'x')).slides[0].els[0].lineW)()`);
+    eq('outline width capped: 50 pt gives 20', r, 20);
+  });
+  await check('broken relationships', async () => {
+    const r = await ev(`(async () => {
+      const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+      const d = await openPptx(await mkDeck({ slides: [{ tree: TXT, rels: ['<Relationship Id="rX"/>', '<Relationship Id="rY" Target="../media/none.png"/>', '<Relationship Id="rZ" Type="' + R + '/image"/>'] }] }), 'x');
+      return d.slides[0].els.map(e => e.type);
+    })()`);
+    eq('broken relationships: no Target or Type is skipped, slide opens', r, ['text']);
   });
   await check('50-slide open time', async () => {
     const r = await ev(`(async () => {

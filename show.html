@@ -714,7 +714,7 @@ async function openPptx(buffer, name) {
   const zip = await JSZip.loadAsync(buffer);
   const read = p => zip.file(p)?.async('string');
   const parse = s => new DOMParser().parseFromString(s, 'application/xml');
-  const rels = async p => { const dir = p.replace(/[^/]+$/, ''), rp = dir + '_rels/' + p.split('/').pop() + '.rels', x = await read(rp); const m = {}; if (x) parse(x).querySelectorAll('Relationship').forEach(r => { const t = r.getAttribute('Target'); m[r.getAttribute('Id')] = { type: r.getAttribute('Type'), ext: r.getAttribute('TargetMode') === 'External', target: r.getAttribute('TargetMode') === 'External' ? t : t.startsWith('/') ? t.slice(1) : new URL(t, 'http://x/' + dir).pathname.slice(1) }; }); return m; };
+  const rels = async p => { const dir = p.replace(/[^/]+$/, ''), rp = dir + '_rels/' + p.split('/').pop() + '.rels', x = await read(rp); const m = {}; if (x) parse(x).querySelectorAll('Relationship').forEach(r => { const t = r.getAttribute('Target'); if (!t || !r.getAttribute('Type')) return; m[r.getAttribute('Id')] = { type: r.getAttribute('Type'), ext: r.getAttribute('TargetMode') === 'External', target: r.getAttribute('TargetMode') === 'External' ? t : t.startsWith('/') ? t.slice(1) : new URL(t, 'http://x/' + dir).pathname.slice(1) }; }); return m; };
   const pres = parse(await read('ppt/presentation.xml'));
   const sz = pres.getElementsByTagName('p:sldSz')[0];
   const CX = +(sz?.getAttribute('cx') || 12192000), CY = +(sz?.getAttribute('cy') || 6858000);
@@ -757,7 +757,8 @@ async function openPptx(buffer, name) {
   function fontFor(typeface, theme) {
     const f = typeface === '+mj-lt' ? theme.fonts.major : typeface === '+mn-lt' ? theme.fonts.minor : typeface;
     if (!f || f.startsWith('+')) return;
-    return FONTS.find(x => x.toLowerCase() === f.toLowerCase()) || (/mono|courier|consol|menlo|monaco|code/i.test(f) ? 'Consolas' : !/sans/i.test(f) && /serif|garamond|times|cambria|palatino|book|baskerville|bodoni|didot|schoolbook|constantia|minion|caslon|rockwell/i.test(f) ? 'Georgia' : 'Calibri');
+    const lf = f.toLowerCase(), byLength = [...FONTS].sort((a, b) => b.length - a.length); // 'Arial Black' before 'Arial'
+    return byLength.find(x => lf === x.toLowerCase() || lf.startsWith(x.toLowerCase() + ' ')) || (/mono|courier|consol|menlo|monaco|code/i.test(f) ? 'Consolas' : !/sans/i.test(f) && /serif|garamond|times|cambria|palatino|baskerville|bodoni|didot|schoolbook|constantia|minion|caslon|rockwell/i.test(f) ? 'Georgia' : 'Calibri');
   }
   // A part's p:bg as { bg } or { bgImg }, or null when it sets none.
   async function bgOf(p, ctx) {
@@ -828,12 +829,19 @@ async function openPptx(buffer, name) {
         if (inList) html += '</ul>';
         if (html.replace(/<[^>]+>/g, '').trim() === '') html = '';
         const prst = sp.getElementsByTagName('a:prstGeom')[0]?.getAttribute('prst');
-        const spPr = kid(sp, 'p:spPr'), fill = resolveColor(kid(spPr, 'a:solidFill'), ctx), ln = kid(spPr, 'a:ln'), line = resolveColor(kid(ln, 'a:solidFill'), ctx);
-        const outline = !ph && line ? { line, lineW: ln.getAttribute('w') ? +ln.getAttribute('w') / 12700 : undefined } : {}; // EMU to pt
+        // Own fill and outline first, then the shape style's references (gallery shapes carry their colours only there). No fill or idx 0 means none.
+        const spPr = kid(sp, 'p:spPr'), style = kid(sp, 'p:style'), ref = t => kid(style, t), none = r => r?.getAttribute('idx') === '0';
+        const ownFill = [...(spPr?.children || [])].find(n => /^a:(noFill|solidFill|gradFill|blipFill|pattFill|grpFill)$/.test(n.tagName));
+        const fill = ownFill ? (ownFill.tagName === 'a:noFill' ? 'transparent' : resolveColor(kid(spPr, 'a:solidFill'), ctx)) : none(ref('a:fillRef')) ? 'transparent' : resolveColor(ref('a:fillRef'), ctx);
+        const ln = kid(spPr, 'a:ln'), ownLine = kid(ln, 'a:noFill') || kid(ln, 'a:solidFill') || kid(ln, 'a:gradFill');
+        const line = ownLine ? resolveColor(kid(ln, 'a:solidFill'), ctx) : none(ref('a:lnRef')) ? undefined : resolveColor(ref('a:lnRef'), ctx);
+        const outline = !ph && line ? { line, lineW: ln?.getAttribute('w') ? Math.min(20, +ln.getAttribute('w') / 12700) : undefined } : {}; // EMU to pt, capped
+        const textFg = bare || !anyRun ? resolveColor(ref('a:fontRef'), ctx) || tx1 : undefined;
         const cust = !!kid(spPr, 'a:custGeom'); if (cust) custom = true;
         const shape = cust ? 'rect' : Object.entries(PPTX_SHAPES).find(([, v]) => v === prst)?.[0];
-        if (!ph && shape && (fill || prst !== 'rect')) s.els.push({ id: uid(), type: 'shape', shape, ...pos, fill, ...outline, html });
-        else if (html || ph) s.els.push({ id: uid(), type: 'text', role, ...pos, html, fill: !ph ? fill : undefined, ...outline, fg: bare || !anyRun ? tx1 : undefined });
+        // A plain or outlined text box stays text; an outline-only rectangle is a shape.
+        if (!ph && shape && ((fill && fill !== 'transparent') || prst !== 'rect' || (line && !html))) s.els.push({ id: uid(), type: 'shape', shape, ...pos, fill, ...outline, html, fg: html ? textFg : undefined });
+        else if (html || ph) s.els.push({ id: uid(), type: 'text', role, ...pos, html, fill: !ph ? fill : undefined, ...outline, fg: textFg });
       } else if (sp.tagName === 'p:graphicFrame') {
         const rid = sp.getElementsByTagName('c:chart')[0]?.getAttribute('r:id'), part = sRels[rid]?.target, pos = xfrm(sp);
         if (!rid) { if (sp.getElementsByTagName('cx:chart')[0]) skip('a chart inside a group or in a newer chart format'); continue; } // tables and other frames: not read yet
