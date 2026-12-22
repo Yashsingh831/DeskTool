@@ -40,32 +40,35 @@
   #page.nogaps .pg { display: none; }
   #page.cols { column-count: var(--cols); column-gap: 1.25cm; } #page.cols .pg { column-span: all; } #page.cols table { break-inside: avoid; } /* the pager sets .cols */
   #page.cols > :is(:first-child, .pg + *) { margin-top: 0; } /* a sheet's first block starts at its text top (the pager measures it as first in a copy) */
-  #page p { margin: 0 0 8pt; }
-  #page h1, #page h2, #page h3, #page h4 { font-family: var(--head, inherit); color: #2b579a; margin: 12pt 0 6pt; font-weight: 600; }
-  #page h1 { font-size: 16pt; } #page h2 { font-size: 13pt; } #page h3 { font-size: 12pt; color: #1f3763; }
-  #page h1.title { font-size: 28pt; color: #000; font-weight: 400; margin-top: 0; }
-  #page p.subtitle { font-size: 14pt; color: #5a5a5a; }
-  #page table { border-collapse: collapse; width: 100%; margin: 6pt 0; }
-  #page td, #page th { border: 1px solid #999; padding: 4px 6px; min-width: 30px; vertical-align: top; }
-  #page table.striped tr:nth-child(even of :not(.pg)) td { background: #f1f4f9; }
-  #page table.header tr:first-child td { background: #2b579a; color: #fff; font-weight: 600; }
-  #page table.plain td { border-color: transparent; }
-  #page img { max-width: 100%; }
-  #page img.sel { outline: 2px solid #2b579a; }
-  #page img.fl { float: left; margin: 0 12px 6px 0; } #page img.fr { float: right; margin: 0 0 6px 12px; } #page img.ctr { display: block; margin: 6px auto; }
-  #page blockquote { border-left: 3px solid #bbb; margin: 8pt 0; padding-left: 12px; color: #555; font-style: italic; }
-  #page pre { background: #f6f8fa; padding: 8px; font: 10pt Consolas, monospace; white-space: pre-wrap; }
-  #page .pb { border-top: 1px dashed #9aa4b2; margin: 14pt 0; height: 0; position: relative; }
-  #page .pb::after { content: 'Page break'; position: absolute; left: 50%; top: -8px; transform: translateX(-50%); background: var(--pagecolor, #fff); color: #9aa4b2; font-size: 9pt; padding: 0 6px; }
-  #page .cmt { background: #fff2b3; border-bottom: 2px solid #e3b341; }
-  #page .mf { background: #e3e7ed; border-radius: 2px; } /* a mail-merge field: no caret inside; page gaps go before it (pager posAt) */
-  #page ins { color: #1a7f37; text-decoration: underline; } #page del { color: #cf222e; text-decoration: line-through; }
+  :is(#page, #mergePrint) p { margin: 0 0 8pt; }
+  :is(#page, #mergePrint) h1, :is(#page, #mergePrint) h2, :is(#page, #mergePrint) h3, :is(#page, #mergePrint) h4 { font-family: var(--head, inherit); color: #2b579a; margin: 12pt 0 6pt; font-weight: 600; }
+  :is(#page, #mergePrint) h1 { font-size: 16pt; } :is(#page, #mergePrint) h2 { font-size: 13pt; } :is(#page, #mergePrint) h3 { font-size: 12pt; color: #1f3763; }
+  :is(#page, #mergePrint) h1.title { font-size: 28pt; color: #000; font-weight: 400; margin-top: 0; }
+  :is(#page, #mergePrint) p.subtitle { font-size: 14pt; color: #5a5a5a; }
+  :is(#page, #mergePrint) table { border-collapse: collapse; width: 100%; margin: 6pt 0; }
+  :is(#page, #mergePrint) td, :is(#page, #mergePrint) th { border: 1px solid #999; padding: 4px 6px; min-width: 30px; vertical-align: top; }
+  :is(#page, #mergePrint) table.striped tr:nth-child(even of :not(.pg)) td { background: #f1f4f9; }
+  :is(#page, #mergePrint) table.header tr:first-child td { background: #2b579a; color: #fff; font-weight: 600; }
+  :is(#page, #mergePrint) table.plain td { border-color: transparent; }
+  :is(#page, #mergePrint) img { max-width: 100%; }
+  :is(#page, #mergePrint) img.sel { outline: 2px solid #2b579a; }
+  :is(#page, #mergePrint) img.fl { float: left; margin: 0 12px 6px 0; } :is(#page, #mergePrint) img.fr { float: right; margin: 0 0 6px 12px; } :is(#page, #mergePrint) img.ctr { display: block; margin: 6px auto; }
+  :is(#page, #mergePrint) blockquote { border-left: 3px solid #bbb; margin: 8pt 0; padding-left: 12px; color: #555; font-style: italic; }
+  :is(#page, #mergePrint) pre { background: #f6f8fa; padding: 8px; font: 10pt Consolas, monospace; white-space: pre-wrap; }
+  :is(#page, #mergePrint) .pb { border-top: 1px dashed #9aa4b2; margin: 14pt 0; height: 0; position: relative; }
+  :is(#page, #mergePrint) .pb::after { content: 'Page break'; position: absolute; left: 50%; top: -8px; transform: translateX(-50%); background: var(--pagecolor, #fff); color: #9aa4b2; font-size: 9pt; padding: 0 6px; }
+  :is(#page, #mergePrint) .cmt { background: #fff2b3; border-bottom: 2px solid #e3b341; }
+  :is(#page, #mergePrint) .mf { background: #e3e7ed; border-radius: 2px; } /* a mail-merge field: no caret inside; page gaps go before it (pager posAt) */
+  :is(#page, #mergePrint) ins { color: #1a7f37; text-decoration: underline; } :is(#page, #mergePrint) del { color: #cf222e; text-decoration: line-through; }
   body.plainmarks #page :is(ins, del) { color: inherit; text-decoration: inherit; } /* while saving: marks are revisions, not formatting */
   #page.nogaps del { display: none; } /* readers of the text (plain text, word count, read aloud) skip deleted text */
-  #page p.dropcap::first-letter { float: left; font-size: 3.4em; line-height: .85; padding: 4px 6px 0 0; color: #2b579a; }
-  #page .footnotes { border-top: 1px solid #999; margin-top: 18pt; padding-top: 6pt; font-size: 9pt; }
-  #page .toc { border: 1px solid #d0d7de; padding: 8px 12px; margin: 8pt 0; }
-  #page .toc a { color: inherit; text-decoration: none; display: block; }
+  :is(#page, #mergePrint) p.dropcap::first-letter { float: left; font-size: 3.4em; line-height: .85; padding: 4px 6px 0 0; color: #2b579a; }
+  :is(#page, #mergePrint) .footnotes { border-top: 1px solid #999; margin-top: 18pt; padding-top: 6pt; font-size: 9pt; }
+  :is(#page, #mergePrint) .toc { border: 1px solid #d0d7de; padding: 8px 12px; margin: 8pt 0; }
+  :is(#page, #mergePrint) .toc a { color: inherit; text-decoration: none; display: block; }
+  /* Print merged: each recipient's copy, laid out by print CSS alone (no sheets, no live pagination). */
+  #mergePrint { display: none; font: 11pt/1.15 var(--body, Calibri, Carlito, "Segoe UI", sans-serif); }
+  .mcopy { display: flow-root; } .mcopy + .mcopy { break-before: page; } #mergePrint .pb { break-after: page; }
   body.read .ribbon, body.read #nav, body.read #comments { display: none !important; }
   body.read #scroll { background: #f7f3ea; }
   body.web #sheet { width: auto !important; margin: 0 24px; }
@@ -77,10 +80,13 @@
     #sheet { background: none; box-shadow: none; } .sheet { box-shadow: none; } #wm { display: none; }
     :is(#hdr, #ftr, .hc, .fc):empty::before { content: none; }
     /* Nothing here may change a box's size: the sheets were paginated with the screen's layout. */
-    #page .pb { border-top-color: transparent; } #page .pb::after { display: none; }
-    #page .cmt { background: none; border-bottom-color: transparent; }
-    #page .mf { background: none; }
+    :is(#page, #mergePrint) .pb { border-top-color: transparent; } :is(#page, #mergePrint) .pb::after { display: none; }
+    :is(#page, #mergePrint) .cmt { background: none; border-bottom-color: transparent; }
+    :is(#page, #mergePrint) .mf { background: none; }
     * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    body.mprint #sheet > :not(#mergePrint) { display: none !important; }
+    body.mprint #sheet { padding: 0 !important; width: auto !important; } /* the paper margins come from @page */
+    body.mprint #mergePrint { display: block; }
   }
 </style>
 <style id="pagecss"></style>
@@ -105,6 +111,7 @@
       <div id="wm"><span></span></div>
       <div id="page" contenteditable="true" spellcheck="true"></div>
       <div id="ftr" contenteditable="true"></div>
+      <div id="mergePrint"></div>
     </div>
   </div>
   <aside id="comments"><h4>Comments</h4><div id="cmtList"></div></aside>
@@ -716,7 +723,7 @@ function withNames(fn) {
 // A field's text joins only across plain formatting: never across a link, mark, footnote reference, comment or block.
 const plainFormat = el => /^(B|I|U|S|STRONG|EM|FONT)$/.test(el.tagName) || (el.tagName === 'SPAN' && !el.className && !el.hasAttribute('contenteditable'));
 function chipsFromText(root) {
-  root.querySelectorAll(CHIP).forEach(c => { if (c.getAttribute('contenteditable') !== 'false') c.contentEditable = 'false'; if (c.childNodes.length !== 1 || c.firstChild.nodeType !== 3) c.textContent = fieldText(c.dataset.field); }); // as a file may have them
+  root.querySelectorAll(CHIP).forEach(c => { if (c.getAttribute('contenteditable') !== 'false') c.contentEditable = 'false'; if (c.childNodes.length > 1 || c.firstElementChild) c.textContent = fieldText(c.dataset.field); }); // as a file may have them; no children is an empty preview value
   if (!root.textContent.includes('«')) return;
   const runs = [], keyOf = n => { let b = n.parentNode; while (b !== root && plainFormat(b)) b = b.parentNode; return b; };
   let run = null, key = null;
@@ -767,8 +774,8 @@ async function selectRecipients() {
   try {
     await loadScript(SHEETJS);
     // CSV: decoded as UTF-8 here, and raw keeps each value as written (02134, "1,250.00").
-    let csv = /\.csv$/i.test(f.name) && new TextDecoder().decode(f.buffer);
-    if (csv && csv.includes('\uFFFD')) csv = new TextDecoder('windows-1252').decode(f.buffer); // not UTF-8: an older spreadsheet's export
+    let csv = false;
+    if (/\.csv$/i.test(f.name)) try { csv = new TextDecoder('utf-8', { fatal: true }).decode(f.buffer); } catch { csv = new TextDecoder('windows-1252').decode(f.buffer); } // not UTF-8: an older spreadsheet's export
     const wb = csv !== false ? XLSX.read(csv, { type: 'string', raw: true }) : XLSX.read(f.buffer);
     const ws = wb.Sheets[wb.SheetNames[0]];
     aoa = ws ? XLSX.utils.sheet_to_json(ws, { header: 1, raw: false, defval: '' }) : [];
@@ -820,6 +827,7 @@ async function docxRevisions(buffer) {
   const els = [...x.getElementsByTagNameNS(W_NS, '*')], kid = (el, name) => [...el.children].find(c => c.localName === name && c.namespaceURI === W_NS);
   const first = (el, name) => kid(el, name) || el.insertBefore(x.createElementNS(W_NS, 'w:' + name), el.firstChild);
   const moved = els.filter(el => el.localName === 'moveTo'); // mammoth drops moved text: unwrapped, it shows at its new place
+  const simple = els.filter(el => el.localName === 'fldSimple'); // mammoth drops simple fields (a MERGEFIELD): unwrapped, their shown text stays
   for (const el of els) {
     const k = el.localName;
     if (/Change$|^(moveFrom|moveTo|cellIns|cellDel|cellMerge)$/.test(k)) same.other = true;
@@ -830,8 +838,8 @@ async function docxRevisions(buffer) {
       for (const r of rs) first(first(r, 'rPr'), 'rStyle').setAttributeNS(W_NS, 'w:val', 'DeskRev' + i);
     }
   }
-  if (!revs.length && !moved.length) return same;
-  moved.forEach(el => el.replaceWith(...el.childNodes));
+  if (!revs.length && !moved.length && !simple.length) return same;
+  [...moved, ...simple].forEach(el => el.replaceWith(...el.childNodes));
   for (const v of revs) if (v.tag === 'del') for (const el of [...v.el.getElementsByTagNameNS(W_NS, 'delText')]) { const t = x.createElementNS(W_NS, 'w:t'); t.setAttributeNS('http://www.w3.org/XML/1998/namespace', 'xml:space', 'preserve'); t.textContent = el.textContent; el.replaceWith(t); }
   revs.forEach(v => v.el.replaceWith(...v.el.childNodes));
   zip.file('word/document.xml', new XMLSerializer().serializeToString(x));
@@ -863,26 +871,51 @@ async function newDoc() {
 // Builds a real .docx from the page with the "docx" library.
 async function saveDocx() {
   try { await loadScript(DOCXLIB); } catch (err) { return say('Save', err.message + '\nYou can still save as .doc from the File tab.'); }
-  const D = window.docx;
   paginateNow();
+  const kit = docxKit();
+  download((docname.value || 'Document') + '.docx', await window.docx.Packer.toBlob(docxDoc([docxSection(kit, docxChildren(page, kit), layout.startAt)])));
+  document.getElementById('saved').textContent = 'Saved to Downloads';
+}
+const plainMarks = f => { document.body.classList.add('plainmarks'); try { return f(); } finally { document.body.classList.remove('plainmarks'); } };
+// The body's Word paragraphs, from the page (or any element laid out like it).
+const docxChildren = (root, kit = docxKit()) => plainMarks(() => kit.blocks(root));
+// Word paragraphs from laid-out elements: blocks(root) for the body, lines(el) for the header or footer. Each field is a
+// MERGEFIELD showing «NAME». With rec, one recipient's merged copy: each field is rec's value as plain text, and tracked
+// changes count as accepted (deletions dropped, insertions plain).
+function docxKit(rec) {
+  const D = window.docx;
   const hex = c => { const m = String(c).match(/[\d.]+/g); return m && !(m.length === 4 && +m[3] === 0) ? m.slice(0, 3).map(x => Math.round(+x).toString(16).padStart(2, '0')).join('') : undefined; };
   const align = el => ({ center: D.AlignmentType.CENTER, right: D.AlignmentType.RIGHT, justify: D.AlignmentType.JUSTIFIED }[getComputedStyle(el).textAlign]);
   const look = el => { const cs = getComputedStyle(el); return { bold: +cs.fontWeight >= 600, italics: cs.fontStyle === 'italic', underline: cs.textDecorationLine.includes('underline') ? {} : undefined, strike: cs.textDecorationLine.includes('line-through'), color: hex(cs.color), size: Math.round(parseFloat(cs.fontSize) * 1.5), font: cs.fontFamily.split(',')[0].replace(/["']/g, ''), superScript: cs.verticalAlign === 'super', subScript: cs.verticalAlign === 'sub' }; };
   let rev = 0; // w:id of each tracked run
+  // text styled as el, the element it sits in.
+  function textRun(text, el) {
+    let bg; for (let e = el; e && e !== page; e = e.parentElement) { const b = hex(getComputedStyle(e).backgroundColor); if (b) { bg = b; break; } if (/^(P|LI|TD|TH|H\d)$/.test(e.tagName)) break; }
+    const o = { text, ...look(el), shading: bg ? { fill: bg } : undefined }, m = !rec && el.closest('ins,del');
+    // shortcut: nested marks save as the innermost one only; fine until marks nest across authors in practice.
+    if (m) { const d = new Date(m.dataset.date || NaN); Object.assign(o, { id: rev++, author: m.dataset.author || author(), date: (isNaN(d) ? new Date() : d).toISOString().slice(0, 19) + 'Z' }); }
+    return new D[m ? (m.tagName === 'INS' ? 'InsertedTextRun' : 'DeletedTextRun') : 'TextRun'](o);
+  }
+  // A field from data-field, never the chip's text (that is the preview value while preview is on). Word needs the
+  // name quoted when it has spaces; SimpleMailMergeField does not quote it, and its «NAME» run is unformatted.
+  function field(chip) {
+    const f = chip.dataset.field, el = chip.parentElement;
+    if (rec) return rec[f] ? textRun(rec[f], el) : null;
+    if (el.closest('ins,del')) return textRun(fieldText(f), el); // a tracked run holds text only
+    const fld = new D.SimpleField(` MERGEFIELD "${f.replace(/["\\]/g, '\\$&')}" `);
+    fld.root.push(new D.TextRun({ text: fieldText(f), ...look(el) }));
+    return fld;
+  }
   function runs(node) {
     const out = [];
     node.childNodes.forEach(n => {
-      if (n.nodeType === 3) {
-        if (!n.nodeValue) return;
-        let bg; for (let e = n.parentElement; e && e !== page; e = e.parentElement) { const b = hex(getComputedStyle(e).backgroundColor); if (b) { bg = b; break; } if (/^(P|LI|TD|TH|H\d)$/.test(e.tagName)) break; }
-        const o = { text: n.nodeValue, ...look(n.parentElement), shading: bg ? { fill: bg } : undefined }, m = n.parentElement.closest('ins,del');
-        // shortcut: nested marks save as the innermost one only; fine until marks nest across authors in practice.
-        if (m) { const d = new Date(m.dataset.date || NaN); Object.assign(o, { id: rev++, author: m.dataset.author || author(), date: (isNaN(d) ? new Date() : d).toISOString().slice(0, 19) + 'Z' }); }
-        out.push(new D[m ? (m.tagName === 'INS' ? 'InsertedTextRun' : 'DeletedTextRun') : 'TextRun'](o));
-      } else if (n.classList?.contains('fld')) out.push(new D.TextRun({ children: [n.dataset.f === 'pages' ? D.PageNumber.TOTAL_PAGES : D.PageNumber.CURRENT], ...look(n) })); // a real page-number field
+      if (n.nodeType === 3) { if (n.nodeValue) out.push(textRun(n.nodeValue, n.parentElement)); }
+      else if (n.nodeName === 'DEL' && rec) return; // accepted: deleted text is gone
+      else if (n.matches?.(CHIP)) { const f = field(n); if (f) out.push(f); }
+      else if (n.classList?.contains('fld')) out.push(new D.TextRun({ children: [n.dataset.f === 'pages' ? D.PageNumber.TOTAL_PAGES : D.PageNumber.CURRENT], ...look(n) })); // a real page-number field
       else if (n.nodeName === 'BR') out.push(new D.TextRun({ break: 1 }));
       else if (n.nodeName === 'IMG') { const img = imageRun(n); if (img) out.push(img); }
-      else if (n.nodeName === 'A' && /^(https?|mailto):/.test(n.getAttribute('href') || '')) out.push(new D.ExternalHyperlink({ link: n.href, children: n.querySelector('ins,del') ? runs(n) : [new D.TextRun({ text: n.innerText, style: 'Hyperlink' })] }));
+      else if (n.nodeName === 'A' && /^(https?|mailto):/.test(n.getAttribute('href') || '')) out.push(new D.ExternalHyperlink({ link: n.href, children: n.querySelector('ins,del,' + CHIP) ? runs(n) : [new D.TextRun({ text: n.innerText, style: 'Hyperlink' })] }));
       else if (n.nodeType === 1 && !/^(UL|OL|TABLE)$/.test(n.nodeName) && !pager.isGap(n)) out.push(...runs(n));
     });
     return out;
@@ -915,9 +948,6 @@ async function saveDocx() {
     });
     return out;
   }
-  const [w, h] = pageDims(), [mt, ms] = MARGINS[layout.margin];
-  const tw = cm => Math.round(cm * 567);
-  const plainMarks = f => { document.body.classList.add('plainmarks'); try { return f(); } finally { document.body.classList.remove('plainmarks'); } };
   // Header/footer: one paragraph per line (each block, and the text between blocks), with its own alignment.
   function lines(el) {
     const out = [], line = [], flush = () => { const ns = line.splice(0); if (ns.some(n => n.textContent.trim())) out.push(new D.Paragraph({ children: runs({ childNodes: ns }), alignment: align(el) })); };
@@ -925,19 +955,83 @@ async function saveDocx() {
     flush();
     return el.textContent.trim() ? out : [];
   }
-  const doc = new D.Document({
+  return { blocks, lines };
+}
+// One section: the template's page setup, header and footer, with page numbers starting at start.
+function docxSection(kit, children, start) {
+  const D = window.docx, [w, h] = pageDims(), [mt, ms] = MARGINS[layout.margin], tw = cm => Math.round(cm * 567);
+  return {
+    properties: { titlePage: layout.firstPage || undefined, page: { size: { width: tw(w), height: tw(h) }, margin: { top: tw(mt), bottom: tw(mt), left: tw(ms), right: tw(ms) }, pageNumbers: { start } }, column: layout.cols > 1 ? { count: layout.cols, space: 708 } : undefined },
+    // Different first page: sheet 1 gets an empty header and footer.
+    headers: { default: new D.Header({ children: kit.lines(hdr) }), first: layout.firstPage ? new D.Header({ children: [new D.Paragraph('')] }) : undefined },
+    footers: { default: new D.Footer({ children: kit.lines(ftr) }), first: layout.firstPage ? new D.Footer({ children: [new D.Paragraph('')] }) : undefined },
+    children,
+  };
+}
+function docxDoc(sections) {
+  const D = window.docx;
+  return new D.Document({
     creator: 'Desk Write', title: docname.value,
     numbering: { config: [{ reference: 'num', levels: Array.from({ length: 9 }, (_, i) => ({ level: i, format: [D.LevelFormat.DECIMAL, D.LevelFormat.LOWER_LETTER, D.LevelFormat.LOWER_ROMAN][i % 3], text: `%${i + 1}.`, alignment: D.AlignmentType.START, style: { paragraph: { indent: { left: 720 * (i + 1), hanging: 360 } } } })) }] },
-    sections: [{
-      properties: { titlePage: layout.firstPage || undefined, page: { size: { width: tw(w), height: tw(h) }, margin: { top: tw(mt), bottom: tw(mt), left: tw(ms), right: tw(ms) }, pageNumbers: { start: layout.startAt } }, column: layout.cols > 1 ? { count: layout.cols, space: 708 } : undefined },
-      // Different first page: sheet 1 gets an empty header and footer.
-      headers: { default: new D.Header({ children: lines(hdr) }), first: layout.firstPage ? new D.Header({ children: [new D.Paragraph('')] }) : undefined },
-      footers: { default: new D.Footer({ children: lines(ftr) }), first: layout.firstPage ? new D.Footer({ children: [new D.Paragraph('')] }) : undefined },
-      children: plainMarks(() => blocks(page)),
-    }],
+    sections,
   });
-  download((docname.value || 'Document') + '.docx', await D.Packer.toBlob(doc));
-  document.getElementById('saved').textContent = 'Saved to Downloads';
+}
+
+/* ---------- finish & merge ---------- */
+// Finish never touches the page or its autosave: the .docx is built from the laid-out page with each recipient's values
+// put in as text, and print fills #mergePrint, which only print shows.
+let merging = ''; // the progress line while Finish runs
+const showMerge = (done, total) => { merging = `Merging… ${done} of ${total}`; updateState(); };
+const tick = () => new Promise(r => setTimeout(r));
+// Warns once about fields the recipient list lacks: they merge as empty. Fields in deleted text are not merged.
+function mergeWarn() {
+  const miss = Merge.missingFields([...page.querySelectorAll(CHIP)].filter(c => !c.closest('del')).map(c => c.dataset.field), mergeData.fields);
+  if (miss.length) say('Finish & merge', `These fields are not in the recipient list: ${miss.join(', ')}.`); // not awaited: the merge goes on
+}
+// One HTML copy of the template per recipient: tracked changes accepted, each field its value as escaped text.
+async function mergedCopies(onProgress) {
+  const recs = mergeData.records, t = document.createElement('template'), out = [];
+  t.innerHTML = templateHTML(page); // inert: nothing in it loads or runs
+  t.content.querySelectorAll('del').forEach(d => d.remove());
+  t.content.querySelectorAll('ins').forEach(i => i.replaceWith(...i.childNodes));
+  const slots = [...t.content.querySelectorAll(CHIP)].map(c => { const s = document.createTextNode(''); c.replaceWith(s); return [s, c.dataset.field]; });
+  for (let i = 0; i < recs.length; i++) {
+    if (i % 200 === 0) { onProgress(i, recs.length); await tick(); }
+    for (const [s, f] of slots) s.data = recs[i][f] ?? '';
+    out.push(t.innerHTML);
+  }
+  onProgress(recs.length, recs.length);
+  return out;
+}
+async function mergedDocx() {
+  const recs = mergeData?.records;
+  if (!recs?.length || merging) return;
+  try { await loadScript(DOCXLIB); } catch (err) { return say('Finish & merge', err.message); }
+  mergeWarn(); showMerge(0, recs.length);
+  try {
+    paginateNow();
+    const sections = [];
+    // In batches, so the window stays responsive. shortcut: the page is read between batches, so an edit made during a
+    // long merge reaches the later copies; lock the page if that turns out to matter.
+    for (let i = 0; i < recs.length; i += 200) {
+      showMerge(i, recs.length); await tick();
+      plainMarks(() => recs.slice(i, i + 200).forEach(rec => { const kit = docxKit(rec); sections.push(docxSection(kit, kit.blocks(page), 1)); }));
+    }
+    showMerge(recs.length, recs.length); await tick();
+    download(`${docname.value || 'Document'} — merged.docx`, await window.docx.Packer.toBlob(docxDoc(sections)));
+  } catch (err) { say('Finish & merge', 'Could not create the merged .docx: ' + err.message); }
+  finally { merging = ''; updateState(); }
+}
+async function printMerged() {
+  if (!mergeData?.records.length || merging) return;
+  mergeWarn(); merging = 'Merging…';
+  const box = document.getElementById('mergePrint'), css = document.getElementById('pagecss'), was = css.textContent, [mt, ms] = MARGINS[layout.margin];
+  try {
+    box.innerHTML = (await mergedCopies(showMerge)).map(h => `<div class="mcopy">${h}</div>`).join('');
+    css.textContent = `@page { size: ${layout.size} ${layout.orient}; margin: ${mt}cm ${ms}cm }`; // every page of a copy gets the margins
+    document.body.classList.add('mprint');
+    await new Promise(r => { addEventListener('afterprint', r, { once: true }); window.print(); });
+  } finally { document.body.classList.remove('mprint'); box.textContent = ''; css.textContent = was; merging = ''; updateState(); }
 }
 
 function save(kind) {
@@ -1091,7 +1185,7 @@ const ribbon = buildRibbon(document.getElementById('ribbon'), [
       { t: 'text', id: 'mpos' },
       { icon: '▶', id: 'mnext', title: 'Next recipient', on: () => setPreview(true, previewAt + 1) },
     ] },
-    { name: 'Finish', items: [{ t: 'menu', label: 'Finish & merge', icon: '⇶', big: true, id: 'mfinish', title: 'One letter per recipient', items: [] }] },
+    { name: 'Finish', items: [{ t: 'menu', label: 'Finish & merge', icon: '⇶', big: true, id: 'mfinish', title: 'One letter per recipient', items: [['Save merged as .docx', mergedDocx], ['Print merged…', printMerged]] }] },
   ] },
   { name: 'Review', groups: [
     { name: 'Proofing', items: [
@@ -1133,12 +1227,12 @@ function updateState() {
   ribbon.el('track')?.classList.toggle('on', trackOn);
   if (ribbon.el('mfield')) {
     const n = mergeData?.records.length || 0, el = ribbon.el;
-    el('mstatus').textContent = mergeStatus;
+    el('mstatus').textContent = merging || mergeStatus;
     el('mfield').disabled = !mergeData || lastEditable !== page;
     el('mpreview').disabled = !n; el('mpreview').classList.toggle('on', previewOn);
     el('mprev').disabled = !previewOn || previewAt <= 0; el('mnext').disabled = !previewOn || previewAt >= n - 1;
     el('mpos').textContent = previewOn ? `${previewAt + 1} of ${n}` : '';
-    el('mfinish').disabled = true; // shortcut: Finish & merge comes with the merged .docx and print outputs
+    el('mfinish').disabled = !n || !!merging;
   }
   const f = ribbon.el('font'), s = ribbon.el('size');
   if (f && document.body.contains(f)) { const v = (document.queryCommandValue('fontName') || '').split(',')[0].replace(/["']/g, ''); if (FONTS.includes(v)) f.value = v; }
