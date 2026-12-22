@@ -105,6 +105,21 @@ const TYPES = { col: 'barChart', stacked: 'barChart', bar: 'barChart', line: 'li
 
   await ev(`wrap.scrollTop = 0; wrap.scrollLeft = 0; 0`);
 
+  // A hidden B3 (filter or merge) used to make rowH 0 and hang the save; time out instead of waiting forever.
+  const within = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error('xlsxBytes() did not finish in 5 s (hang)')), ms))]);
+  const fromOf = f => all(f['xl/drawings/drawing1.xml'].match(/<xdr:from>(.*?)<\/xdr:from>/)[1], />(\d+)</g).map(Number);
+  for (const [name, extra] of [['filter hides row 3', { filter: { range: 'A1:C7', hide: { 1: ['Feb'] } } }], ['merge B2:C3', { merges: ['B2:C3'] }]]) {
+    await check(name, async () => {
+      await setBook([{ name: 'Sheet1', cells: table, ...extra, charts: [chart('col')] }]);
+      eq(`${name}: save finishes, same anchor`, fromOf(await within(saved(), 5000)), [3, (300 - 44 - 3 * 72) * 9525, 0, 9 * 9525]);
+    });
+  }
+  await check('control character', async () => {
+    await setBook([{ name: 'Sheet1', cells: { ...table, B1: 'Sa\x01les' }, charts: [chart('col')] }]);
+    const f = await saved(); await valid('control character in a header', f);
+    eq('control character: dropped from the cached name', all(f['xl/charts/chart1.xml'], /<c:tx><c:strRef>.*?<c:v>(.*?)<\/c:v>/g)[0], 'Sales');
+  });
+
   // Reading back: save with xlsxBytes(), optionally edit the zip, reopen with openBuffer.
   const reopen = (edit = '') => ev(`(async () => {
     const said = [], ask0 = window.ask; window.ask = async (t, f, o) => { said.push(o?.message); return null; }; // records say() text, no dialog

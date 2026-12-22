@@ -2,7 +2,7 @@
 const XlsxCharts = (() => {
   const EMU = 9525; // per px
   const NS_R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
-  const esc = escapeHtml; // common.js
+  const esc = s => escapeHtml(String(s).replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '')); // common.js; XML forbids these control characters
   const abs = a1 => a1.split(':').map(p => p.replace(/^([A-Z]+)(\d+)$/, '$$$1$$$2')).join(':');
   const strRef = (f, vals) => `<c:strRef><c:f>${esc(f)}</c:f><c:strCache><c:ptCount val="${vals.length}"/>${vals.map((v, i) => `<c:pt idx="${i}"><c:v>${esc(v)}</c:v></c:pt>`).join('')}</c:strCache></c:strRef>`;
   const numRef = (f, vals) => `<c:numRef><c:f>${esc(f)}</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="${vals.length}"/>${vals.map((v, i) => `<c:pt idx="${i}"><c:v>${v}</c:v></c:pt>`).join('')}</c:numCache></c:numRef>`;
@@ -39,7 +39,7 @@ const XlsxCharts = (() => {
   }
 
   // px from the cell area's top-left -> cell index (0-based) + offset in EMU.
-  function cellAt(px, size) { let i = 0, acc = 0; while (acc + size(i) <= px) acc += size(i++); return [i, Math.round((px - acc) * EMU)]; }
+  function cellAt(px, size) { let i = 0, acc = 0; while (size(i) > 0 && acc + size(i) <= px) acc += size(i++); return [i, Math.round((px - acc) * EMU)]; }
   function anchor(ch, colW, rowH, n) {
     const cw = i => colW(i + 1), rh = () => rowH;
     const pt = (tag, x, y) => { const [c, co] = cellAt(Math.max(0, x), cw), [r, ro] = cellAt(Math.max(0, y), rh); return `<xdr:${tag}><xdr:col>${c}</xdr:col><xdr:colOff>${co}</xdr:colOff><xdr:row>${r}</xdr:row><xdr:rowOff>${ro}</xdr:rowOff></xdr:${tag}>`; };
@@ -111,7 +111,7 @@ const XlsxCharts = (() => {
     if (refs.some(r => r[0].toLowerCase() !== sheetName.toLowerCase())) return 'its data is on another sheet';
     // XLSX (SheetJS) is loaded whenever an .xlsx is opened.
     const box = refs.map(r => XLSX.utils.decode_range(r[1])).reduce((a, b) => ({ s: { c: Math.min(a.s.c, b.s.c), r: Math.min(a.s.r, b.s.r) }, e: { c: Math.max(a.e.c, b.e.c), r: Math.max(a.e.r, b.e.r) } }));
-    if (box.e.c >= (geom.cols || Infinity) || box.e.r >= (geom.rows || Infinity)) return "its data is outside Grid's area";
+    if (box.e.c >= geom.cols || box.e.r >= geom.rows) return "its data is outside Grid's area";
     const bar = /^bar(3D)?Chart$/.test(kind.localName);
     const type = bar ? (val(kind, 'barDir') === 'bar' ? 'bar' : /stacked/i.test(val(kind, 'grouping')) ? 'stacked' : 'col') : TYPES[kind.localName] || 'col';
     const t = kid(plot.parentNode, 'title');

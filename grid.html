@@ -900,7 +900,6 @@ function chartData(ch, eng = engine) {
   }
   return { cats, series, refs };
 }
-const chartRefs = (ch, eng) => chartData(ch, eng).refs;
 function niceScale(min, max) {
   if (min === max) { max = min + 1; min = Math.min(0, min); }
   const raw = (max - min) / 5, mag = 10 ** Math.floor(Math.log10(raw)), step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => s >= raw);
@@ -1070,15 +1069,22 @@ async function save(kind) {
     return download(name + '.csv', '\ufeff' + lines.join('\r\n'), 'text/csv');
   }
   if (kind === 'xlsx') {
-    try { await loadScript(SHEETJS); await loadScript(JSZIPLIB); } catch (err) { return say('Save', err.message + '\nYou can still save as .csv or as a Grid file.'); }
-    download(name + '.xlsx', await xlsxBytes(), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    try { download(name + '.xlsx', await xlsxBytes(), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'); } catch (err) { return say('Save', err.message + '\nYou can still save as .csv or as a Grid file.'); }
     $('saved').textContent = 'Saved to Downloads';
   }
 }
 // Chart x/y are #area px, headers included; the drawing anchor counts from A1's corner.
-// Measured from B2/B3, never frozen (sticky cells report scrolled offsets).
-// shortcut: wrong if row 2 or 3 is hidden by a filter; upgrade if that matters.
-function chartOrigin() { const B2 = cellEl.B2, rowH = cellEl.B3.offsetTop - B2.offsetTop; return { x0: B2.offsetLeft - (S().colW[1] || DEFW), y0: B2.offsetTop - rowH, rowH }; }
+// Measured on column B from row 2 down, never row 1 / column A (frozen, sticky cells report scrolled offsets),
+// skipping cells hidden by a filter or a merge.
+function chartOrigin() {
+  const shown = r => rowEls[r].style.display !== 'none', vis = r => shown(r) && cellEl['B' + r].style.display !== 'none';
+  const rowsShown = (a, b) => { let n = 0; for (let k = a; k < b; k++) n += shown(k); return n; };
+  let r = 2; while (r < ROWS && !vis(r)) r++;
+  let q = r + 1; while (q < ROWS && !vis(q)) q++;
+  const B = cellEl['B' + r], d = cellEl['B' + q].offsetTop - B.offsetTop, n = rowsShown(r, q);
+  const rowH = d > 0 && n ? d / n : 21; // 21: the CSS row height
+  return { x0: B.offsetLeft - (S().colW[1] || DEFW), y0: B.offsetTop - rowH * (1 + rowsShown(2, r)), rowH };
+}
 // The whole .xlsx save: SheetJS writes cells, XlsxCharts adds the charts.
 async function xlsxBytes() {
   await loadScript(SHEETJS); await loadScript(JSZIPLIB);
