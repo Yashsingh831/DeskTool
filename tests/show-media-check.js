@@ -5,11 +5,10 @@
 if (process.env.DESK_TEST !== '1') { console.error('Refusing to run: set DESK_TEST=1 and point CDP_PORT at a dev app started with a scratch --user-data-dir (see header).'); process.exit(2); }
 const PORT = process.env.CDP_PORT || 9223;
 let fails = 0, ws, nid = 0; const pend = new Map();
+const cdp = (method, params = {}) => { const id = ++nid; ws.send(JSON.stringify({ id, method, params })); return new Promise(r => pend.set(id, r)); };
 const ev = async expr => {
-  const id = ++nid;
-  const p = new Promise(r => pend.set(id, r));
-  ws.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression: expr, awaitPromise: true, returnByValue: true } }));
-  const m = await p;
+  const m = await cdp('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
+  if (m.error) throw new Error(m.error.message);
   if (m.result.exceptionDetails) throw new Error(m.result.exceptionDetails.exception?.description || m.result.exceptionDetails.text);
   return m.result.result.value;
 };
@@ -110,6 +109,157 @@ const showChecks = async () => {
   });
 };
 
+// Media made in the page: a 1-second 640x360 webm from a canvas, a 1-second wav from bytes. Re-installed after every reload.
+const HELPERS = `
+  window.openDlg = () => [...document.querySelectorAll('dialog.chart-dlg[open]')].pop();
+  window.until = async (f, ms = 4000) => { const t = Date.now(); while (!(await f())) { if (Date.now() - t > ms) return false; await new Promise(r => setTimeout(r, 50)); } return true; };
+  window.mkWav = () => {
+    const n = 8000, b = new DataView(new ArrayBuffer(44 + n)), s = (o, t) => [...t].forEach((c, i) => b.setUint8(o + i, c.charCodeAt(0)));
+    s(0, 'RIFF'); b.setUint32(4, 36 + n, true); s(8, 'WAVE'); s(12, 'fmt '); b.setUint32(16, 16, true); b.setUint16(20, 1, true); b.setUint16(22, 1, true);
+    b.setUint32(24, 8000, true); b.setUint32(28, 8000, true); b.setUint16(32, 1, true); b.setUint16(34, 8, true); s(36, 'data'); b.setUint32(40, n, true);
+    for (let i = 0; i < n; i++) b.setUint8(44 + i, 128 + Math.round(60 * Math.sin((i / 8000) * 2 * Math.PI * 440)));
+    return new Blob([b.buffer], { type: 'audio/wav' });
+  };
+  // The first recording in a fresh window can come out empty: paint before starting, and try again.
+  window.mkWebm = async (tries = 3) => {
+    const c = Object.assign(document.createElement('canvas'), { width: 640, height: 360 }), g = c.getContext('2d'), parts = []; let t = 0;
+    const paint = () => { g.fillStyle = 'hsl(' + (t++ * 10) + ',80%,50%)'; g.fillRect(0, 0, 640, 360); };
+    paint(); const rec = new MediaRecorder(c.captureStream(30), { mimeType: 'video/webm' }), iv = setInterval(paint, 33);
+    rec.ondataavailable = e => parts.push(e.data);
+    rec.start(); await new Promise(r => setTimeout(r, 1000)); rec.stop(); await new Promise(r => (rec.onstop = r)); clearInterval(iv);
+    const b = new Blob(parts, { type: 'video/webm' });
+    return b.size || tries <= 1 ? b : mkWebm(tries - 1);
+  };
+  window.addVideo = async () => { const blob = await mkWebm(); const e = await insertMedia('video', { name: 'clip.webm', blob }); return { id: e.media, elId: e.id, size: blob.size }; };
+  0`;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const reload = async () => {
+  await cdp('Page.reload');
+  for (let i = 0; i < 100; i++) { await sleep(100); try { if (await ev(`document.readyState === 'complete' && typeof deck === 'object' && typeof mediaGet === 'function'`)) break; } catch {} }
+  await ev(HELPERS);
+};
+// A real mouse: move onto the point (hover), press, release.
+const click = async ([x, y]) => { await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y }); await sleep(150); for (const type of ['mousePressed', 'mouseReleased']) await cdp('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 }); };
+const centerOf = sel => ev(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 3]; })()`);
+const closeDialogs = `[...document.querySelectorAll('dialog[open]')].map(d => { const t = d.textContent; d.close(); return t; })`;
+
+const mediaChecks = async () => {
+  await ev(HELPERS);
+  await check('insert video', async () => {
+    await reset();
+    const r = await ev(`(async () => {
+      const v = await addVideo(), e = S().els.find(x => x.id === v.elId), img = new Image(); img.src = e.poster || ''; await img.decode().catch(() => {});
+      return { media: e.media === v.id && typeof v.id === 'string', mime: /^video\\//.test(e.mime), poster: /^data:image\\/jpeg/.test(e.poster), posterW: img.naturalWidth, aspect: Math.abs(e.w - e.h) < 0.5, shown: !!editor.querySelector('.el-video img[src^="data:image/jpeg"]'), pdf: (fillPrint(), !!$('printAll').querySelector('.el-video img[src^="data:image/jpeg"]')), stored: (await mediaGet(v.id))?.size === v.size };
+    })()`);
+    eq('insert video', r, { media: true, mime: true, poster: true, posterW: 480, aspect: true, shown: true, pdf: true, stored: true });
+  });
+  await check('insert audio', async () => {
+    await reset();
+    const r = await ev(`(async () => { const e = await insertMedia('audio', { name: 'beep.wav', blob: mkWav() }); return [e.type, /^audio\\//.test(e.mime), !!editor.querySelector('.el-audio svg'), !!document.querySelector('#thumbs .el-audio svg'), (fillPrint(), !!$('printAll').querySelector('.el-audio svg'))]; })()`);
+    eq('insert audio: speaker icon in slide, thumbnail and PDF', r, ['audio', true, true, true, true]);
+  });
+  await check('too large refused', async () => {
+    await reset();
+    const r = await ev(`(async () => { const e = await insertMedia('video', { name: 'big.webm', blob: { size: 201 * 2 ** 20, type: 'video/webm' } }); const msgs = ${closeDialogs}; return [e, S().els.length, undoStack.length, msgs.length, /200 MB/.test(msgs[0])]; })()`);
+    eq('too large refused: one message, nothing inserted', r, [null, 2, 0, 1, true]);
+  });
+  await check('unloadable refused', async () => {
+    await reset();
+    const r = await ev(`(async () => { const e = await insertMedia('video', { name: 'bad.mp4', blob: new Blob(['junk'], { type: 'video/mp4' }) }); const msgs = ${closeDialogs}; return [e, S().els.length, msgs.length]; })()`);
+    eq('unloadable refused: one message, nothing inserted', r, [null, 2, 1]);
+  });
+  await check('media autosave and reload', async () => {
+    await reset();
+    const v = await ev(`(async () => { const v = await addVideo(); window.orphan = await mediaPut(new Blob(['orphan'])); $('saved').textContent = ''; persist(); return { ...v, orphan }; })()`);
+    await sleep(800);
+    const r = await ev(`[localStorage['desk.show'].includes('data:video'), localStorage['desk.show'].length < 200000, $('saved').textContent]`);
+    eq('media autosave: no bytes in the deck, saved', r, [false, true, 'Saved on this computer']);
+    await reload();
+    const r2 = await ev(`(async () => [(await mediaGet(${JSON.stringify(v.id)}))?.size, await mediaGet(${JSON.stringify(v.orphan)}), await until(() => editor.querySelector('.el-video img'))])()`);
+    eq('media reload: blob kept, orphan pruned, poster shown', r2, [v.size, null, true]);
+  });
+  await check('undo and duplicate media', async () => {
+    await reset();
+    const v = await ev(`addVideo()`);
+    const r = await ev(`(async () => {
+      selId = ${JSON.stringify(v.elId)}; delSel(); const gone = !S().els.some(e => e.type === 'video');
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true }));
+      const back = S().els.find(e => e.type === 'video')?.media === ${JSON.stringify(v.id)};
+      dupSlide(); return [gone, back, !!(await mediaGet(${JSON.stringify(v.id)})), !!editor.querySelector('.el-video img'), deck.slides[1].els.find(e => e.type === 'video')?.media === ${JSON.stringify(v.id)}];
+    })()`);
+    eq('undo and duplicate media: undo restores, duplicate shares the id', r, [true, true, true, true, true]);
+    await sleep(800); await reload();
+    eq('undo and duplicate media: prune keeps the id', await ev(`mediaGet(${JSON.stringify(v.id)}).then(b => b?.size)`), v.size);
+  });
+  await check('slideshow click plays', async () => {
+    await reset();
+    await ev(`(async () => { await addVideo(); const a = await insertMedia('audio', { name: 'beep.wav', blob: mkWav() }); a.x = 2; a.y = 2; changed(); startShow(0); return until(() => $('stage').querySelector('video')?.src && $('stage').querySelector('audio')?.src); })()`);
+    await click(await centerOf('#stage .el-video'));
+    const r = await ev(`(async () => [await until(() => !$('stage').querySelector('video').paused, 2000), showIdx])()`);
+    eq('slideshow click plays: video plays, slide stays', r, [true, 0]);
+    const ac = await centerOf('#stage .el-audio');
+    await click(ac);
+    const a1 = await ev(`until(() => !$('stage').querySelector('audio').paused, 2000)`);
+    await click(ac);
+    const a2 = await ev(`(async () => [await until(() => $('stage').querySelector('audio').paused, 2000), showIdx])()`);
+    eq('slideshow click plays: audio icon toggles', [a1, ...a2], [true, true, 0]);
+    const r3 = await ev(`(() => { endShow(); const m = [...$('stage').querySelectorAll('video,audio')]; return [m.length, m.every(x => x.paused)]; })()`);
+    eq('slideshow click plays: endShow pauses all', r3, [2, true]);
+  });
+  await check('autoplay', async () => {
+    await reset();
+    const r = await ev(`(async () => { const v = await addVideo(); selId = v.elId; toggleAutoplay(); const on = findEl(v.elId).autoplay; startShow(0); const playing = await until(() => { const x = $('stage').querySelector('video'); return x && !x.paused; }); endShow(); return [on, playing]; })()`);
+    eq('autoplay: plays when the slide shows', r, [true, true]);
+  });
+  await check('unplayable', async () => {
+    await reset();
+    await ev(`(async () => { const id = await mediaPut(new Blob(['junk'], { type: 'video/mp4' })); addEl({ type: 'video', media: id, mime: 'video/mp4', name: 'bad.mp4', x: 20, y: 20, w: 40, h: 40 }); startShow(0); return until(() => $('stage').querySelector('video')?.error); })()`);
+    await click(await centerOf('#stage .el-video'));
+    const r = await ev(`(async () => { await until(() => $('stage').querySelector('.el-video').textContent.includes("can't")); const t = $('stage').querySelector('.el-video').textContent; endShow(); return [t.includes("This format can't be played"), showIdx]; })()`);
+    eq('unplayable: message on click', r, [true, -1]);
+  });
+  await check('media missing', async () => {
+    await reset();
+    const r = await ev(`(async () => {
+      addEl({ type: 'video', media: 'gone' + uid(), mime: 'video/mp4', name: 'gone.mp4', x: 20, y: 20, w: 40, h: 40 });
+      const ed = await until(() => editor.querySelector('.el-video').textContent.includes('Media missing'));
+      startShow(0); const sh = await until(() => $('stage').querySelector('.el-video').textContent.includes('Media missing')); endShow(); return [ed, sh];
+    })()`);
+    eq('media missing: box in the editor and the show', r, [true, true]);
+  });
+  await check('media in .show.json', async () => {
+    await reset();
+    const v = await ev(`addVideo()`);
+    const r = await ev(`(async () => {
+      const text = await deckJson(), d = deckFromJson(text); await mediaIn(d);
+      const e = d.slides[0].els.find(x => x.type === 'video'), b = await mediaGet(e.media), a = await mediaGet(${JSON.stringify(v.id)});
+      const same = b && new Uint8Array(await b.arrayBuffer()).join() === new Uint8Array(await a.arrayBuffer()).join();
+      return [text.includes('data:video/webm'), e.media !== ${JSON.stringify(v.id)}, same, 'data' in e, 'data' in S().els.find(x => x.type === 'video'), /^data:image\\/jpeg/.test(e.poster)];
+    })()`);
+    eq('media in .show.json: round trip', r, [true, true, true, false, false, true]);
+    const r2 = await ev(`(async () => {
+      const j = JSON.parse(await deckJson()); j.slides[0].els.find(x => x.type === 'video').data = 'data:text/html;base64,PHNjcmlwdD4=';
+      const d = deckFromJson(JSON.stringify(j)); await mediaIn(d); const e = d.slides[0].els.find(x => x.type === 'video');
+      return [e.data, await mediaGet(e.media)];
+    })()`);
+    eq('media in .show.json: data:text/html dropped', r2, [undefined, null]);
+  });
+  await check('.show.json style injection', async () => {
+    await reset();
+    const r = await ev(`(() => {
+      const evil = 'red" onmouseover="x';
+      const j = { slides: [{ layout: 'x" onclick="y', bg: 'red;" onclick="y', transition: 'a b', els: [
+        { type: 'shape', shape: 'rect', x: '1%;" onmouseover="x', y: 5, w: 10, h: 10, rot: '9deg" onclick="y', fill: evil, line: evil, font: 'Arial;" onclick="y', fg: '#fff', size: '1;" onclick="y' },
+        { type: 'text', role: 'x" onclick="y', va: 'x" onclick="y', anim: 'a b', align: 'left;" onclick="y', fill: 'transparent', x: 1, y: 1, w: 5, h: 5, html: 'hi' },
+        { type: 'image', src: 'data:image/png;base64,AAAA" onerror="x', x: 1, y: 1, w: 5, h: 5 },
+        { type: 'video', data: 'data:video/webm;base64,AAAA', poster: 'data:image/jpeg;base64,AA" onerror="x', x: 1, y: 1, w: 5, h: 5 } ] }] };
+      const d = deckFromJson(JSON.stringify(j)), html = d.slides.map(s => slideHTML(s, 'show') + slideHTML(s, 'edit')).join(''), s = d.slides[0];
+      return [/onmouseover|onclick|onerror/.test(html), s.els.map(e => e.type), s.els[0].fg, s.els[1].fill, s.els[0].fill, s.els[0].font];
+    })()`);
+    eq('.show.json style injection: nothing reaches the HTML', r, [false, ['shape', 'text', 'video'], '#fff', 'transparent', undefined, undefined]);
+  });
+};
+
 (async () => {
   const tabs = await (await fetch(`http://127.0.0.1:${PORT}/json`)).json();
   const page = tabs.find(t => t.type === 'page' && /(grid|show)\.html$/.test(t.url));
@@ -117,7 +267,7 @@ const showChecks = async () => {
   ws = new WebSocket(page.webSocketDebuggerUrl);
   await new Promise(r => (ws.onopen = r));
   ws.onmessage = e => { const m = JSON.parse(e.data); pend.get(m.id)?.(m); };
-  if (page.url.endsWith('grid.html')) await gridChecks(); else await showChecks();
+  if (page.url.endsWith('grid.html')) await gridChecks(); else { await showChecks(); await mediaChecks(); }
   if (page.url.endsWith('show.html')) await ev(`deck = blankDeck(); current = 0; undoStack.length = 0; redoStack.length = 0; changed(); 0`);
   console.log(fails ? `\n${fails} FAILED` : '\nall checks OK');
   process.exit(fails ? 1 : 0);

@@ -14,6 +14,7 @@ function pickFile(accept, mode = 'text') {
     input.onchange = () => {
       const file = input.files[0];
       if (!file) return;
+      if (mode === 'blob') return resolve({ name: file.name, blob: file }); // unread: big media is size-checked first
       const r = new FileReader();
       r.onload = () => resolve({ name: file.name, [mode]: r.result });
       if (mode === 'buffer') r.readAsArrayBuffer(file);
