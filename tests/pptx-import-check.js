@@ -133,11 +133,11 @@ const sizeChecks = async () => {
   });
 };
 
-// Builds a full package in the page: window.mkDeck({ slides: [{ tree, bg, attrs, layout, rels }], layouts: [{ tree, bg, attrs, rels }], master: { tree, bg, clrMap, rels }, theme, media }).
+// Builds a full package in the page: window.mkDeck({ slides: [{ tree, bg, attrs, layout, rels }], layouts: [{ tree, bg, attrs, rels }], master: { tree, bg, clrMap, rels }, theme, media, files: { path: text } }).
 // Each rels entry is [id, type, target] (targets relative to the part) or a raw <Relationship> string.
 const DECK = `
   window.PNG = color => { const c = document.createElement('canvas'); c.width = c.height = 2; const g = c.getContext('2d'); g.fillStyle = color; g.fillRect(0, 0, 2, 2); return Uint8Array.from(atob(c.toDataURL('image/png').split(',')[1]), ch => ch.charCodeAt(0)); };
-  window.mkDeck = async ({ slides, layouts = [{}], master = {}, theme, media = {} }) => {
+  window.mkDeck = async ({ slides, layouts = [{}], master = {}, theme, media = {}, files = {} }) => {
     await loadScript(JSZIPLIB); const z = new JSZip(), R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
     const NS = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="' + R + '"';
     const rel = list => '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + list.map(x => typeof x === 'string' ? x : '<Relationship Id="' + x[0] + '" Type="' + R + '/' + x[1] + '" Target="' + x[2] + '"/>').join('') + '</Relationships>';
@@ -150,6 +150,7 @@ const DECK = `
     z.file('ppt/slideMasters/_rels/slideMaster1.xml.rels', rel([...(theme ? [['rT', 'theme', '../theme/theme1.xml']] : []), ...(master.rels || [])]));
     if (theme) z.file('ppt/theme/theme1.xml', theme);
     for (const [n, b] of Object.entries(media)) z.file('ppt/media/' + n, b);
+    for (const [n, b] of Object.entries(files)) z.file(n, b);
     return z.generateAsync({ type: 'arraybuffer' });
   };
   window.themeXml = (colors = {}, major = 'Calibri Light', minor = 'Calibri') => {
@@ -317,6 +318,91 @@ const themeChecks = async () => {
   });
 };
 
+// Groups, tables, SmartArt drawings and connectors. 1 in = 914400 EMU; the slide is 13.333 x 7.5 in.
+const TREE = `
+  window.IN = 914400;
+  window.BOX = (x, y, cx, cy, xa = '') => '<a:xfrm' + xa + '><a:off x="' + x + '" y="' + y + '"/><a:ext cx="' + cx + '" cy="' + cy + '"/></a:xfrm>';
+  window.GRP = (inner, x = 0, y = 0, cx = IN, cy = IN, chx = cx, chy = cy, xa = '') => '<p:grpSp><p:nvGrpSpPr><p:cNvPr id="4" name="G"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm' + xa + '><a:off x="' + x + '" y="' + y + '"/><a:ext cx="' + cx + '" cy="' + cy + '"/><a:chOff x="0" y="0"/><a:chExt cx="' + chx + '" cy="' + chy + '"/></a:xfrm></p:grpSpPr>' + inner + '</p:grpSp>';
+  window.TX = (t, x = 0, y = 0, xa = '') => SP(BOX(x, y, IN, IN, xa), '<a:p><a:r><a:t>' + t + '</a:t></a:r></a:p>');
+  window.FRAME = (x, y, cx, cy, data) => '<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="7" name="F"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="' + x + '" y="' + y + '"/><a:ext cx="' + cx + '" cy="' + cy + '"/></p:xfrm><a:graphic><a:graphicData>' + data + '</a:graphicData></a:graphic></p:graphicFrame>';
+  window.CHART = '<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:tx><c:v>Bars</c:v></c:tx><c:val><c:numRef><c:numCache><c:pt idx="0"><c:v>5</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>';
+  window.DGM = FRAME(IN, IN, 6 * IN, 3 * IN, '<dgm:relIds xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram" r:dm="rD" r:lo="rL2" r:qs="rQ" r:cs="rC"/>');
+  window.DSP = '<dsp:drawing xmlns:dsp="http://schemas.microsoft.com/office/drawing/2008/diagram" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><dsp:spTree><dsp:nvGrpSpPr><dsp:cNvPr id="0" name=""/><dsp:cNvGrpSpPr/></dsp:nvGrpSpPr><dsp:grpSpPr/>' +
+    ['A', 'B', 'C'].map((t, i) => '<dsp:sp modelId="{' + i + '}"><dsp:nvSpPr><dsp:cNvPr id="0" name=""/><dsp:cNvSpPr/></dsp:nvSpPr><dsp:spPr>' + BOX(i * 2 * IN, IN, IN, IN) + '<a:prstGeom prst="roundRect"/><a:solidFill><a:schemeClr val="accent' + (i + 1) + '"/></a:solidFill></dsp:spPr><dsp:txBody><a:bodyPr/><a:p><a:r><a:t>' + t + '</a:t></a:r></a:p></dsp:txBody></dsp:sp>').join('') + '</dsp:spTree></dsp:drawing>';
+  window.DRAWREL = '<Relationship Id="rW" Type="http://schemas.microsoft.com/office/2007/relationships/diagramDrawing" Target="../diagrams/drawing1.xml"/>';
+  window.pct = e => [e.x, e.y, e.w, e.h].map(v => Math.round(v * 100) / 100);
+  window.CELL = (t, attrs = '', pr = '', rpr = '') => '<a:tc ' + attrs + '><a:txBody><a:bodyPr/><a:p>' + (t ? '<a:r>' + rpr + '<a:t>' + t + '</a:t></a:r>' : '') + '</a:p></a:txBody><a:tcPr>' + pr + '</a:tcPr></a:tc>';
+  window.TBL = (c00, c11, c12 = '') => FRAME(IN, IN, 6 * IN, 2 * IN, '<a:tbl><a:tblGrid><a:gridCol w="' + 2 * IN + '"/><a:gridCol w="' + IN + '"/><a:gridCol w="' + IN + '"/></a:tblGrid>' +
+    '<a:tr h="1">' + CELL('Head', c00, '', '<a:rPr b="1"/>') + CELL('', 'hMerge="1"') + CELL('X') + '</a:tr><a:tr h="1">' + CELL('a') + CELL('b', '', c11) + CELL('c', c12) + '</a:tr></a:tbl>');
+  0`;
+
+const treeChecks = async () => {
+  await ev(DECK); await ev(TREE);
+  await check('group placement', async () => {
+    const r = await ev(`(async () => { const d = await openPptx(await mkDeck({ slides: [{ tree: GRP(TX('In', 2 * IN, 2 * IN).replace(BOX(2 * IN, 2 * IN, IN, IN), BOX(2 * IN, 2 * IN, 2 * IN, 2 * IN)), IN, IN, 4 * IN, 4 * IN, 8 * IN, 8 * IN) }] }), 'x'); return d.slides[0].els.map(pct); })()`);
+    eq('group placement: child at slide (2in, 2in), size 1in, in percent', r, [[15, 26.67, 7.5, 13.33]]);
+  });
+  await check('nested group chart', async () => {
+    const r = await ev(`(async () => {
+      const frame = FRAME(0, 0, IN, IN, '<c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rC"/>');
+      const d = await openPptx(await mkDeck({ files: { 'ppt/charts/chart1.xml': CHART }, slides: [{ tree: GRP(GRP(frame)), rels: [['rC', 'chart', '../charts/chart1.xml']] }] }), 'x');
+      return [d.slides[0].els.map(e => e.type), d.skipped.filter(x => /chart/i.test(x))];
+    })()`);
+    eq('nested group chart: opens as a chart, not in the message', r, [['chart'], []]);
+  });
+  await check('group rotation and flip', async () => {
+    const r = await ev(`(async () => {
+      const d = await openPptx(await mkDeck({ slides: [{ tree: GRP(TX('A') + TX('B', 0, 0, ' rot="600000"') + TX('C', 0, 0, ' flipH="1"'), 0, 0, IN, IN, IN, IN, ' rot="1800000"') + TX('D', 0, 0, ' flipV="1"') }] }), 'x');
+      return [d.slides[0].els.map(e => e.rot || 0), d.skipped.filter(x => /flip/i.test(x)).length];
+    })()`);
+    eq('group rotation and flip: +30 on children, one flip line', r, [[30, 40, 30, 0], 1]);
+  });
+  await check('deep groups capped', async () => {
+    const r = await ev(`(async () => {
+      let t = TX('Bottom'); for (let i = 0; i < 25; i++) t = GRP(t);
+      const buf = await mkDeck({ slides: [{ tree: TX('Top') + t }] }), t0 = performance.now(), d = await openPptx(buf, 'x');
+      return [performance.now() - t0 < 3000, d.slides[0].els.map(e => e.html.replace(/<[^>]+>/g, '')), d.skipped.filter(x => /Bottom/.test(x)).length];
+    })()`);
+    eq('deep groups capped: fast, text past depth 20 named once', r, [true, ['Top'], 1]);
+  });
+  await check('table', async () => {
+    const r = await ev(`(async () => {
+      const d = await openPptx(await mkDeck({ theme: themeXml(), slides: [{ tree: TBL('gridSpan="2"', '<a:solidFill><a:schemeClr val="accent1"/></a:solidFill>') }] }), 'x');
+      const e = d.slides[0].els[0], t = new DOMParser().parseFromString(e.html, 'text/html'), td = [...t.querySelectorAll('tr')].map(r => [...r.cells]);
+      return [e.type, t.querySelectorAll('table tr').length, td[0][0].getAttribute('colspan'), td[0].length, td[1][1].getAttribute('style'), /font-weight:\\s*bold/.test(td[0][0].innerHTML), [...t.querySelectorAll('col')].map(c => c.style.width)];
+    })()`);
+    eq('table: text element, 2 rows, colspan 2 (merged cell dropped), accent1 cell, bold kept, column widths', r, ['text', 2, '2', 2, 'background:#4472c4', true, ['50%', '25%', '25%']]);
+  });
+  await check('hostile table', async () => {
+    const r = await ev(`(async () => {
+      const d = await openPptx(await mkDeck({ slides: [{ tree: TBL('gridSpan="9999"', '<a:solidFill><a:srgbClr val="red;x:expression(1)"/></a:solidFill>', 'rowSpan="-3"') }] }), 'x');
+      const h = d.slides[0].els[0].html, t = new DOMParser().parseFromString(h, 'text/html');
+      return [t.querySelector('td').getAttribute('colspan'), t.querySelectorAll('[rowspan]').length, /expression|red;/.test(h)];
+    })()`);
+    eq('hostile table: colspan capped at 50, bad rowspan dropped, bad colour gone', r, ['50', 0, false]);
+  });
+  await check('smartart drawing', async () => {
+    const r = await ev(`(async () => {
+      const d = await openPptx(await mkDeck({ theme: themeXml(), files: { 'ppt/diagrams/drawing1.xml': DSP }, slides: [{ tree: DGM, rels: [DRAWREL] }] }), 'x');
+      return d.slides[0].els.map(e => [e.type, e.shape, e.html.replace(/<[^>]+>/g, ''), e.fill, ...pct(e)]);
+    })()`);
+    const at = i => [Math.round((1 + 2 * i) / (12192000 / 914400) * 10000) / 100, Math.round(2 / 7.5 * 10000) / 100, 7.5, 13.33];
+    eq('smartart drawing: 3 shapes, texts, accent fills, inside the frame', r, [['shape', 'rounded', 'A', '#4472c4', ...at(0)], ['shape', 'rounded', 'B', '#ed7d31', ...at(1)], ['shape', 'rounded', 'C', '#a5a5a5', ...at(2)]]);
+  });
+  await check('smartart without drawing', async () => {
+    const r = await ev(`(async () => { const d = await openPptx(await mkDeck({ slides: [{ tree: DGM + TX('Rest') }] }), 'x'); return [d.slides[0].els.map(e => e.html.replace(/<[^>]+>/g, '')), d.skipped.filter(x => /diagram/i.test(x)).length]; })()`);
+    eq('smartart without drawing: one diagram line, rest opens', r, [['Rest'], 1]);
+  });
+  await check('connector lines', async () => {
+    const r = await ev(`(async () => {
+      const cxn = xa => '<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="8" name="L"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr><p:spPr>' + BOX(IN, IN, 3 * IN, 3 * IN, xa) + '<a:prstGeom prst="straightConnector1"/><a:ln w="25400"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln></p:spPr></p:cxnSp>';
+      const d = await openPptx(await mkDeck({ slides: [{ tree: cxn('') + cxn(' flipV="1"') }] }), 'x');
+      return [d.slides[0].els.map(e => [e.type, e.shape, e.line, e.lineW, e.rot]), Math.round(d.slides[0].els[0].w * 12192000 / 100 / 914400 * 100) / 100, d.skipped];
+    })()`);
+    eq('connector lines: line shapes, colour, width, diagonal angle, length, no message', r, [[['shape', 'line', '#ff0000', 2, 45], ['shape', 'line', '#ff0000', 2, -45]], 4.24, []]);
+  });
+};
+
 (async () => {
   const tabs = await (await fetch(`http://127.0.0.1:${PORT}/json`)).json();
   const page = tabs.find(t => t.type === 'page' && /show\.html$/.test(t.url));
@@ -326,6 +412,7 @@ const themeChecks = async () => {
   ws.onmessage = e => { const m = JSON.parse(e.data); pend.get(m.id)?.(m); };
   await sizeChecks();
   await themeChecks();
+  await treeChecks();
   await ev(`deck = blankDeck(); current = 0; undoStack.length = 0; redoStack.length = 0; changed(); 0`);
   console.log(fails ? `\n${fails} FAILED` : '\nall checks OK');
   process.exit(fails ? 1 : 0);

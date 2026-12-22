@@ -403,7 +403,7 @@ const pptxChecks = async () => {
     const r = await ev(`(async () => { deck = ${PLAIN}; current = 0; changed(); const z = await unzip(await pptxBytes()); return [await z.file('ppt/slides/slide1.xml').async('string'), await z.file('ppt/slides/slide2.xml').async('string')]; })()`);
     eq('plain deck unchanged: slide XML as before', r, PLAIN_XML);
   });
-  await check('grouped and newer charts named', async () => {
+  await check('grouped chart opens, newer chart named', async () => {
     await reset();
     const r = await ev(`(async () => {
       const text = t => '<p:sp><p:nvSpPr><p:cNvPr id="9" name="T"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="3048000" cy="1714500"/></a:xfrm></p:spPr><p:txBody><a:p><a:r><a:t>' + t + '</a:t></a:r></a:p></p:txBody></p:sp>';
@@ -416,8 +416,8 @@ const pptxChecks = async () => {
       const msgs = ${closeDialogs};
       return { msgs, slides: deck.slides.map(s => s.els.map(e => e.type === 'chart' ? 'chart ' + e.chart.series[0]?.name : e.html.replace(/<[^>]+>/g, ''))) };
     })()`);
-    eq('grouped and newer charts named: one dialog, one line each', [r.msgs.length, (r.msgs[0] || '').match(/inside a group or in a newer chart format/g)?.length], [1, 2]);
-    eq('grouped and newer charts named: the rest opens', r.slides, [['First', 'chart Bars'], ['Second']]);
+    eq('grouped chart opens, newer chart named: one dialog, one line', [r.msgs.length, (r.msgs[0] || '').match(/newer chart format/g)?.length, /group/.test(r.msgs[0] || '')], [1, 1, false]);
+    eq('grouped chart opens, newer chart named: the rest opens', r.slides, [['First', 'chart Bars', 'chart Bars'], ['Second']]);
   });
   await check('pptx colour injection', async () => {
     const r = await ev(`(async () => {
