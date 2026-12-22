@@ -180,7 +180,7 @@ const PPTX_SHAPES = { rect: 'rect', rounded: 'roundRect', ellipse: 'ellipse', tr
 const viewUrls = new Map();
 const viewUrl = u => {
   if (!u || u.length < 100000 || !/^data:[\w/.+-]+;base64,/.test(u.slice(0, 100))) return u;
-  if (!viewUrls.has(u)) { const i = u.indexOf(','), bin = atob(u.slice(i + 1)), a = new Uint8Array(bin.length); for (let k = 0; k < a.length; k++) a[k] = bin.charCodeAt(k); viewUrls.set(u, URL.createObjectURL(new Blob([a], { type: u.slice(5, u.indexOf(';')) }))); }
+  if (!viewUrls.has(u)) try { const i = u.indexOf(','), bin = atob(u.slice(i + 1)), a = new Uint8Array(bin.length); for (let k = 0; k < a.length; k++) a[k] = bin.charCodeAt(k); viewUrls.set(u, URL.createObjectURL(new Blob([a], { type: u.slice(5, u.indexOf(';')) }))); } catch { return u; } // bad base64: the page shows a broken picture, the rest still draws
   return viewUrls.get(u);
 };
 function elHTML(e, mode) {
@@ -753,7 +753,7 @@ async function openPptx(buffer, name) {
   // Layout and master pictures repeat on every slide: past 1920 px on the long side they are redrawn at 1920 (JPEG 0.85, or PNG when see-through). SVG stays as is.
   const sharedUrl = p => once('shared:' + p, async () => {
     const u = await imgUrl(p); if (!u || u.startsWith('data:image/svg')) return u;
-    const img = await loadImg(u).catch(() => null), k = img && 1920 / Math.max(img.naturalWidth, img.naturalHeight); if (!(k < 1)) return u;
+    const img = await loadImg(u).catch(() => null), k = img && 1920 / Math.max(img.naturalWidth, img.naturalHeight); if (!img || !(k < 1)) return u; // a picture that won't decode stays as the file had it
     const c = Object.assign(document.createElement('canvas'), { width: Math.round(img.naturalWidth * k), height: Math.round(img.naturalHeight * k) }), g = c.getContext('2d');
     g.drawImage(img, 0, 0, c.width, c.height);
     const a = u.startsWith('data:image/jpeg') ? [] : g.getImageData(0, 0, c.width, c.height).data; let clear = false; for (let i = 3; i < a.length && !clear; i += 4) clear = a[i] < 255;

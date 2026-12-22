@@ -519,6 +519,23 @@ const fixChecks = async () => {
     console.log(`     2000 rels to one drawing: ${r[0]} ms`);
     eq('many rels to one drawing: under 2000 ms, drawing opens once, one diagram line', [r[0] < 2000, r[1], r[2]], [true, ['A', 'B'], 1]);
   });
+  await check('corrupt master picture', async () => {
+    const r = await evT(`(async () => {
+      const d = await openPptx(await mkDeck({ media: { 'logo.png': new TextEncoder().encode('not a picture at all') }, master: { tree: PIC('rP'), rels: [['rP', 'image', '../media/logo.png']] }, slides: [{ tree: TX('Still here') }] }), 'x');
+      return texts(d).filter(Boolean);
+    })()`, 30000);
+    eq('corrupt master picture: deck opens with its text', r, ['Still here']);
+  });
+  await check('bad base64 background still renders', async () => {
+    const r = await ev(`(() => {
+      const o = JSON.parse(JSON.stringify(blankDeck())); o.slides[0].bgImg = 'data:image/png;base64,' + 'A'.repeat(100001);
+      deck = deckFromJson(JSON.stringify(o)); current = 0; selId = editingId = null; undoStack.length = 0; redoStack.length = 0;
+      try { changed(); } catch (e) { return 'threw: ' + e.message; }
+      return [!!deck.slides[0].bgImg, document.querySelectorAll('#editor .slide').length, document.querySelectorAll('#thumbs .thumb').length];
+    })()`);
+    eq('bad base64 background still renders: kept, editor and thumbnail drawn', r, [true, 1, 1]);
+    await reset();
+  });
   await check('table saved as text named', async () => {
     const r = await ev(`(async () => {
       deck = blankDeck(); const t = id => ({ id, type: 'text', x: 5, y: 5, w: 60, h: 20, html: '<table><tr><td>A</td><td>B</td></tr></table>' }); S().els = [t('a'), t('b')]; current = 0; changed();
