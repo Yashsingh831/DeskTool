@@ -58,7 +58,7 @@
   #page .pb { border-top: 1px dashed #9aa4b2; margin: 14pt 0; height: 0; position: relative; }
   #page .pb::after { content: 'Page break'; position: absolute; left: 50%; top: -8px; transform: translateX(-50%); background: var(--pagecolor, #fff); color: #9aa4b2; font-size: 9pt; padding: 0 6px; }
   #page .cmt { background: #fff2b3; border-bottom: 2px solid #e3b341; }
-  #page .mf { background: #e3e7ed; border-radius: 2px; white-space: nowrap; } /* a mail-merge field: one piece, no caret inside */
+  #page .mf { background: #e3e7ed; border-radius: 2px; } /* a mail-merge field: no caret inside; page gaps go before it (pager posAt) */
   #page ins { color: #1a7f37; text-decoration: underline; } #page del { color: #cf222e; text-decoration: line-through; }
   body.plainmarks #page :is(ins, del) { color: inherit; text-decoration: inherit; } /* while saving: marks are revisions, not formatting */
   #page.nogaps del { display: none; } /* readers of the text (plain text, word count, read aloud) skip deleted text */
@@ -567,7 +567,12 @@ function ownHistory(redo) {
   if (!ownUndo.length && !ownRedo.length) return false;
   const from = redo ? ownRedo : ownUndo, now = docSig(), e = from.at(-1);
   if (e?.sig !== now) return redo && !nativeRedo;
-  from.pop(); pager.lift(); replay(e.steps, !redo); e.sig = docSig(); (redo ? ownUndo : ownRedo).push(e);
+  from.pop(); pager.lift();
+  // e.native: our step finished the browser's edit just before it (fields made from pasted text); both go as one.
+  if (redo && e.native) document.execCommand('redo');
+  replay(e.steps, !redo);
+  if (!redo && e.native) document.execCommand('undo');
+  e.sig = docSig(); (redo ? ownUndo : ownRedo).push(e);
   setCaret(redo ? e.after : e.sel); changed();
   return true;
 }
@@ -635,7 +640,13 @@ function splitBlock(r) {
   return true;
 }
 // One tracked edit: r's text marked deleted, then text inserted as yours. Backspace-like (back) leaves the caret before it.
-function trackEdit(r, text, back = false) { ownEdit(() => { const at = r.collapsed ? r : markDeleted(r, back); if (text) markInserted(at, text); }); }
+function trackEdit(r, text, back = false) {
+  ownEdit(() => {
+    const at = r.collapsed ? r : markDeleted(r, back), a = topOf(at.startContainer);
+    if (text) markInserted(at, text);
+    if (typeof text === 'string' && text.includes('«')) chipsBetween(a?.previousSibling || a, topOf(at.startContainer)); // pasted «Name» text
+  });
+}
 // beforeinput while tracking: true when the edit was done here (the browser's is to be cancelled).
 function trackInput(e) {
   const t = e.inputType, tr = /^(delete|insertReplacementText|insertFromDrop)/.test(t) && e.getTargetRanges()[0], s = getSelection(), r = document.createRange(); // typing: the caret as it is (a target range skips a trailing space)
@@ -702,16 +713,19 @@ function withNames(fn) {
   try { return fn(); } finally { previewOn = true; paintChips(); }
 }
 // Turns «NAME» text into fields: in one text node or across adjacent ones (<b>«Ci</b><b>ty»</b>) of one block.
+// A field's text joins only across plain formatting: never across a link, mark, footnote reference, comment or block.
+const plainFormat = el => /^(B|I|U|S|STRONG|EM|FONT)$/.test(el.tagName) || (el.tagName === 'SPAN' && !el.className && !el.hasAttribute('contenteditable'));
 function chipsFromText(root) {
+  root.querySelectorAll(CHIP).forEach(c => { if (c.getAttribute('contenteditable') !== 'false') c.contentEditable = 'false'; if (c.childNodes.length !== 1 || c.firstChild.nodeType !== 3) c.textContent = fieldText(c.dataset.field); }); // as a file may have them
   if (!root.textContent.includes('«')) return;
-  const runs = [], blockOf = n => { let b = n.parentNode; while (b !== root && !BLOCKS.test(b.tagName)) b = b.parentNode; return b; };
-  let run = null, blk = null;
+  const runs = [], keyOf = n => { let b = n.parentNode; while (b !== root && plainFormat(b)) b = b.parentNode; return b; };
+  let run = null, key = null;
   const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
   for (let n = w.nextNode(); n; n = w.nextNode()) {
-    if (n.nodeType === 1) { if (/^(BR|IMG)$/.test(n.tagName) || n.matches(CHIP)) run = null; continue; } // a run stops at a line break, picture or field
+    if (n.nodeType === 1) { if (!plainFormat(n)) run = null; continue; } // any other element ends a run
     if (elAt(n).closest(CHIP)) continue;
-    const b = blockOf(n);
-    if (!run || b !== blk) { runs.push((run = [])); blk = b; }
+    const k = keyOf(n);
+    if (!run || k !== key) { runs.push((run = [])); key = k; }
     run.push(n);
   }
   for (const ts of runs) {
@@ -729,6 +743,10 @@ function chipsFromText(root) {
   }
   root.normalize();
 }
+let pastedFrom = null; // the top-level block before a paste or drop, while it is under way
+const topOf = n => { while (n && n.parentNode !== page) n = n.parentNode; return n; };
+// Fields from «Name» text in the top-level blocks a through b.
+function chipsBetween(a, b) { for (let x = a; x; x = x.nextSibling) { if (x.nodeType === 1 && !pager.isGap(x)) chipsFromText(x); if (x === b) break; } }
 function insertField(name) {
   if (!mergeData || lastEditable !== page || !savedRange) return; // no fields in the header or footer
   pager.stripAround(savedRange); restoreSel();
@@ -749,7 +767,9 @@ async function selectRecipients() {
   try {
     await loadScript(SHEETJS);
     // CSV: decoded as UTF-8 here, and raw keeps each value as written (02134, "1,250.00").
-    const wb = /\.csv$/i.test(f.name) ? XLSX.read(new TextDecoder().decode(f.buffer), { type: 'string', raw: true }) : XLSX.read(f.buffer);
+    let csv = /\.csv$/i.test(f.name) && new TextDecoder().decode(f.buffer);
+    if (csv && csv.includes('\uFFFD')) csv = new TextDecoder('windows-1252').decode(f.buffer); // not UTF-8: an older spreadsheet's export
+    const wb = csv !== false ? XLSX.read(csv, { type: 'string', raw: true }) : XLSX.read(f.buffer);
     const ws = wb.Sheets[wb.SheetNames[0]];
     aoa = ws ? XLSX.utils.sheet_to_json(ws, { header: 1, raw: false, defval: '' }) : [];
     d = Merge.readRecipients(aoa);
@@ -1129,7 +1149,17 @@ document.getElementById('ribbon').addEventListener('tabchange', updateState);
 /* ---------- events ---------- */
 // The browser's undo history spans the body, header and footer: count its redo steps from all three.
 const countHistory = e => { if (e.inputType === 'historyUndo') nativeRedo++; else if (e.inputType === 'historyRedo') nativeRedo--; else { nativeRedo = 0; ownRedo.length = 0; } };
-page.addEventListener('input', e => { if (/^insertFrom(Paste|Drop)$|^insertHTML$/.test(e.inputType)) pager.scrub(); countHistory(e); changed(); });
+page.addEventListener('input', e => {
+  if (/^insertFrom(Paste|Drop)$|^insertHTML$/.test(e.inputType)) pager.scrub();
+  countHistory(e);
+  if (pastedFrom && /^insertFrom(Paste|Drop)$/.test(e.inputType)) { // copy writes fields as «Name» text: make them fields again, one undo step with the paste
+    const a = pastedFrom.isConnected ? pastedFrom : page.firstChild, b = topOf(getSelection().focusNode), n = ownUndo.length;
+    pastedFrom = null; ownEdit(() => chipsBetween(a, b));
+    if (ownUndo.length > n) ownUndo.at(-1).native = true;
+    return;
+  }
+  changed();
+});
 [hdr, ftr].forEach(el => el.addEventListener('input', e => { countHistory(e); hfChanged(); })); // the body's layout does not depend on them
 // Gaps near an edit come out before the browser works out the edit, which it does before beforeinput: Backspace/Delete
 // at a page edge reach real text, and the edit sees only whole text nodes, never a piece a gap split off (normalize
@@ -1142,6 +1172,7 @@ page.addEventListener('beforeinput', e => {
   if (e.inputType.startsWith('history')) { pager.lift(); return repaginate(); } // repaginate: an undo with nothing to undo fires no input
   const stripped = stripSel();
   if (trackOn && e.cancelable && trackInput(e)) return e.preventDefault(); // after the strip: the edit sees whole text nodes
+  if (/^insertFrom(Paste|Drop)$/.test(e.inputType)) { const r = e.getTargetRanges()[0], s = getSelection(); const t = topOf(r ? r.startContainer : s.anchorNode); pastedFrom = t?.previousSibling || t; }
   // Text with no key before it (dictation, emoji panel): its insert was worked out against the gaps, so redo it now they're gone.
   if (stripped && e.inputType === 'insertText' && e.cancelable) { e.preventDefault(); document.execCommand('insertText', false, e.data); }
 });
@@ -1159,7 +1190,7 @@ function clip(e) {
   const box = document.createElement('div'); let f = r.cloneContents();
   for (let a = elAt(r.commonAncestorContainer); a && a !== page; a = a.parentElement) { const w = a.cloneNode(false); w.append(f); f = w; } // keep tables, lists and paragraph styles around a partial selection
   box.append(f);
-  e.clipboardData.setData('text/html', templateHTML(box)); e.clipboardData.setData('text/plain', withNames(() => pager.cleanText(s)));
+  e.clipboardData.setData('text/html', templateHTML(box, true)); e.clipboardData.setData('text/plain', withNames(() => pager.cleanText(s)));
   e.preventDefault();
   if (e.type === 'cut') { keepSel(); exec('delete'); }
 }

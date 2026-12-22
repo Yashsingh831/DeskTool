@@ -183,6 +183,71 @@ window.T = {
     await check('chips stay whole across pages', `T.settle().then(() => [pager.pages() > 1, page.querySelectorAll('.mf .pg').length, [...page.querySelectorAll('.mf')].every(m => m.textContent === '«City»')])`, [true, 0, true]);
   });
 
+  // Real Ctrl+C / Ctrl+X / Ctrl+V through the app's own copy handler and the browser's paste.
+  const ps = `[...page.querySelectorAll('p')].map(p => p.textContent.replace(/\\u00a0/g, ' '))`;
+  await step('copy and paste a chip with text', async () => {
+    await ev(`T.open('<p>Dear «City», hi</p><p>x</p>').then(() => { const r = document.createRange(); r.selectNodeContents(page.querySelector('p')); getSelection().removeAllRanges(); getSelection().addRange(r); return T.frames(1); })`);
+    await press('c', 1, CTRL);
+    await ev(`T.caretAt(page.querySelectorAll('p')[1].firstChild, 1)`);
+    await press('v', 1, CTRL);
+    await check('copy and paste a chip with text', `T.settle().then(() => [${ps}, T.chips(), page.querySelectorAll('p')[1].querySelectorAll('.mf').length, page.querySelectorAll('p p, .mf p').length])`,
+      [['Dear «City», hi', 'xDear «City», hi'], [['City', '«City»', 'false'], ['City', '«City»', 'false']], 1, 0]);
+    await press('z', 1, CTRL);
+    await check('one Ctrl+Z undoes the paste', `T.settle().then(() => [${ps}, T.chips().length])`, [['Dear «City», hi', 'x'], 1]);
+    await press('y', 1, CTRL);
+    await check('Ctrl+Y redoes the paste', `T.settle().then(() => [${ps}, T.chips().length])`, [['Dear «City», hi', 'xDear «City», hi'], 2]);
+  });
+
+  await step('cut and paste a chip with text', async () => {
+    await ev(`T.open('<p>Dear «City», hi</p><p>x</p>').then(() => { const r = document.createRange(); r.selectNodeContents(page.querySelector('p')); getSelection().removeAllRanges(); getSelection().addRange(r); return T.frames(1); })`);
+    await press('x', 1, CTRL);
+    await ev(`T.settle().then(() => T.caretAt(page.querySelectorAll('p')[1].firstChild, 1))`);
+    await press('v', 1, CTRL);
+    await check('cut and paste a chip with text', `T.settle().then(() => [page.textContent.replace(/\\u00a0/g, ' '), T.chips(), page.querySelectorAll('p')[1].querySelectorAll('.mf').length])`,
+      ['xDear «City», hi', [['City', '«City»', 'false']], 1]);
+  });
+
+  await step('paste a chip on its own', async () => {
+    await ev(`T.open('<p>«City»</p><p>ab</p>').then(() => { const r = document.createRange(); r.selectNode(page.querySelector('.mf')); getSelection().removeAllRanges(); getSelection().addRange(r); return T.frames(1); })`);
+    await press('c', 1, CTRL);
+    await ev(`T.caretAt(page.querySelectorAll('p')[1].firstChild, 1)`);
+    await press('v', 1, CTRL);
+    await check('paste a chip on its own: inline', `T.settle().then(() => [${ps}, page.querySelectorAll('p')[1].querySelectorAll('.mf').length, T.chips().length])`, [['«City»', 'a«City»b'], 1, 2]);
+  });
+
+  await step('tracked paste of a chip', async () => {
+    await ev(`T.open('<p>«City»</p><p>ab</p>').then(() => { const r = document.createRange(); r.selectNode(page.querySelector('.mf')); getSelection().removeAllRanges(); getSelection().addRange(r); return T.frames(1); })`);
+    await press('c', 1, CTRL);
+    await ev(`setTracking(true).then(() => T.caretAt(page.querySelectorAll('p')[1].firstChild, 1))`);
+    await press('v', 1, CTRL);
+    await check('tracked paste: a field inside the insertion', `T.settle().then(() => [${ps}, !!page.querySelector('ins > .mf'), T.chips().length])`, [['«City»', 'a«City»b'], true, 2]);
+    await press('z', 1, CTRL);
+    await check('tracked paste: one Ctrl+Z', `T.settle().then(() => [${ps}, page.querySelectorAll('ins').length, T.chips().length])`, [['«City»', 'ab'], 0, 1]);
+    await ev(`setTracking(false)`);
+  });
+
+  await step('long preview value wraps', async () => {
+    await ev(`T.recips('long.csv', 'City\\r\\n' + 'word '.repeat(64).trim() + '\\r\\n').then(() => T.open('<p>Dear «City»</p>')).then(() => { setPreview(true, 0); return T.settle(); })`);
+    await check('long preview value wraps inside the page', `[page.querySelector('.mf').textContent.length, page.querySelector('.mf').getBoundingClientRect().right <= page.getBoundingClientRect().right + 1]`, [319, true]);
+    await ev(`setPreview(false)`);
+  });
+
+  await step('windows-1252 CSV', async () => {
+    await ev(`T.recips('old.csv', new Uint8Array([...'Name\\r\\nJos\\u00e9\\r\\n'].map(c => c.charCodeAt(0))).buffer)`);
+    await check('windows-1252 CSV', `mergeData.records[0].Name`, 'José');
+  });
+
+  await step('fields never join across marks and links', async () => {
+    await check('across a deletion: no field, nothing lost', `T.open('<p>«A<del>B</del>C»</p>').then(() => [T.chips(), page.querySelector('p').innerHTML])`, [[], '«A<del>B</del>C»']);
+    await check('across a footnote reference: no field, nothing lost', `T.open('<p>«x<sup><a href="#fn1" id="fr1">1</a></sup>y»</p>').then(() => [T.chips(), page.querySelector('p').innerHTML])`, [[], '«x<sup><a href="#fn1" id="fr1">1</a></sup>y»']);
+    await check('inside a deletion: a field in it', `T.open('<p>a<del>«Ci<b>ty»</b></del></p>').then(() => [T.chips().map(c => c[0]), !!page.querySelector('del .mf')])`, [['City'], true]);
+  });
+
+  await step('opened field spans are cleaned', async () => {
+    await ev(`T.openFile('t.html', '<p>a <span class="mf" data-field="H"><b>secret</b> text</span></p>')`);
+    await check('opened field spans are cleaned', `[T.chips(), page.textContent.includes('secret'), !!page.querySelector('.mf *')]`, [[['H', '«H»', 'false']], false, false]);
+  });
+
   console.log(fails ? `\n${fails} FAILED` : '\nall mail merge checks OK');
   process.exit(fails ? 1 : 0);
 })().catch(e => { console.log('FAIL ' + e.message); process.exit(1); });
