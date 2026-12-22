@@ -41,6 +41,20 @@ window.T = {
   // The text from the caret to the end of the paragraph.
   after() { const r = getSelection().getRangeAt(0).cloneRange(), p = page.querySelector('p'); r.setEnd(p, p.childNodes.length); return r.toString(); },
   async capture(fn) { const d = window.download; let got; window.download = (n, c) => (got = c); try { await fn(); } finally { window.download = d; } return got; },
+  // A minimal .docx around a w:body; rId9 is an external hyperlink.
+  async docx(body) {
+    await loadScript('vendor/jszip.min.js');
+    const z = new JSZip(), x = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>', R = 'http://schemas.openxmlformats.org/';
+    z.file('[Content_Types].xml', x + '<Types xmlns="' + R + 'package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
+    z.file('_rels/.rels', x + '<Relationships xmlns="' + R + 'package/2006/relationships"><Relationship Id="rId1" Type="' + R + 'officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>');
+    z.file('word/_rels/document.xml.rels', x + '<Relationships xmlns="' + R + 'package/2006/relationships"><Relationship Id="rId9" Type="' + R + 'officeDocument/2006/relationships/hyperlink" Target="https://example.com/" TargetMode="External"/></Relationships>');
+    z.file('word/document.xml', x + '<w:document xmlns:w="' + R + 'wordprocessingml/2006/main" xmlns:r="' + R + 'officeDocument/2006/relationships"><w:body>' + body + '</w:body></w:document>');
+    return z.generateAsync({ type: 'arraybuffer' });
+  },
+  async openBytes(buffer) { const p = window.pickFile; window.pickFile = async () => ({ name: 't.docx', buffer }); try { await openDoc(); } finally { window.pickFile = p; } await T.settle(); },
+  // The open message dialogs' texts; closes them.
+  dialogs() { const m = [...document.querySelectorAll('dialog.dlg')].map(d => d.querySelector('.msg')?.textContent || ''); document.querySelectorAll('dialog.dlg').forEach(d => d.close()); return m; },
+  revs: () => [...page.querySelectorAll('ins,del')].map(m => [m.tagName.toLowerCase(), m.textContent, m.dataset.author, (m.dataset.date || '').slice(0, 16), m.parentElement.tagName, new RegExp('^' + (m.tagName === 'INS' ? 'Inserted' : 'Deleted') + ' by ' + m.dataset.author + ', .').test(m.title)]),
 };
 0`;
 const before = () => ev(`T.settle().then(() => { window.__before = pager.cleanHTML(page); })`);
@@ -186,6 +200,36 @@ const restored = () => `T.settle().then(() => [pager.cleanHTML(page) === __befor
   await step('plain text skips deletions', async () => {
     await ev(`T.open('<p>abc</p>').then(() => T.caretAt(T.t(1), 3))`); await press('Backspace');
     await check('plain text skips deletions', `T.settle().then(() => T.capture(() => save('txt'))).then(t => t.trim())`, 'ab');
+  });
+
+  const rev = (k, a, d) => `<w:${k} w:id="${a.length}" w:author="${a}" w:date="${d}:00Z">`;
+  await step('docx round trip', async () => {
+    await ev(`T.open('<p>a<ins data-author="Ann" data-date="2026-01-02T03:04:05.678Z">bb</ins>c<del data-author="Bob" data-date="2026-02-03T04:05:06.000Z">d<b>d</b></del>e</p>', false)`);
+    await check('docx round trip', `T.capture(() => save('docx')).then(async b => { window.__docx = await b.arrayBuffer(); await T.openBytes(__docx); return [T.txt(), T.revs(), T.dialogs()]; })`,
+      ['abbcdde', [['ins', 'bb', 'Ann', '2026-01-02T03:04', 'P', true], ['del', 'dd', 'Bob', '2026-02-03T04:05', 'P', true]], []]);
+    // The <b> splits the deletion into two runs: two w:del, one revision each.
+    await check('docx xml', `JSZip.loadAsync(__docx).then(z => z.file('word/document.xml').async('string')).then(x => [(x.match(/<w:ins /g) || []).length, (x.match(/<w:del /g) || []).length, (x.match(/<w:ins [^>]*w:author="Ann"/g) || []).length, (x.match(/<w:del [^>]*w:author="Bob"/g) || []).length, [...x.matchAll(/<w:delText[^>]*>([^<]*)/g)].map(m => m[1]).join(''), /1a7f37|cf222e|<w:u |<w:strike\\/>|<w:strike w:val="true"/.test(x)])`,
+      [1, 2, 1, 2, 'dd', false]);
+  });
+
+  await step('opened revisions', async () => {
+    await ev(`T.docx('<w:p><w:r><w:t xml:space="preserve">one </w:t></w:r>${rev('ins', 'Ann', '2026-03-04T05:06')}<w:r><w:t>two</w:t></w:r></w:ins>${rev('del', 'Bob', '2026-03-05T06:07')}<w:r><w:rPr><w:b/></w:rPr><w:delText xml:space="preserve"> three</w:delText></w:r></w:del></w:p><w:p><w:hyperlink r:id="rId9"><w:r><w:t xml:space="preserve">link </w:t></w:r>${rev('ins', 'Cy', '2026-03-06T07:08')}<w:r><w:t>new</w:t></w:r></w:ins>${rev('del', 'Dee', '2026-03-07T08:09')}<w:r><w:delText>old</w:delText></w:r></w:del></w:hyperlink></w:p>').then(T.openBytes)`);
+    await check('opened revisions', `[T.txt(), T.revs(), page.querySelector('del strong')?.textContent, page.querySelector('a')?.textContent, T.dialogs()]`,
+      ['one two threelink newold', [['ins', 'two', 'Ann', '2026-03-04T05:06', 'P', true], ['del', ' three', 'Bob', '2026-03-05T06:07', 'P', true], ['ins', 'new', 'Cy', '2026-03-06T07:08', 'A', true], ['del', 'old', 'Dee', '2026-03-07T08:09', 'A', true]], ' three', 'link newold', []]);
+  });
+
+  await step('unsupported revision', async () => {
+    await ev(`T.docx('<w:p><w:r><w:rPr><w:b/><w:rPrChange w:id="1" w:author="Ann" w:date="2026-03-04T05:06:00Z"><w:rPr/></w:rPrChange></w:rPr><w:t>bold text</w:t></w:r></w:p>').then(T.openBytes)`);
+    await check('unsupported revision', `(() => { const m = T.dialogs(); return [T.txt(), T.revs(), m.length, /could not be shown/.test(m[0])]; })()`, ['bold text', [], 1, true]);
+  });
+
+  await step('no revisions', async () => {
+    await ev(`(async () => {
+      await loadScript(MAMMOTH); const b = await T.docx('<w:p><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">plain </w:t></w:r><w:hyperlink r:id="rId9"><w:r><w:t>link</w:t></w:r></w:hyperlink></w:p><w:p><w:r><w:t>two</w:t></w:r></w:p>');
+      load({ html: cleanHtml((await mammoth.convertToHtml({ arrayBuffer: b })).value) }); await T.settle(); window.__plain = pager.cleanHTML(page);
+      await T.openBytes(b);
+    })()`);
+    await check('no revisions', `[pager.cleanHTML(page) === __plain, /<strong>plain/.test(__plain), T.dialogs()]`, [true, true, []]);
   });
 
   await ev(`setTracking(false)`);
