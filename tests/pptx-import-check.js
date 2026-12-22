@@ -76,6 +76,27 @@ const sizeChecks = async () => {
     })()`);
     eq('4:3 font round trip: saves 18 pt and reopens as 18', r, [true, true]);
   });
+  await check('4:3 run font round trip', async () => {
+    const r = await ev(`(async () => {
+      deck = blankDeck(); deck.size = '4:3'; deck.slides[0].els = [{ id: 'a', type: 'text', x: 5, y: 5, w: 60, h: 20, html: '<p>Hello</p>', size: 18 }]; current = 0; changed();
+      editingId = 'a'; const d = editor.querySelector('.el .txt'); d.contentEditable = 'true'; d.focus(); getSelection().selectAllChildren(d); setFontSize(30); editingId = null;
+      return /sz="3000"/.test(await (await unzip(await pptxBytes())).file('ppt/slides/slide1.xml').async('string'));
+    })()`);
+    eq('4:3 run font round trip: run saves sz=3000', r, true);
+  });
+  await check('legacy run migrates', async () => {
+    const mk = () => ({ name: 'L', theme: 'office', size: '16:9', slides: [{ layout: 'blank', els: [{ id: 'a', type: 'text', x: 5, y: 5, w: 60, h: 20, size: 18, html: '<p><span style="font-size:calc(24 * .10417cqw)">Hi</span></p>' }] }] });
+    const frac = `(() => { const sp = [...editor.querySelectorAll('.txt span')].find(n => n.style.fontSize); return parseFloat(getComputedStyle(sp).fontSize) / editor.querySelector('.slide').getBoundingClientRect().width; })()`;
+    const via = async (name, load) => {
+      await ev(load);
+      const a = await ev(`(() => { changed(); return ${frac}; })()`), b = await ev(`(() => { setSlideSize('4:3'); return ${frac}; })()`);
+      eq(name + ': 16:9 unchanged, 4:3 follows width', [near(a, 24 / 960), near(b, 24 / 720)], [true, true]);
+    };
+    await via('legacy run (.show.json)', `deck = deckFromJson(${JSON.stringify(JSON.stringify(mk()))}); current = 0; 0`);
+    await ev(`localStorage.setItem(KEY, ${JSON.stringify(JSON.stringify(mk()))}); 0`);
+    await cdp('Page.reload'); await sleep(2500); await ev(HELPERS);
+    await via('legacy run (autosave)', `0`);
+  });
   await check('4:3 pptx font open', async () => {
     const r = await ev(`(async () => {
       const tree = TXT.replace('<a:r><a:t>', '<a:r><a:rPr sz="2400"/><a:t>');

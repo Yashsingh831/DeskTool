@@ -812,8 +812,10 @@ async function openPptx(buffer, name) {
 const COLOR = /^(#[0-9a-f]{3}|#[0-9a-f]{6}|transparent)$/i, GRADIENT = /^linear-gradient\([\w\s#,.%-]*\)$/; // the Background menu's gradients
 const dataOk = (v, mime) => (typeof v === 'string' && new RegExp(`^data:${mime};base64,[A-Za-z0-9+/=]*$`).test(v) ? v : undefined);
 const oneOf = (v, list) => (list.includes(v) ? v : undefined);
+// Runs saved before the per-point unit carry the 960-pt unit as a literal.
+const legacyPt = h => h.replace(/\.10417cqw/g, 'var(--pu)');
 function cleanEl(e) {
-  const o = { ...e, id: uid(), html: cleanHtml(String(e.html || '')), src: dataOk(e.src, 'image/[\\w.+-]+'), chart: e.type === 'chart' ? normChart(e.chart) : undefined };
+  const o = { ...e, id: uid(), html: legacyPt(cleanHtml(String(e.html || ''))), src: dataOk(e.src, 'image/[\\w.+-]+'), chart: e.type === 'chart' ? normChart(e.chart) : undefined };
   for (const k of ['x', 'y', 'w', 'h']) o[k] = Number.isFinite(+e[k]) ? +e[k] : 10;
   for (const k of ['rot', 'lineW', 'size', 'opacity', 'lh']) o[k] = e[k] == null || e[k] === '' || !Number.isFinite(+e[k]) ? undefined : +e[k];
   for (const k of ['fill', 'line', 'fg']) if (!COLOR.test(e[k] ?? '')) o[k] = undefined;
@@ -1052,6 +1054,7 @@ deck.slides = deck.slides.map(s => {
   n.els.forEach(e => { if (e.role === 'title') e.html = cleanHtml(s.title || ''); else if (e.role === 'subtitle' || e.role === 'body') e.html = cleanHtml(s.body || ''); });
   return n;
 });
+deck.slides.forEach(s => s.els.forEach(e => { if (e.html) e.html = legacyPt(e.html); }));
 if (!THEMES[deck.theme]) deck.theme = 'office';
 deck.size = deck.size === '4:3' ? '4:3' : '16:9';
 docname.value = deck.name;
