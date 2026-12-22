@@ -183,12 +183,62 @@ const checks = async () => {
         { id: 'd', type: 'diagram', x: 5, y: 5, w: 40, h: 40, diagram: { layout: 'venn', items: [{ text: '<img src=x onerror=alert(1)><svg onload=alert(2)>', level: 0 }], style: 'colourful', extra: '<script>' } },
         { id: 'e', type: 'diagram', x: 5, y: 5, w: 40, h: 40 },
       ];
-      const o = { name: 'H', theme: 'office', slides: [{ id: 's', layout: 'blank', els }] };
+      const o = { name: 'H', theme: 'constructor', slides: [{ id: 's', layout: 'blank', els }] };
       deck = deckFromJson(JSON.stringify(o)); current = 0; selId = editingId = null; undoStack.length = 0; redoStack.length = 0; changed();
-      const ds = S().els.filter(e => e.type === 'diagram'), html = editor.innerHTML + document.getElementById('thumbs').innerHTML;
-      return { n: ds.length, items: ds[0].diagram.items.length, levels: ds[1].diagram.items.map(i => i.level), extra: 'extra' in ds[2].diagram, inject: /<img|<svg onload/.test(html) || !!document.querySelector('#editor img, #thumbs img'), text: [...document.querySelectorAll('#editor .el-diagram')[2].querySelectorAll('g.dp tspan')].map(t => t.textContent).join('').replace(/\\s/g, '') };
+      const ds = S().els.filter(e => e.type === 'diagram');
+      return { theme: deck.theme, n: ds.length, items: ds[0].diagram.items.length, levels: ds[1].diagram.items.map(i => i.level), extra: 'extra' in ds[2].diagram, inject: !!document.querySelector('#editor img, #thumbs img, [onload], [onerror]'), text: [...document.querySelectorAll('#editor .el-diagram')[2].querySelectorAll('g.dp tspan')].map(t => t.textContent).join('').replace(/\\s/g, '') };
     })()`);
-    eq('hostile .show.json: dropped, capped, clamped, escaped', r, { n: 3, items: 30, levels: [0, 1, 2, 3], extra: false, inject: false, text: '<imgsrc=xonerror=alert(1)><svgonload=alert(2)>' }); // wrapped lines, joined without the spaces at the breaks
+    eq('hostile .show.json: dropped, capped, clamped, escaped', r, { theme: 'office', n: 3, items: 30, levels: [0, 1, 2, 3], extra: false, inject: false, text: '<imgsrc=xonerror=alert(1)><svgonload=alert(2)>' }); // wrapped lines, joined without the spaces at the breaks
+  });
+  await check('hostile theme', async () => {
+    await reset();
+    const r = await ev(`(async () => {
+      const e = await insertOk('list'), out = [];
+      for (const t of ['constructor', '__proto__', 'toString']) { deck.theme = t; try { changed(); out.push(svgOf().querySelectorAll('g.dp').length); } catch (x) { out.push(x.message); } }
+      deck.theme = 'office'; changed(); return out;
+    })()`);
+    eq('hostile theme: diagrams still draw', r, [4, 4, 4]);
+    // The autosave path: a stored deck with a hostile theme opens as office.
+    await ev(`(() => { clearTimeout(saveTimer); const d = blankDeck(); d.theme = 'toString'; d.slides[0].els = [{ id: 'z', type: 'diagram', x: 10, y: 10, w: 50, h: 50, diagram: { layout: 'list', items: [{ text: 'A', level: 0 }], style: 'accent' } }]; localStorage.setItem(KEY, JSON.stringify(d)); })()`);
+    await cdp('Page.reload');
+    for (let i = 0; i < 100; i++) { await sleep(100); try { if (await ev(`document.readyState === 'complete' && typeof deck === 'object' && typeof Diagram === 'object'`)) break; } catch {} }
+    await ev(HELPERS);
+    eq('hostile theme: autosave opens as office and draws', await ev(`[deck.theme, svgOf()?.querySelectorAll('g.dp').length]`), ['office', 1]);
+  });
+  await check('aria label', async () => {
+    await reset();
+    const r = await ev(`(async () => { const e = await insertOk('list'); let p = editDiagram(e.id); typeItems('A<b>\\nB\\nC\\nD'); okDlg(); await p; const s = svgOf(); return [s.getAttribute('role'), s.getAttribute('aria-label')]; })()`);
+    eq('aria label: first 3 items', r, ['img', 'Diagram: A<b>, B, C']);
+  });
+  await check('Tab indents in the editor', async () => {
+    await reset();
+    const r = await ev(`(async () => {
+      const e = await insertOk('list'), p = editDiagram(e.id), a = dlg().querySelector('textarea');
+      a.value = 'A\\nB'; a.selectionStart = a.selectionEnd = 2;
+      const k = (shiftKey = false) => { const x = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true }); a.dispatchEvent(x); return x.defaultPrevented; };
+      const tab = k(), val = a.value, shift = k(true), levels = dlg().querySelectorAll('.dd-prev g.dp').length;
+      cancelDlg(); await p; return [tab, val, shift, levels];
+    })()`);
+    eq('Tab indents in the editor: 2 spaces at the cursor, Shift+Tab left alone', r, [true, 'A\n  B', false, 2]);
+  });
+  await check('long-line notice counts kept lines only', async () => {
+    await reset();
+    const r = await ev(`(async () => {
+      const e = await insertOk('list'), p = editDiagram(e.id), lines = Array.from({ length: 30 }, (_, i) => 'L' + i), msg = () => dlg().querySelector('.dd-msg').textContent;
+      typeItems(lines.concat('x'.repeat(300)).join('\\n')); const a = /200 characters/.test(msg());
+      typeItems(['x'.repeat(300)].concat(lines).join('\\n')); const b = /200 characters/.test(msg());
+      cancelDlg(); await p; return [a, b];
+    })()`);
+    eq('long-line notice counts kept lines only', r, [false, true]);
+  });
+  await check('malformed diagram opens the editor', async () => {
+    await reset();
+    const r = await ev(`(async () => {
+      S().els.push({ id: 'bad', type: 'diagram', x: 10, y: 10, w: 50, h: 50, diagram: null }); changed();
+      const p = editDiagram('bad'), d = dlg(); if (!d) return 'no dialog';
+      const t = d.querySelector('textarea').value; okDlg(); await p; return [t.length > 0, findEl('bad').diagram.items.length > 0];
+    })()`);
+    eq('malformed diagram opens the editor with samples', r, [true, true]);
   });
   await check('slideshow and print', async () => {
     await reset();

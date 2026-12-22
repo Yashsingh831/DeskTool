@@ -195,6 +195,29 @@ test('pyramid top text fits the triangle', () => {
   }
 });
 
+test('cycle arrowheads clear the boxes', () => {
+  for (let n = 3; n <= 30; n++) {
+    const p = lay('cycle', items(n)).pieces, boxes = p.filter(x => x.kind === 'box');
+    for (const a of p.filter(x => x.kind === 'arc')) for (const [x, y] of [a.points[0], a.points[2]])
+      for (const b of boxes) assert.ok(!(x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h), `n=${n}: arc end inside a box`);
+  }
+});
+
+test('pyramid apex does not set a tiny pt', () => {
+  assert.strictEqual(lay('pyramid', items(4)).pt, 28);
+  assert.ok(lay('pyramid', items(8)).pt >= 12, 'pt ' + lay('pyramid', items(8)).pt);
+});
+
+test('venn labels on one line, inside their circles', () => {
+  // The default inserted box: 70% x 62% of a 16:9 slide.
+  const { pt, pieces } = lay('venn', items(4), 0.7 * 960, 0.62 * 540);
+  for (const c of pieces) {
+    const r = D.textRect(c), R = c.w / 2, cx = c.x + R, cy = c.y + R;
+    assert.strictEqual(D.wrapText(c.text, pt, r.w).length, 1, c.text);
+    for (const [x, y] of [[r.x, r.y], [r.x + r.w, r.y], [r.x, r.y + r.h], [r.x + r.w, r.y + r.h]]) assert.ok(Math.hypot(x - cx, y - cy) <= R + 1e-9, c.text + ' rect outside its circle');
+  }
+});
+
 test('contrast', () => {
   const t = c => lay('list', items(1), 960, 540, 'accent', { ...C, accent: c }).pieces[0].color;
   assert.strictEqual(t('#ffff00'), '#1f1f1f');

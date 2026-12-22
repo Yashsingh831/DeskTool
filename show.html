@@ -241,7 +241,7 @@ let saveTimer;
 const internIds = new Map(), interned = [];
 const freeze = () => JSON.stringify(deck, (k, v) => (typeof v === 'string' && (v.startsWith('\0') || (v.length > 1000 && v.startsWith('data:'))) ? (internIds.has(v) || internIds.set(v, interned.push(v) - 1), '\0img:' + internIds.get(v)) : v)); // strings starting \0 go through the table too, so a token is never ambiguous
 const thaw = j => JSON.parse(j, (k, v) => (typeof v === 'string' && v.startsWith('\0img:') ? interned[+v.slice(5)] : v));
-function snapshot() { undoStack.push(freeze()); if (undoStack.length > 40) undoStack.shift(); redoStack.length = 0; }
+function snapshot(s = freeze()) { undoStack.push(s); if (undoStack.length > 40) undoStack.shift(); redoStack.length = 0; }
 function restore(from, to) { if (!from.length) return; to.push(freeze()); deck = thaw(from.pop()); current = Math.min(current, deck.slides.length - 1); docname.value = deck.name; selId = editingId = null; renderAll(); persist(); }
 function persist() {
   deck.name = docname.value;
@@ -437,7 +437,9 @@ async function editChart(id) {
 // no ids, as one diagram is drawn many times in the page (editor, thumbnails, sorter, print).
 const DIAGRAM_LAYOUTS = { list: 'List', process: 'Process', cycle: 'Cycle', hierarchy: 'Hierarchy', pyramid: 'Pyramid', venn: 'Venn' };
 const DIAGRAM_STYLES = { accent: 'Accent', colourful: 'Colourful', outline: 'Outline' };
-function diagramColors() { const [, fg, ac] = THEME_COLORS[deck.theme] || THEME_COLORS.office; return { accent: '#' + ac, text: '#' + fg, palette: CHART_PALETTE }; }
+// [bg, fg, accent] hex of the deck theme; office unless the theme is one of ours (a file may say "constructor").
+const themeColors = () => (Object.hasOwn(THEME_COLORS, deck.theme) ? THEME_COLORS[deck.theme] : THEME_COLORS.office);
+function diagramColors() { const [, fg, ac] = themeColors(); return { accent: '#' + ac, text: '#' + fg, palette: CHART_PALETTE }; }
 function diagramSVG(e, d = e.diagram) {
   const W = e.w * 5.4 * slideRatio(), H = e.h * 5.4, { pt, pieces } = Diagram.layoutDiagram(d, W, H, diagramColors()); // same reference units as charts: 1 unit = 1 pt
   const n = v => Math.round(v * 100) / 100, P = pts => pts.map(q => n(q[0]) + ',' + n(q[1])).join(' ');
@@ -459,12 +461,13 @@ function diagramSVG(e, d = e.diagram) {
     }
     return `<g class="dp" data-kind="${p.kind}">${s}</g>`;
   }).join('');
-  return `<svg viewBox="0 0 ${n(W)} ${n(H)}" xmlns="http://www.w3.org/2000/svg" font-family="Segoe UI, sans-serif">${body}</svg>`;
+  const label = escapeHtml('Diagram: ' + (Diagram.normDiagram(d)?.items || []).slice(0, 3).map(i => i.text).join(', '));
+  return `<svg viewBox="0 0 ${n(W)} ${n(H)}" xmlns="http://www.w3.org/2000/svg" font-family="Segoe UI, sans-serif" role="img" aria-label="${label}">${body}</svg>`;
 }
 // The diagram editor: items as indented lines, layout, colours and a live preview. Resolves to a diagram or null.
 function diagramDialog(e) {
   return new Promise(resolve => {
-    const [bg] = THEME_COLORS[deck.theme] || THEME_COLORS.office, opts = o => Object.entries(o).map(([k, v]) => `<option value="${k}">${v}</option>`).join('');
+    const [bg] = themeColors(), opts = o => Object.entries(o).map(([k, v]) => `<option value="${k}">${v}</option>`).join('');
     const d = document.createElement('dialog'); d.className = 'dlg diagram-dlg';
     d.innerHTML = `<form method="dialog"><h3>Diagram</h3>
       <label>Items, one per line (start a line with 2 spaces to make it a sub-item)<textarea class="dd-items" spellcheck="false"></textarea></label>
@@ -473,15 +476,18 @@ function diagramDialog(e) {
       <div class="dd-prev" role="img" aria-label="Preview" style="aspect-ratio:${e.w * slideRatio()} / ${e.h};background:#${bg}"></div>
       <div class="btns"><button type="button" data-c>Cancel</button><button class="primary">OK</button></div></form>`;
     const f = d.firstChild, ta = f.querySelector('textarea'), lay = f.querySelector('.dd-layout'), sty = f.querySelector('.dd-style'), ok = f.querySelector('.primary');
-    ta.value = Diagram.itemsToText(e.diagram.items); lay.value = e.diagram.layout; sty.value = e.diagram.style;
+    const dg = Diagram.normDiagram(e.diagram) || sampleDiagram('list'); // a bad autosave can hold anything
+    ta.value = Diagram.itemsToText(dg.items); lay.value = dg.layout; sty.value = dg.style;
     let draft;
     const update = () => {
-      const { items, dropped } = Diagram.parseItems(ta.value), long = ta.value.split(/\r\n|\r|\n/).filter(l => l.trim().length > 200).length;
+      const { items, dropped } = Diagram.parseItems(ta.value), long = ta.value.split(/\r\n|\r|\n/).filter(l => l.trim()).slice(0, 30).some(l => l.trim().length > 200);
       draft = { layout: lay.value, items, style: sty.value };
       f.querySelector('.dd-prev').innerHTML = diagramSVG(e, draft);
       f.querySelector('.dd-msg').textContent = [dropped && `${dropped} line${dropped > 1 ? 's' : ''} will be dropped: a diagram holds at most 30 items.`, long && 'Lines longer than 200 characters will be cut.', !items.length && 'Type at least one item.'].filter(Boolean).join(' ');
       ok.disabled = !items.length;
     };
+    // Tab indents (2 spaces at the cursor); Shift+Tab and Esc still leave the box.
+    ta.addEventListener('keydown', k => { if (k.key === 'Tab' && !k.shiftKey && !k.ctrlKey && !k.altKey && !k.metaKey) { k.preventDefault(); ta.setRangeText('  ', ta.selectionStart, ta.selectionEnd, 'end'); update(); } });
     for (const x of [ta, lay, sty]) x.addEventListener(x === ta ? 'input' : 'change', update);
     update();
     let result = null;
@@ -492,12 +498,13 @@ function diagramDialog(e) {
   });
 }
 // A fresh diagram is on the slide while its editor is open, but only OK makes it an undo step; Cancel removes it.
+const sampleDiagram = layout => ({ layout: Object.hasOwn(DIAGRAM_LAYOUTS, layout) ? layout : 'list', items: (layout === 'hierarchy' ? [['Lead', 0], ['Member 1', 1], ['Member 2', 1]] : [1, 2, 3, 4].map(i => [`Step ${i}`, 0])).map(([text, level]) => ({ text, level })), style: 'accent' });
 async function insertDiagram(layout) {
-  const pre = freeze(), items = layout === 'hierarchy' ? [['Lead', 0], ['Member 1', 1], ['Member 2', 1]] : [1, 2, 3, 4].map(i => [`Step ${i}`, 0]);
+  const pre = freeze();
   stopEditing();
-  const e = { id: uid(), type: 'diagram', diagram: { layout: DIAGRAM_LAYOUTS[layout] ? layout : 'list', items: items.map(([text, level]) => ({ text, level })), style: 'accent' }, x: 15, y: 20, w: 70, h: 62 };
+  const e = { id: uid(), type: 'diagram', diagram: sampleDiagram(layout), x: 15, y: 20, w: 70, h: 62 };
   S().els.push(e); selId = e.id; changed();
-  if (await editDiagram(e.id, true)) { undoStack.push(pre); if (undoStack.length > 40) undoStack.shift(); redoStack.length = 0; return; }
+  if (await editDiagram(e.id, true)) return snapshot(pre);
   S().els = S().els.filter(x => x !== e); selId = null; changed();
 }
 // fresh: the caller makes the undo step (insertDiagram), so OK takes no snapshot here.
@@ -693,7 +700,7 @@ async function pptxBytes(left = []) {
   await loadScript(PPTXGEN);
   stopEditing();
   const p = new PptxGenJS(); const wide = slideRatio() > 1.5; p.layout = wide ? 'LAYOUT_WIDE' : 'LAYOUT_4x3'; p.title = docname.value;
-  const W = wide ? 13.333 : 10, H = 7.5, [bgc, fgc, acc] = THEME_COLORS[deck.theme] || THEME_COLORS.office;
+  const W = wide ? 13.333 : 10, H = 7.5, [bgc, fgc, acc] = themeColors();
   // Render each slide off-screen at its width in points (960 or 720): then 1 CSS px of font size = 1 pt in the file.
   const host = document.createElement('div'); host.style.cssText = 'position:fixed;left:-10000px;top:0;width:' + W * 72 + 'px'; document.body.appendChild(host);
   for (const s of deck.slides) {
@@ -1099,6 +1106,7 @@ function deckFromJson(text) {
   const d = JSON.parse(text);
   if (!Array.isArray(d.slides)) throw new Error('This is not a Show file.');
   d.size = oneOf(d.size, ['16:9', '4:3']) || '16:9';
+  if (!Object.hasOwn(THEMES, d.theme)) d.theme = 'office';
   d.slides = d.slides.map(s => ({ ...newSlide('blank'), ...s, layout: Object.hasOwn(LAYOUTS, s.layout) ? s.layout : 'blank', bg: COLOR.test(s.bg) || GRADIENT.test(s.bg) ? s.bg : '', transition: oneOf(s.transition, ['fade', 'push', 'wipe', 'zoom', 'cover', 'flip']) || '', hidden: !!s.hidden,
     els: (Array.isArray(s.els) ? s.els : []).filter(e => e && ['text', 'shape', 'image', 'chart', 'diagram', 'video', 'audio'].includes(e.type)).map(cleanEl).filter(e => (e.type !== 'image' || e.src) && (e.type !== 'diagram' || e.diagram?.items.length)), bgImg: dataOk(s.bgImg, 'image/[\\w.+-]+') || '', notes: String(s.notes || '') }));
   return d;
@@ -1139,7 +1147,7 @@ async function openDeck() {
       const left = await mediaIn(d);
       if (left.length) say('Open', 'Left out, larger than 200 MB: ' + left.join(', '));
     }
-    if (!THEMES[d.theme]) d.theme = 'office';
+    if (!Object.hasOwn(THEMES, d.theme)) d.theme = 'office';
     snapshot(); deck = d; docname.value = deck.name; current = 0; selId = null; changed();
   } catch (err) { say('Open', 'Could not open the file: ' + err.message); }
 }
@@ -1325,7 +1333,7 @@ deck.slides = deck.slides.map(s => {
   return n;
 });
 deck.slides.forEach(s => s.els.forEach(e => { if (e.html) e.html = legacyPt(e.html); }));
-if (!THEMES[deck.theme]) deck.theme = 'office';
+if (!Object.hasOwn(THEMES, deck.theme)) deck.theme = 'office';
 deck.size = deck.size === '4:3' ? '4:3' : '16:9';
 docname.value = deck.name;
 renderAll();

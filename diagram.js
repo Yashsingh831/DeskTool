@@ -11,7 +11,7 @@
 //           arrow: true puts an arrowhead at the last point (process row link); otherwise no arrowheads.
 //   band    pyramid band. points = its corners clockwise from top-left (3 for the top 'triangle',
 //           4 for a 'trapezoid'); x,y,w,h = bounding box, with the bottom edge as wide as w.
-//   circle  ellipse with w === h and alpha 0.5, with text (venn).
+//   circle  ellipse with w === h and alpha 0.5, with text (venn). lx, ly = its label's centre, pushed out from the diagram centre.
 //   text    plain text with no fill: venn items past the fourth, joined with " · ".
 // Text: draw wrapText(p.text, q, textRect(p).w) as lines centred in textRect(p), line height 1.2*q,
 // clipped to that rect, where q = p.pt if the piece has its own pt, else the result's pt.
@@ -87,12 +87,17 @@
     return lines;
   }
 
-  // Circles use a centred square half their width. Bands use the middle half of their base width:
+  // Bands use the middle half of their base width:
   // a trapezoid is at least that wide at its top; the top triangle only from mid-height down, so its
   // rect is the lower half. Plain text has no vertical padding.
   function textRect(p) {
-    const k = p.kind === 'circle' || p.kind === 'band' ? 0.5 : 1;
-    const w = p.w * k, tri = p.shape === 'triangle', h = p.kind === 'circle' ? w : tri ? p.h / 2 : p.h;
+    if (p.kind === 'circle') {
+      // Up to 0.65 D wide, around the label centre, with every corner inside the circle.
+      const R = p.w / 2, cx = p.x + R, cy = p.y + R, lx = p.lx ?? cx, ly = p.ly ?? cy, ax = Math.abs(lx - cx), ay = Math.abs(ly - cy);
+      const w = pos(Math.min(1.3 * R, 2 * (0.92 * R - ax))), h = pos(2 * (Math.sqrt(pos(R * R - (ax + w / 2) ** 2)) - ay));
+      return { x: lx - w / 2 + PAD, y: ly - h / 2 + PAD, w: pos(w - 2 * PAD), h: pos(h - 2 * PAD) };
+    }
+    const w = p.w * (p.kind === 'band' ? 0.5 : 1), tri = p.shape === 'triangle', h = tri ? p.h / 2 : p.h;
     const py = p.kind === 'text' ? 0 : PAD;
     return { x: p.x + (p.w - w) / 2 + PAD, y: p.y + (tri ? p.h - h : (p.h - h) / 2) + py, w: pos(w - 2 * PAD), h: pos(h - 2 * py) };
   }
@@ -149,12 +154,12 @@
   function cycle(items, W, H, g) {
     const n = items.length, cx = W / 2, cy = H / 2, r0 = pos(Math.min(W, H) / 2 - g);
     const s = Math.sin(Math.PI / n);
-    const b = n > 1 ? Math.min(r0 * 0.9, (2 * r0 * s) / (1.15 + s)) : r0 * 1.2;
+    const b = n > 1 ? Math.min(r0 * 0.9, (2 * r0 * s) / (1.7 + s)) : r0 * 1.2;
     const R = n > 1 ? r0 - b / 2 : 0, step = (2 * Math.PI) / n;
     const at = (a, r = R) => [cx + r * Math.cos(a), cy + r * Math.sin(a)];
     const out = [];
     if (n > 1) {
-      const d = Math.min(step * 0.4, Math.asin(Math.min(1, (0.6 * b) / (R || 1))));
+      const d = Math.min(step * 0.42, Math.asin(Math.min(1, (0.62 * b) / (R || 1)))); // arc ends clear the boxes
       for (let i = 0; i < n; i++) {
         const a = -Math.PI / 2 + i * step, mid = a + step / 2;
         const points = [at(a + d), at(mid), at(a + step - d)];
@@ -200,14 +205,16 @@
     return out;
   }
 
-  // Equal-height bands cut from one triangle, the first item at the top.
+  // Bands cut from one triangle, the first item at the top. The apex is APEX times as tall as the others, so its
+  // narrow text room does not set a tiny pt for every band.
+  const APEX = 1.8;
   function pyramid(items, W, H, g) {
     const n = items.length, Ht = pos(H - 2 * g), Bw = pos(W - 2 * g), cx = W / 2, gap = g * 0.5;
-    const bh = pos(Ht - gap * (n - 1)) / n, wAt = y => (Ht ? (Bw * (y - g)) / Ht : 0);
+    const bh = pos(Ht - gap * (n - 1)) / (n - 1 + APEX), wAt = y => (Ht ? (Bw * (y - g)) / Ht : 0);
     return items.map((it, i) => {
-      const yt = g + i * (bh + gap), yb = yt + bh, wt = wAt(yt), wb = wAt(yb);
+      const yt = g + (i ? APEX * bh + gap + (i - 1) * (bh + gap) : 0), yb = yt + (i ? bh : APEX * bh), wt = wAt(yt), wb = wAt(yb);
       const points = i ? [[cx - wt / 2, yt], [cx + wt / 2, yt], [cx + wb / 2, yb], [cx - wb / 2, yb]] : [[cx, yt], [cx + wb / 2, yb], [cx - wb / 2, yb]];
-      return { kind: 'band', shape: i ? 'trapezoid' : 'triangle', x: cx - wb / 2, y: yt, w: wb, h: bh, points, text: it.text, ci: i };
+      return { kind: 'band', shape: i ? 'trapezoid' : 'triangle', x: cx - wb / 2, y: yt, w: wb, h: yb - yt, points, text: it.text, ci: i };
     });
   }
 
@@ -223,7 +230,11 @@
     const minY = Math.min(...o.map(p => p[1])) - 0.5, maxY = Math.max(...o.map(p => p[1])) + 0.5;
     const Wc = pos(W - 2 * g), Hc = pos(H - listH - 2 * g), D = Math.min(Wc / (maxX - minX), Hc / (maxY - minY));
     const ox = W / 2 - ((minX + maxX) / 2) * D, oy = g + Hc / 2 - ((minY + maxY) / 2) * D;
-    const out = shown.map((it, i) => ({ kind: 'circle', shape: 'ellipse', x: ox + (o[i][0] - 0.5) * D, y: oy + (o[i][1] - 0.5) * D, w: D, h: D, alpha: 0.5, text: it.text, ci: i }));
+    // Each label sits 0.2 D further out from the diagram centre than its circle's centre (lx, ly: the label centre).
+    const out = shown.map((it, i) => {
+      const [u, v] = o[i], r = Math.hypot(u, v), k = r ? 0.2 / r : 0;
+      return { kind: 'circle', shape: 'ellipse', x: ox + (u - 0.5) * D, y: oy + (v - 0.5) * D, w: D, h: D, lx: ox + u * D * (1 + k), ly: oy + v * D * (1 + k), alpha: 0.5, text: it.text, ci: i };
+    });
     if (extra.length) out.push({ kind: 'text', x: g, y: H - listH, w: Wc, h: pos(listH - g), text: extra.map(it => it.text).join(' · ') });
     return out;
   }
