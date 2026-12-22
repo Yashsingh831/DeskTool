@@ -44,11 +44,14 @@
   .slide .el-shape .txt { text-align: center; color: #fff; }
   .slide .el-image img { width: 100%; height: 100%; object-fit: fill; display: block; pointer-events: none; }
   .slide .el-chart { background: #fff; } .slide .el-chart svg { width: 100%; height: 100%; display: block; }
+  .slide .el-diagram > svg { width: 100%; height: 100%; display: block; }
   .slide .el-video { background: #000; } .slide .el-video img, .slide .el-video video { width: 100%; height: 100%; object-fit: contain; display: block; } .slide .el-video img { pointer-events: none; }
   .slide .el-audio svg { width: 100%; height: 100%; color: var(--accent); } #stage .el-video, #stage .el-audio { cursor: pointer; }
   .slide .media-msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 4px; background: rgba(0,0,0,.75); color: #fff; font: 1.3cqw "Segoe UI", sans-serif; }
   .slide .media-msg:empty { display: none; }
   dialog.chart-dlg table { border-collapse: collapse; } dialog.chart-dlg td { padding: 2px; } dialog.chart-dlg td input { width: 90px; }
+  dialog.diagram-dlg textarea { width: 420px; height: 9em; font: 13px Consolas, monospace; tab-size: 2; } dialog.diagram-dlg .dd-row { display: flex; gap: 10px; } dialog.diagram-dlg .dd-row label { flex: 1; }
+  dialog.diagram-dlg .dd-prev { width: 420px; border: 1px solid #d0d7de; } dialog.diagram-dlg .dd-prev svg { width: 100%; height: 100%; display: block; } dialog.diagram-dlg .dd-msg { font-size: 12px; color: #9a3412; min-height: 1em; }
   dialog.chart-dlg .cd-tbl { max-height: 40vh; overflow: auto; } dialog.chart-dlg .cd-ed { justify-content: flex-start; flex-wrap: wrap; }
   /* editor only */
   #editor .txt:empty::before { content: attr(data-ph); opacity: .45; }
@@ -130,6 +133,7 @@
 <div id="show"><div id="stage"></div><div class="bar"><button id="shPrev">◀</button><button id="shNext">▶</button><button id="shNotes">Notes</button><button id="shEnd">End show</button><span class="count" id="shCount"></span></div><div class="pnotes" id="shNotesBox"></div></div>
 
 <script src="common.js"></script>
+<script src="diagram.js"></script>
 <script>
 const KEY = 'desk.show';
 const $ = s => document.getElementById(s);
@@ -191,6 +195,7 @@ function elHTML(e, mode) {
   let inner = '';
   if (e.type === 'image') inner = `<img src="${viewUrl(e.src)}" alt="">`;
   else if (e.type === 'chart') inner = drawChart(e.chart, e.w * 5.4 * slideRatio(), e.h * 5.4); // 540 high reference slide, scaled by CSS
+  else if (e.type === 'diagram') inner = diagramSVG(e);
   else if (MEDIA[e.type]) inner = mode === 'show' ? (e.type === 'video' ? `<video poster="${e.poster || ''}" preload="metadata" playsinline${e.autoplay ? ' autoplay' : ''}></video>` : SPEAKER + `<audio preload="auto"${e.autoplay ? ' autoplay' : ''}></audio>`) + '<div class="media-msg"></div>'
     : (e.type === 'audio' ? SPEAKER : e.poster ? `<img src="${e.poster}" alt="">` : '') + (mode === 'edit' ? '<div class="media-msg"></div>' : '');
   else if (e.type === 'shape') inner = `<svg viewBox="0 0 100 100" preserveAspectRatio="none"><g fill="${e.shape === 'line' ? 'none' : e.fill || 'var(--accent)'}" stroke="${e.line || (e.shape === 'line' ? 'var(--accent)' : 'none')}" stroke-width="${e.lineW || 2}" vector-effect="non-scaling-stroke">${SHAPES[e.shape]?.[1].replace(/\/>/g, ' vector-effect="non-scaling-stroke"/>') || ''}</g></svg>` + (e.shape === 'line' ? '' : txt);
@@ -264,7 +269,7 @@ function markSel() {
 }
 function startEditing(id) {
   const e = findEl(id), d = editor.querySelector(`.el[data-id="${id}"]`);
-  if (!e || e.type === 'image' || e.type === 'chart' || MEDIA[e.type] || e.shape === 'line') return;
+  if (!e || e.type === 'image' || e.type === 'chart' || e.type === 'diagram' || MEDIA[e.type] || e.shape === 'line') return;
   stopEditing();
   editingId = id; selId = id; markSel();
   d.classList.add('editing');
@@ -318,6 +323,7 @@ editor.addEventListener('mousedown', ev => {
       if (h.includes('n')) { hh = Math.max(1, o.h - dy); y = o.y + o.h - hh; }
       if (m.shiftKey && e.type !== 'text') { const ratio = (o.w * rect.width) / (o.h * rect.height); if (h.length === 2) hh = (w * rect.width) / ratio / rect.height; }
       Object.assign(e, { x, y, w, h: hh });
+      if (e.type === 'diagram') d.querySelector('svg').outerHTML = diagramSVG(e); // re-lay out in the new box; the handles are siblings
     } else {
       // move, snapping centers and edges to the slide center and edges
       let x = o.x + dx, y = o.y + dy; const gx = [], gy = [];
@@ -335,7 +341,7 @@ editor.addEventListener('mousedown', ev => {
     else if (wasSel && !h && e.type !== 'image') startEditing(id);
   }, { once: true });
 });
-editor.addEventListener('dblclick', ev => { const d = ev.target.closest('.el'); if (!d) return; if (findEl(d.dataset.id)?.type === 'chart') editChart(d.dataset.id); else if (editingId !== d.dataset.id) startEditing(d.dataset.id); });
+editor.addEventListener('dblclick', ev => { const d = ev.target.closest('.el'); if (!d) return; const t = findEl(d.dataset.id)?.type; if (t === 'chart') editChart(d.dataset.id); else if (t === 'diagram') editDiagram(d.dataset.id); else if (editingId !== d.dataset.id) startEditing(d.dataset.id); });
 
 /* ---------- element operations ---------- */
 function addEl(e) { snapshot(); stopEditing(); S().els.push({ id: uid(), ...e }); selId = S().els.at(-1).id; changed(); return S().els.at(-1); }
@@ -426,6 +432,83 @@ async function editChart(id) {
   snapshot(); e.chart = r; selId = id; changed();
 }
 
+/* ---------- diagrams ---------- */
+// The layout is diagram.js's; this draws its pieces and edits the items. Text is escaped and clipped by nested <svg>s:
+// no ids, as one diagram is drawn many times in the page (editor, thumbnails, sorter, print).
+const DIAGRAM_LAYOUTS = { list: 'List', process: 'Process', cycle: 'Cycle', hierarchy: 'Hierarchy', pyramid: 'Pyramid', venn: 'Venn' };
+const DIAGRAM_STYLES = { accent: 'Accent', colourful: 'Colourful', outline: 'Outline' };
+function diagramColors() { const [, fg, ac] = THEME_COLORS[deck.theme] || THEME_COLORS.office; return { accent: '#' + ac, text: '#' + fg, palette: CHART_PALETTE }; }
+function diagramSVG(e, d = e.diagram) {
+  const W = e.w * 5.4 * slideRatio(), H = e.h * 5.4, { pt, pieces } = Diagram.layoutDiagram(d, W, H, diagramColors()); // same reference units as charts: 1 unit = 1 pt
+  const n = v => Math.round(v * 100) / 100, P = pts => pts.map(q => n(q[0]) + ',' + n(q[1])).join(' ');
+  const head = (to, from, s, c) => { const a = Math.atan2(to[1] - from[1], to[0] - from[0]), at = k => [to[0] - s * Math.cos(a + k), to[1] - s * Math.sin(a + k)]; return `<polygon points="${P([to, at(0.45), at(-0.45)])}" fill="${c}"/>`; };
+  const paint = p => `fill="${p.fill || 'none'}" stroke="${p.stroke || 'none'}" stroke-width="1.5"`;
+  const body = pieces.map(p => {
+    let s = '';
+    if (p.kind === 'box') s = `<rect x="${n(p.x)}" y="${n(p.y)}" width="${n(p.w)}" height="${n(p.h)}" rx="${n(Math.min(p.w, p.h) / 6)}" ${paint(p)}/>`;
+    else if (p.kind === 'arrow') { const hx = p.x + p.w - Math.min(p.w, p.h) / 2; s = `<polygon points="${P([[p.x, p.y + p.h / 4], [hx, p.y + p.h / 4], [hx, p.y], [p.x + p.w, p.y + p.h / 2], [hx, p.y + p.h], [hx, p.y + p.h * 0.75], [p.x, p.y + p.h * 0.75]])}" ${paint(p)}/>`; }
+    else if (p.kind === 'arc') {
+      const [a, m, b] = p.points, c = [2 * m[0] - (a[0] + b[0]) / 2, 2 * m[1] - (a[1] + b[1]) / 2], col = p.fill || p.stroke, len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      s = `<path d="M${P([a])} Q${P([c])} ${P([b])}" fill="none" stroke="${col}" stroke-width="${n(Math.max(1.5, len * (p.fill ? 0.08 : 0.03)))}"/>` + head(b, c, len * 0.3, col);
+    } else if (p.kind === 'line') s = `<polyline points="${P(p.points)}" fill="none" stroke="${p.stroke}" stroke-width="1.5"/>` + (p.arrow ? head(p.points.at(-1), p.points.at(-2), 8, p.stroke) : '');
+    else if (p.kind === 'band') s = `<polygon points="${P(p.points)}" ${paint(p)}/>`;
+    else if (p.kind === 'circle') s = `<circle cx="${n(p.x + p.w / 2)}" cy="${n(p.y + p.h / 2)}" r="${n(p.w / 2)}" ${paint(p)}${p.fill ? ` fill-opacity="${p.alpha}"` : ''}/>`;
+    if (p.text) {
+      const q = p.pt ?? pt, r = Diagram.textRect(p), lines = Diagram.wrapText(p.text, q, r.w), top = (r.h - lines.length * 1.2 * q) / 2;
+      s += `<svg x="${n(r.x)}" y="${n(r.y)}" width="${n(r.w)}" height="${n(r.h)}" overflow="hidden"><text font-size="${q}" fill="${p.color}" text-anchor="middle" dominant-baseline="central">${lines.map((l, i) => `<tspan x="${n(r.w / 2)}" y="${n(top + (i + 0.5) * 1.2 * q)}">${escapeHtml(l)}</tspan>`).join('')}</text></svg>`;
+    }
+    return `<g class="dp" data-kind="${p.kind}">${s}</g>`;
+  }).join('');
+  return `<svg viewBox="0 0 ${n(W)} ${n(H)}" xmlns="http://www.w3.org/2000/svg" font-family="Segoe UI, sans-serif">${body}</svg>`;
+}
+// The diagram editor: items as indented lines, layout, colours and a live preview. Resolves to a diagram or null.
+function diagramDialog(e) {
+  return new Promise(resolve => {
+    const [bg] = THEME_COLORS[deck.theme] || THEME_COLORS.office, opts = o => Object.entries(o).map(([k, v]) => `<option value="${k}">${v}</option>`).join('');
+    const d = document.createElement('dialog'); d.className = 'dlg diagram-dlg';
+    d.innerHTML = `<form method="dialog"><h3>Diagram</h3>
+      <label>Items, one per line (start a line with 2 spaces to make it a sub-item)<textarea class="dd-items" spellcheck="false"></textarea></label>
+      <div class="dd-msg" role="status"></div>
+      <div class="dd-row"><label>Layout<select class="dd-layout">${opts(DIAGRAM_LAYOUTS)}</select></label><label>Colours<select class="dd-style">${opts(DIAGRAM_STYLES)}</select></label></div>
+      <div class="dd-prev" role="img" aria-label="Preview" style="aspect-ratio:${e.w * slideRatio()} / ${e.h};background:#${bg}"></div>
+      <div class="btns"><button type="button" data-c>Cancel</button><button class="primary">OK</button></div></form>`;
+    const f = d.firstChild, ta = f.querySelector('textarea'), lay = f.querySelector('.dd-layout'), sty = f.querySelector('.dd-style'), ok = f.querySelector('.primary');
+    ta.value = Diagram.itemsToText(e.diagram.items); lay.value = e.diagram.layout; sty.value = e.diagram.style;
+    let draft;
+    const update = () => {
+      const { items, dropped } = Diagram.parseItems(ta.value), long = ta.value.split(/\r\n|\r|\n/).filter(l => l.trim().length > 200).length;
+      draft = { layout: lay.value, items, style: sty.value };
+      f.querySelector('.dd-prev').innerHTML = diagramSVG(e, draft);
+      f.querySelector('.dd-msg').textContent = [dropped && `${dropped} line${dropped > 1 ? 's' : ''} will be dropped: a diagram holds at most 30 items.`, long && 'Lines longer than 200 characters will be cut.', !items.length && 'Type at least one item.'].filter(Boolean).join(' ');
+      ok.disabled = !items.length;
+    };
+    for (const x of [ta, lay, sty]) x.addEventListener(x === ta ? 'input' : 'change', update);
+    update();
+    let result = null;
+    f.querySelector('[data-c]').onclick = () => d.close();
+    f.onsubmit = () => { result = Diagram.normDiagram(draft); };
+    d.onclose = () => { d.remove(); resolve(result?.items.length ? result : null); };
+    document.body.appendChild(d); d.showModal(); ta.focus();
+  });
+}
+// A fresh diagram is on the slide while its editor is open, but only OK makes it an undo step; Cancel removes it.
+async function insertDiagram(layout) {
+  const pre = freeze(), items = layout === 'hierarchy' ? [['Lead', 0], ['Member 1', 1], ['Member 2', 1]] : [1, 2, 3, 4].map(i => [`Step ${i}`, 0]);
+  stopEditing();
+  const e = { id: uid(), type: 'diagram', diagram: { layout: DIAGRAM_LAYOUTS[layout] ? layout : 'list', items: items.map(([text, level]) => ({ text, level })), style: 'accent' }, x: 15, y: 20, w: 70, h: 62 };
+  S().els.push(e); selId = e.id; changed();
+  if (await editDiagram(e.id, true)) { undoStack.push(pre); if (undoStack.length > 40) undoStack.shift(); redoStack.length = 0; return; }
+  S().els = S().els.filter(x => x !== e); selId = null; changed();
+}
+// fresh: the caller makes the undo step (insertDiagram), so OK takes no snapshot here.
+async function editDiagram(id, fresh = false) {
+  const e = findEl(id); if (e?.type !== 'diagram') return false;
+  const r = await diagramDialog(e); if (!r) return false;
+  if (!fresh) snapshot();
+  e.diagram = r; selId = id; changed();
+  return true;
+}
+
 /* ---------- video and audio ---------- */
 // Bytes live in IndexedDB (id -> Blob); the deck holds only the id and a small JPEG poster, so autosave and undo stay light.
 const MEDIA = { video: 'Video', audio: 'Audio' };
@@ -484,7 +567,7 @@ function toggleAutoplay() { const e = findEl(selId); if (!MEDIA[e?.type]) return
 function exec(cmd, val = null) {
   if (!editingId) {
     // No text cursor: format the whole selected box.
-    const e = findEl(selId); if (!e || e.type === 'image' || e.type === 'chart' || MEDIA[e.type]) return say('Format text', 'Click a text box first.');
+    const e = findEl(selId); if (!e || e.type === 'image' || e.type === 'chart' || e.type === 'diagram' || MEDIA[e.type]) return say('Format text', 'Click a text box first.');
     startEditing(selId);
     document.execCommand('selectAll');
   }
@@ -1000,7 +1083,7 @@ const oneOf = (v, list) => (list.includes(v) ? v : undefined);
 // Runs saved before the per-point unit hold the 960-pt unit: `calc(N * .10417cqw)`, or Chromium's folded `calc(Xcqw)`. Only style font-sizes change.
 const legacyPt = h => h.replace(/style="([^"]*)"/g, (m, v) => 'style="' + v.replace(/font-size:\s*(?:calc\(\s*([\d.]+)\s*\*\s*0?\.10417cqw\s*\)|calc\(\s*([\d.]+)cqw\s*\)|([\d.]+)cqw)/g, (_, n, x, y) => 'font-size:calc(' + (n ?? Math.round(((x ?? y) / .10417) * 2) / 2) + ' * var(--pu))') + '"');
 function cleanEl(e) {
-  const o = { ...e, id: uid(), html: legacyPt(cleanHtml(String(e.html || ''))), src: dataOk(e.src, 'image/[\\w.+-]+'), chart: e.type === 'chart' ? normChart(e.chart) : undefined };
+  const o = { ...e, id: uid(), html: legacyPt(cleanHtml(String(e.html || ''))), src: dataOk(e.src, 'image/[\\w.+-]+'), chart: e.type === 'chart' ? normChart(e.chart) : undefined, diagram: e.type === 'diagram' ? Diagram.normDiagram(e.diagram) : undefined };
   for (const k of ['x', 'y', 'w', 'h']) o[k] = Number.isFinite(+e[k]) ? +e[k] : 10;
   for (const k of ['rot', 'lineW', 'size', 'opacity', 'lh']) o[k] = e[k] == null || e[k] === '' || !Number.isFinite(+e[k]) ? undefined : +e[k];
   for (const k of ['fill', 'line', 'fg']) if (!COLOR.test(e[k] ?? '')) o[k] = undefined;
@@ -1017,7 +1100,7 @@ function deckFromJson(text) {
   if (!Array.isArray(d.slides)) throw new Error('This is not a Show file.');
   d.size = oneOf(d.size, ['16:9', '4:3']) || '16:9';
   d.slides = d.slides.map(s => ({ ...newSlide('blank'), ...s, layout: Object.hasOwn(LAYOUTS, s.layout) ? s.layout : 'blank', bg: COLOR.test(s.bg) || GRADIENT.test(s.bg) ? s.bg : '', transition: oneOf(s.transition, ['fade', 'push', 'wipe', 'zoom', 'cover', 'flip']) || '', hidden: !!s.hidden,
-    els: (Array.isArray(s.els) ? s.els : []).filter(e => e && ['text', 'shape', 'image', 'chart', 'video', 'audio'].includes(e.type)).map(cleanEl).filter(e => e.type !== 'image' || e.src), bgImg: dataOk(s.bgImg, 'image/[\\w.+-]+') || '', notes: String(s.notes || '') }));
+    els: (Array.isArray(s.els) ? s.els : []).filter(e => e && ['text', 'shape', 'image', 'chart', 'diagram', 'video', 'audio'].includes(e.type)).map(cleanEl).filter(e => (e.type !== 'image' || e.src) && (e.type !== 'diagram' || e.diagram?.items.length)), bgImg: dataOk(s.bgImg, 'image/[\\w.+-]+') || '', notes: String(s.notes || '') }));
   return d;
 }
 // Puts each clip's bytes from an opened .show.json into the media store under a new id. Returns the names of clips left out.
@@ -1073,6 +1156,7 @@ function save(kind) {
 /* ---------- ribbon ---------- */
 const FONTS = ['Segoe UI', 'Calibri', 'Arial', 'Arial Black', 'Candara', 'Century Gothic', 'Consolas', 'Georgia', 'Impact', 'Tahoma', 'Times New Roman', 'Trebuchet MS', 'Verdana'];
 const PTS = [10, 12, 14, 16, 18, 20, 24, 28, 32, 36, 40, 44, 48, 54, 60, 72, 88, 96];
+const diagramMenu = { t: 'menu', label: 'Diagram', icon: '🔀', big: true, title: 'Insert a diagram', items: Object.entries(DIAGRAM_LAYOUTS).map(([k, n]) => [n, () => insertDiagram(k)]) };
 const shapeMenu = () => ({ grid: Object.entries(SHAPES).map(([k, [name, svg]]) => [`<svg viewBox="-4 -4 108 108" width="20" height="20" preserveAspectRatio="none"><title>${name}</title><g fill="${k === 'line' ? 'none' : '#b7472a'}" stroke="#b7472a" stroke-width="6">${svg}</g></svg>`, () => addShape(k)]) });
 const transitions = all => [['None', ''], ['Fade', 'fade'], ['Push', 'push'], ['Wipe', 'wipe'], ['Zoom', 'zoom'], ['Cover', 'cover'], ['Flip', 'flip']].map(([n, t]) => [n, () => setTransition(t, all)]);
 const ribbon = buildRibbon($('ribbon'), [
@@ -1117,6 +1201,7 @@ const ribbon = buildRibbon($('ribbon'), [
     ] },
     { name: 'Drawing', items: [
       { t: 'menu', label: 'Shapes', icon: '⬟', big: true, items: shapeMenu },
+      diagramMenu,
       { t: 'menu', label: 'Arrange', icon: '⧉', big: true, items: [['Bring to front', () => arrange('front')], ['Send to back', () => arrange('back')], ['Bring forward', () => arrange('forward')], ['Send backward', () => arrange('backward')], '-', ['Align left', () => alignSel('left')], ['Align center', () => alignSel('center')], ['Align right', () => alignSel('right')], ['Align top', () => alignSel('top')], ['Align middle', () => alignSel('middle')], ['Align bottom', () => alignSel('bottom')], '-', ['Rotate right 90°', () => setProp('rot', ((findEl(selId)?.rot || 0) + 90) % 360)], ['Reset rotation', () => setProp('rot', 0)]] },
       { t: 'color', icon: '🪣', title: 'Shape fill', value: '#4472c4', on: v => setProp('fill', v) },
       { t: 'color', icon: '▢', title: 'Shape outline', value: '#000000', on: v => setProp('line', v) },
@@ -1129,7 +1214,7 @@ const ribbon = buildRibbon($('ribbon'), [
     { name: 'Charts', items: [{ t: 'menu', label: 'Chart', icon: '📊', big: true, title: 'Insert a chart', items: Object.entries(CHART_TYPES).map(([k, n]) => [n, () => insertChart(k)]) }] },
     { name: 'Media', items: Object.entries(MEDIA).map(([k, n]) => ({ label: n, icon: k === 'video' ? '🎬' : '🔊', big: true, title: `Insert ${n.toLowerCase()} from this computer`, on: async () => insertMedia(k, await pickFile(k + '/*', 'blob')) })) },
     { name: 'Images', items: [{ label: 'Pictures', icon: '🖼', big: true, on: async () => insertImage((await pickFile('image/*', 'dataUrl')).dataUrl) }] },
-    { name: 'Illustrations', items: [{ t: 'menu', label: 'Shapes', icon: '⬟', big: true, items: shapeMenu }, { t: 'menu', label: 'Icons', icon: '😀', big: true, items: () => ({ grid: EMOJI.concat(SYMBOLS.slice(40)).map(s => [s, () => addEl({ type: 'text', role: '', x: 44, y: 38, w: 12, h: 20, size: 72, align: 'center', va: 'middle', html: s })]) }) }] },
+    { name: 'Illustrations', items: [{ t: 'menu', label: 'Shapes', icon: '⬟', big: true, items: shapeMenu }, diagramMenu, { t: 'menu', label: 'Icons', icon: '😀', big: true, items: () => ({ grid: EMOJI.concat(SYMBOLS.slice(40)).map(s => [s, () => addEl({ type: 'text', role: '', x: 44, y: 38, w: 12, h: 20, size: 72, align: 'center', va: 'middle', html: s })]) }) }] },
     { name: 'Text', items: [
       { label: 'Text box', icon: '🅰', big: true, on: addTextBox },
       { label: 'Date', icon: '📅', big: true, on: () => addEl({ type: 'text', role: '', x: 70, y: 90, w: 25, h: 7, size: 12, align: 'right', html: new Date().toLocaleDateString() }) },
