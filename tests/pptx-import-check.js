@@ -133,16 +133,16 @@ const sizeChecks = async () => {
   });
 };
 
-// Builds a full package in the page: window.mkDeck({ slides: [{ tree, bg, attrs, layout, rels }], layouts: [{ tree, bg, attrs, rels }], master: { tree, bg, clrMap, rels }, theme, media, files: { path: text } }).
+// Builds a full package in the page: window.mkDeck({ slides: [{ tree, bg, attrs, layout, rels }], layouts: [{ tree, bg, attrs, rels }], master: { tree, bg, clrMap, rels }, theme, media, files: { path: text }, size: [cx, cy] }).
 // Each rels entry is [id, type, target] (targets relative to the part) or a raw <Relationship> string.
 const DECK = `
   window.PNG = color => { const c = document.createElement('canvas'); c.width = c.height = 2; const g = c.getContext('2d'); g.fillStyle = color; g.fillRect(0, 0, 2, 2); return Uint8Array.from(atob(c.toDataURL('image/png').split(',')[1]), ch => ch.charCodeAt(0)); };
-  window.mkDeck = async ({ slides, layouts = [{}], master = {}, theme, media = {}, files = {} }) => {
+  window.mkDeck = async ({ slides, layouts = [{}], master = {}, theme, media = {}, files = {}, size = [12192000, 6858000] }) => {
     await loadScript(JSZIPLIB); const z = new JSZip(), R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
     const NS = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="' + R + '"';
     const rel = list => '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + list.map(x => typeof x === 'string' ? x : '<Relationship Id="' + x[0] + '" Type="' + R + '/' + x[1] + '" Target="' + x[2] + '"/>').join('') + '</Relationships>';
     const part = (tag, p) => '<p:' + tag + ' ' + NS + (p.attrs || '') + '><p:cSld>' + (p.bg ? '<p:bg>' + p.bg + '</p:bg>' : '') + '<p:spTree>' + (p.tree || '') + '</p:spTree></p:cSld>' + (p.tail || '') + '</p:' + tag + '>';
-    z.file('ppt/presentation.xml', '<p:presentation ' + NS + '><p:sldIdLst>' + slides.map((s, i) => '<p:sldId id="' + (256 + i) + '" r:id="rId' + (i + 1) + '"/>').join('') + '</p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/></p:presentation>');
+    z.file('ppt/presentation.xml', '<p:presentation ' + NS + '><p:sldIdLst>' + slides.map((s, i) => '<p:sldId id="' + (256 + i) + '" r:id="rId' + (i + 1) + '"/>').join('') + '</p:sldIdLst><p:sldSz cx="' + size[0] + '" cy="' + size[1] + '"/></p:presentation>');
     z.file('ppt/_rels/presentation.xml.rels', rel(slides.map((s, i) => ['rId' + (i + 1), 'slide', 'slides/slide' + (i + 1) + '.xml'])));
     slides.forEach((s, i) => { z.file('ppt/slides/slide' + (i + 1) + '.xml', part('sld', s)); z.file('ppt/slides/_rels/slide' + (i + 1) + '.xml.rels', rel([['rL', 'slideLayout', '../slideLayouts/slideLayout' + ((s.layout || 0) + 1) + '.xml'], ...(s.rels || [])])); });
     layouts.forEach((l, i) => { z.file('ppt/slideLayouts/slideLayout' + (i + 1) + '.xml', part('sldLayout', l)); z.file('ppt/slideLayouts/_rels/slideLayout' + (i + 1) + '.xml.rels', rel([['rM', 'slideMaster', '../slideMasters/slideMaster1.xml'], ...(l.rels || [])])); });
@@ -448,6 +448,86 @@ const treeChecks = async () => {
   });
 };
 
+// Final-review fixes: gradient save, repeated inherited pictures, SmartArt rel scans, tables saved as text.
+// evT: like ev, but gives up when the page stops answering (a crashed or frozen renderer).
+const evT = async (expr, ms) => { const m = await Promise.race([cdp('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true }), sleep(ms).then(() => null)]); if (!m) throw new Error(`page did not answer in ${ms} ms`); if (m.error) throw new Error(m.error.message); if (m.result.exceptionDetails) throw new Error(m.result.exceptionDetails.exception?.description || m.result.exceptionDetails.text); return m.result.result.value; };
+const FIX = `
+  // A w x h picture as bytes: noise (so the file stays big) or a gradient; alpha < 255 when see-through.
+  window.IMGB = (w, h, mime, { noise = false, alpha = 255 } = {}) => { const c = Object.assign(document.createElement('canvas'), { width: w, height: h }), g = c.getContext('2d');
+    if (noise) { const id = g.createImageData(w, h); for (let i = 0; i < id.data.length; i++) id.data[i] = i % 4 === 3 ? alpha : Math.random() * 255; g.putImageData(id, 0, 0); }
+    else { const gr = g.createLinearGradient(0, 0, w, h); gr.addColorStop(0, 'rgba(200,30,30,' + alpha / 255 + ')'); gr.addColorStop(1, 'rgba(30,30,200,' + alpha / 255 + ')'); g.fillStyle = gr; g.fillRect(0, 0, w, h); }
+    return Uint8Array.from(atob(c.toDataURL(mime, 0.9).split(',')[1]), ch => ch.charCodeAt(0)); };
+  window.b64 = u8 => { let s = ''; for (let i = 0; i < u8.length; i += 32768) s += String.fromCharCode(...u8.subarray(i, i + 32768)); return btoa(s); };
+  window.dims = async u => { const i = await loadImg(u); return [i.naturalWidth, i.naturalHeight]; };
+  window.BLIPBG = rid => '<p:bgPr><a:blipFill><a:blip r:embed="' + rid + '"/></a:blipFill></p:bgPr>';
+  window.bgXml = async () => ((await (await unzip(await pptxBytes())).file('ppt/slides/slide1.xml').async('string')).match(/<p:bg>.*?<\\/p:bg>/) || [''])[0];
+  0`;
+const fixChecks = async () => {
+  await ev(FIX);
+  await check('gradient background saves its first colour', async () => {
+    const r = await ev(`(async () => {
+      const d = await openPptx(await mkDeck({ slides: [{ bg: '<p:bgPr><a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="4472C4"/></a:gs><a:gs pos="100000"><a:srgbClr val="ED7D31"/></a:gs></a:gsLst><a:lin ang="0"/></a:gradFill></p:bgPr>' }] }), 'x');
+      deck = d; current = 0; changed(); const a = await bgXml();
+      deck = blankDeck(); S().bg = 'linear-gradient(135deg,#1e3c72,#2a5298)'; changed(); const b = await bgXml();
+      deck = blankDeck(); S().els = [{ id: 'r', type: 'text', x: 5, y: 5, w: 60, h: 20, html: '<p><span style="color:#ff0000">Red</span></p>' }]; changed();
+      const run = /<a:solidFill><a:srgbClr val="FF0000"/.test(await (await unzip(await pptxBytes())).file('ppt/slides/slide1.xml').async('string'));
+      return [a.match(/srgbClr val="(\\w+)"/)?.[1], b.match(/srgbClr val="(\\w+)"/)?.[1], run, hex6('linear-gradient(90deg,#4472c4,#ed7d31)') ?? null, hex6('rgb(1, 2, 255)'), hex6('#abc')];
+    })()`);
+    eq('gradient background saves its first colour: opened gradient, menu gradient, run colour kept, hex6 refuses gradients, reads rgb() and #rgb', r, ['4472C4', '1E3C72', true, null, '0102FF', 'AABBCC']);
+  });
+  await check('big master background edits stay fast', async () => {
+    await evT(`(async () => {
+      const bg = IMGB(1600, 1200, 'image/jpeg', { noise: true }); window.bigB64 = b64(bg);
+      const buf = await mkDeck({ size: [9144000, 6858000], media: { 'bg.jpeg': bg }, master: { bg: BLIPBG('rB'), rels: [['rB', 'image', '../media/bg.jpeg']] }, slides: Array.from({ length: 50 }, (_, i) => ({ tree: TX('S' + i) })) });
+      deck = await openPptx(buf, 'big'); current = 0; selId = editingId = null; undoStack.length = 0; redoStack.length = 0; changed();
+      window.bigBefore = JSON.stringify(deck); 0;
+    })()`, 60000);
+    const info = await ev(`[+(bigB64.length / 1e6).toFixed(2), deck.size, deck.slides.length, deck.slides[0].bgImg === 'data:image/jpeg;base64,' + bigB64]`);
+    console.log(`     master background ${info[0]} MB of base64, deck ${info[1]}, ${info[2]} slides`);
+    eq('big master background edits stay fast: 4:3, 50 slides, background under 1920 px kept as is', info.slice(1), ['4:3', 50, true]);
+    const times = [];
+    for (let i = 0; i < 20; i++) {
+      const ms = await evT(`(async () => { const t = performance.now(); selId = S().els[0].id; setProp('x', S().els[0].x + 0.1); await new Promise(r => setTimeout(r, 0)); return performance.now() - t; })()`, 30000);
+      times.push(Math.round(ms)); if (ms >= 300) break;
+    }
+    console.log(`     edit times (ms): ${times.join(' ')}`);
+    eq('big master background edits stay fast: 20 edits, each under 300 ms', [times.length, times.every(t => t < 300)], [20, true]);
+    const r = await evT(`(async () => { for (let i = 0; i < 20; i++) restore(undoStack, redoStack); const back = JSON.stringify(deck) === bigBefore; await new Promise(r => setTimeout(r, 900)); return [back, $('saved').textContent]; })()`, 60000);
+    eq('big master background edits stay fast: undo of all 20 restores the deck; autosave too large says so', [r[0], /too large to autosave/i.test(r[1])], [true, true]);
+    await ev(`delete window.bigBefore; delete window.bigB64; 0`); await reset();
+  });
+  await check('inherited background re-encoded', async () => {
+    const r = await evT(`(async () => {
+      const own = IMGB(2500, 500, 'image/png');
+      const buf = await mkDeck({ media: { 'bg.jpeg': IMGB(3000, 2000, 'image/jpeg'), 'logo.png': IMGB(2400, 200, 'image/png', { alpha: 128 }), 'small.png': IMGB(300, 300, 'image/png', { alpha: 128 }), 'own.png': own },
+        master: { bg: BLIPBG('rB'), tree: PIC('rP'), rels: [['rB', 'image', '../media/bg.jpeg'], ['rP', 'image', '../media/logo.png']] },
+        layouts: [{ tree: PIC('rS'), rels: [['rS', 'image', '../media/small.png']] }],
+        slides: [{ tree: TXT }, { bg: BLIPBG('rO'), tree: TXT, rels: [['rO', 'image', '../media/own.png']] }] });
+      const d = await openPptx(buf, 'x'), [s1, s2] = d.slides, imgs = s1.els.filter(e => e.type === 'image');
+      return [s1.bgImg.slice(0, 15), await dims(s1.bgImg), imgs.map(e => e.src.slice(0, 14)), await dims(imgs[0].src), await dims(imgs[1].src), s2.bgImg === 'data:image/png;base64,' + b64(own), s1.els.filter(e => e.type === 'image')[0].src === s2.els.filter(e => e.type === 'image')[0].src];
+    })()`, 60000);
+    eq('inherited background re-encoded: master bg JPEG at 1920, see-through logo PNG at 1920, small layout picture and slide own bg untouched, one copy shared', r,
+      ['data:image/jpeg', [1920, 1280], ['data:image/png', 'data:image/png'], [1920, 160], [300, 300], true, true]);
+  });
+  await check('many rels to one drawing', async () => {
+    const r = await evT(`(async () => {
+      const N = 2000, rels = Array.from({ length: N }, (_, i) => DREL('d' + i, '../diagrams/drawing1.xml'));
+      const buf = await mkDeck({ files: { 'ppt/diagrams/drawing1.xml': DSPOF(DGMF('none').repeat(N), ['A', 'B']) }, slides: [{ tree: DGMF('none'), rels }] });
+      const t0 = performance.now(), d = await openPptx(buf, 'x');
+      return [Math.round(performance.now() - t0), texts(d), d.skipped.filter(x => /diagram/i.test(x)).length];
+    })()`, 120000);
+    console.log(`     2000 rels to one drawing: ${r[0]} ms`);
+    eq('many rels to one drawing: under 2000 ms, drawing opens once, one diagram line', [r[0] < 2000, r[1], r[2]], [true, ['A', 'B'], 1]);
+  });
+  await check('table saved as text named', async () => {
+    const r = await ev(`(async () => {
+      deck = blankDeck(); const t = id => ({ id, type: 'text', x: 5, y: 5, w: 60, h: 20, html: '<table><tr><td>A</td><td>B</td></tr></table>' }); S().els = [t('a'), t('b')]; current = 0; changed();
+      const left = []; await pptxBytes(left); return left.filter(x => /table/i.test(x)).length;
+    })()`);
+    eq('table saved as text named: one line in the save message', r, 1);
+  });
+};
+
 (async () => {
   const tabs = await (await fetch(`http://127.0.0.1:${PORT}/json`)).json();
   const page = tabs.find(t => t.type === 'page' && /show\.html$/.test(t.url));
@@ -458,6 +538,7 @@ const treeChecks = async () => {
   await sizeChecks();
   await themeChecks();
   await treeChecks();
+  await fixChecks();
   await ev(`deck = blankDeck(); current = 0; undoStack.length = 0; redoStack.length = 0; changed(); 0`);
   console.log(fails ? `\n${fails} FAILED` : '\nall checks OK');
   process.exit(fails ? 1 : 0);
