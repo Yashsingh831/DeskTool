@@ -8,7 +8,8 @@
     for (i++; i > 0; i = Math.floor((i - 1) / 26)) s = String.fromCharCode(65 + (i - 1) % 26) + s;
     return s;
   }
-  const str = v => (v == null ? '' : String(v));
+  // Excel uses \x0B for in-cell line breaks; other control chars are illegal in XML.
+const str = v => (v == null ? '' : String(v)).replace(/\x0B/g, '\n').replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/g, '');
 
   // aoa: sheet_to_json(ws, {header:1, raw:false, defval:''}); row 1 holds the column names.
   function readRecipients(aoa) {
@@ -42,6 +43,7 @@
     const out = [], re = /«([^«»\r\n]{1,100})»/g;
     let last = 0, m;
     while ((m = re.exec(text))) {
+      if (m[1] !== m[1].trim()) continue; // spaced guillemets are a quotation, not a field
       if (m.index > last) out.push(text.slice(last, m.index));
       out.push({ field: m[1] });
       last = re.lastIndex;

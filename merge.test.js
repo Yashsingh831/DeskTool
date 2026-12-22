@@ -59,3 +59,13 @@ assert.deepStrictEqual(M.missingFields(['A', 'B', 'A', 'C'], ['A']), ['B', 'C'])
 assert.strictEqual(M.MAX_RECORDS, 10000);
 assert.strictEqual(M.MAX_FIELDS, 200);
 console.log('merge.test.js: all passed');
+
+// control characters: stripped from headers and values; \x0B becomes a newline
+r = M.readRecipients([['Na\x01me'], ['A\x01B\x0Bc\uFFFF']]);
+assert.deepStrictEqual(r.fields, ['Name']);
+assert.strictEqual(r.records[0].Name, 'AB\nc');
+
+// French quotes with spaces are text, not fields
+assert.deepStrictEqual(M.splitFieldText('« Je lis »'), ['« Je lis »']);
+assert.deepStrictEqual(M.splitFieldText('«\u00A0x\u00A0»'), ['«\u00A0x\u00A0»']);
+assert.deepStrictEqual(M.splitFieldText('«First name»'), [{ field: 'First name' }]);
