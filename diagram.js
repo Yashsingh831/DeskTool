@@ -35,7 +35,7 @@
     const raw = [], texts = [];
     let dropped = 0;
     for (const line of String(text ?? '').split(/\r\n|\r|\n/)) {
-      const t = line.trim();
+      const t = line.replace(/[\u0000-\u0008\u000b-\u001f]/g, '').trim(); // tab stays: it indents
       if (!t) continue;
       if (texts.length >= MAX_ITEMS) { dropped++; continue; }
       let u = 0;
@@ -56,7 +56,7 @@
     for (const it of Array.isArray(d.items) ? d.items : []) {
       if (texts.length >= MAX_ITEMS) break;
       if (!it || typeof it.text !== 'string') continue;
-      const t = it.text.replace(/\s+/g, ' ').trim().slice(0, MAX_TEXT);
+      const t = it.text.replace(/\s+/g, ' ').replace(/[\u0000-\u001f]/g, '').trim().slice(0, MAX_TEXT);
       if (!t) continue;
       const l = Number(it.level);
       raw.push(Number.isNaN(l) ? 0 : Math.min(MAX_LEVEL, Math.max(0, Math.floor(l))));

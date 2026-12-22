@@ -38,6 +38,14 @@ test('itemsToText round trip', () => {
   assert.deepStrictEqual(D.parseItems(D.itemsToText(x)).items, x);
 });
 
+test('control characters are stripped from item text', () => {
+  const its = [{ text: 'A\u0001B\u001fC', level: 0 }];
+  assert.strictEqual(D.normDiagram({ layout: 'list', style: 'accent', items: its }).items[0].text, 'ABC');
+  const p = lay('list', its).pieces.filter(x => x.text !== undefined);
+  assert.ok(p.length > 0 && p.every(x => !/[\u0000-\u001f]/.test(x.text)));
+  assert.strictEqual(D.parseItems('A\u0001B\n\u0002').items.map(i => i.text).join('|'), 'AB');
+});
+
 test('normDiagram rejects', () => {
   assert.strictEqual(D.normDiagram({ layout: 'nope', items: [], style: 'accent' }), null);
   assert.strictEqual(D.normDiagram({ layout: 'list', items: [], style: 'neon' }), null);
