@@ -26,6 +26,7 @@
 
   /* Slides: positions in %, text in cqw, so one slide renders the same at every size. */
   .slide { container-type: inline-size; aspect-ratio: 16 / 9; position: relative; overflow: hidden; background: var(--bg); color: var(--fg); font-family: var(--body-font); }
+  .slide.sz-43 { aspect-ratio: 4 / 3; }
   .slide .el { position: absolute; display: flex; flex-direction: column; justify-content: flex-start; }
   .slide .el.va-middle { justify-content: center; } .slide .el.va-bottom { justify-content: flex-end; }
   .slide .txt { position: relative; width: 100%; padding: .6cqw .9cqw; outline: none; font-size: calc(var(--pt, 18) * .10417cqw); line-height: 1.2; overflow-wrap: break-word; }
@@ -150,7 +151,7 @@ function layoutEls(layout) {
 }
 const PH = { title: 'Click to add title', subtitle: 'Click to add subtitle', body: 'Click to add text' };
 const newSlide = (layout = 'content') => ({ id: uid(), layout, els: layoutEls(layout), notes: '', transition: '', bg: '', bgImg: '', hidden: false });
-const blankDeck = () => ({ name: 'Presentation1', theme: 'office', slides: [newSlide('title')] });
+const blankDeck = () => ({ name: 'Presentation1', theme: 'office', size: '16:9', slides: [newSlide('title')] });
 
 let deck, current = 0, selId = null, editingId = null;
 const undoStack = [], redoStack = [];
@@ -189,10 +190,15 @@ function elHTML(e, mode) {
 }
 function slideHTML(s, mode = 'thumb') {
   const bg = s.bgImg ? `background:url("${s.bgImg}") center/cover;` : s.bg ? `background:${s.bg};` : '';
-  return `<div class="slide theme-${deck.theme} layout-${s.layout}" style="${bg}">${s.els.map(e => elHTML(e, mode)).join('')}</div>`;
+  return `<div class="slide theme-${deck.theme} layout-${s.layout}${deck.size === '4:3' ? ' sz-43' : ''}" style="${bg}">${s.els.map(e => elHTML(e, mode)).join('')}</div>`;
+}
+const slideRatio = () => (deck.size === '4:3' ? 4 / 3 : 16 / 9);
+function setSlideSize(size) {
+  if (!['16:9', '4:3'].includes(size) || (deck.size || '16:9') === size) return;
+  snapshot(); deck.size = size; changed();
 }
 function fitEditor() {
-  const c = $('center'), w = Math.max(320, Math.min(c.clientWidth - 40, (c.clientHeight - (document.body.classList.contains('nonotes') ? 40 : 120)) * 16 / 9));
+  const c = $('center'), w = Math.max(320, Math.min(c.clientWidth - 40, (c.clientHeight - (document.body.classList.contains('nonotes') ? 40 : 120)) * slideRatio()));
   editor.style.width = w + 'px'; c.style.setProperty('--sw', w + 'px');
 }
 function renderEditor() {
@@ -342,7 +348,7 @@ async function insertImage(dataUrl) {
   addEl({ type: 'image', src: dataUrl, ...fitBox(img.naturalWidth && img.naturalHeight ? img.naturalWidth / img.naturalHeight : 1.5) });
 }
 // A centred box at the given width/height ratio, half the slide wide unless that makes it too tall.
-const fitBox = ratio => { let w = 50, h = (w * 16) / 9 / ratio; if (h > 80) { h = 80; w = (h * ratio * 9) / 16; } return { x: 50 - w / 2, y: 50 - h / 2, w, h }; };
+const fitBox = ratio => { const r = slideRatio(); let w = 50, h = (w * r) / ratio; if (h > 80) { h = 80; w = (h * ratio) / r; } return { x: 50 - w / 2, y: 50 - h / 2, w, h }; };
 function addShape(shape) { addEl({ type: 'shape', shape, x: 35, y: 30, w: shape === 'line' ? 30 : 30, h: shape === 'line' ? 1 : 40, html: '' }); }
 function addTextBox() { const e = addEl({ type: 'text', role: '', x: 30, y: 40, w: 40, h: 12, html: '' }); startEditing(e.id); }
 async function addTable() {
@@ -526,6 +532,7 @@ function startShow(from = 0) {
 function renderShow(withTransition) {
   const s = deck.slides[showOrder[showIdx]];
   pauseMedia();
+  $('stage').style.width = `min(100vw, ${100 * slideRatio()}vh)`;
   $('stage').innerHTML = slideHTML(s, 'show');
   hydrateMedia($('stage'));
   revealed = 0;
@@ -584,10 +591,10 @@ const pngOf = async (src, size) => { const img = await loadImg(src), c = Object.
 async function pptxBytes(left = []) {
   await loadScript(PPTXGEN);
   stopEditing();
-  const p = new PptxGenJS(); p.layout = 'LAYOUT_WIDE'; p.title = docname.value;
-  const W = 13.333, H = 7.5, [bgc, fgc, acc] = THEME_COLORS[deck.theme] || THEME_COLORS.office;
+  const p = new PptxGenJS(); const wide = slideRatio() > 1.5; p.layout = wide ? 'LAYOUT_WIDE' : 'LAYOUT_4x3'; p.title = docname.value;
+  const W = wide ? 13.333 : 10, H = 7.5, [bgc, fgc, acc] = THEME_COLORS[deck.theme] || THEME_COLORS.office;
   // Render each slide off-screen at 960px wide: then 1 CSS px of font size = 1 pt in the file.
-  const host = document.createElement('div'); host.style.cssText = 'position:fixed;left:-10000px;top:0;width:960px'; document.body.appendChild(host);
+  const host = document.createElement('div'); host.style.cssText = 'position:fixed;left:-10000px;top:0;width:' + W * 72 + 'px'; document.body.appendChild(host);
   for (const s of deck.slides) {
     const sl = p.addSlide();
     if (s.bgImg) sl.background = { data: s.bgImg }; else sl.background = { color: hex6(s.bg) || bgc };
@@ -797,7 +804,7 @@ async function openPptx(buffer, name) {
     slides.push(s);
   }
   if (!slides.length) throw new Error('No slides found.');
-  return { name, theme: 'office', slides, skipped };
+  return { name, theme: 'office', size: Math.abs(CX / CY - 4 / 3) <= 0.02 * 4 / 3 ? '4:3' : '16:9', slides, skipped };
 }
 
 // Everything from a file that reaches an HTML attribute is checked: numbers, known words, #hex colours, base64 data URLs.
@@ -820,6 +827,7 @@ function cleanEl(e) {
 function deckFromJson(text) {
   const d = JSON.parse(text);
   if (!Array.isArray(d.slides)) throw new Error('This is not a Show file.');
+  d.size = oneOf(d.size, ['16:9', '4:3']) || '16:9';
   d.slides = d.slides.map(s => ({ ...newSlide('blank'), ...s, layout: Object.hasOwn(LAYOUTS, s.layout) ? s.layout : 'blank', bg: COLOR.test(s.bg) || GRADIENT.test(s.bg) ? s.bg : '', transition: oneOf(s.transition, ['fade', 'push', 'wipe', 'zoom', 'cover', 'flip']) || '', hidden: !!s.hidden,
     els: (Array.isArray(s.els) ? s.els : []).filter(e => e && ['text', 'shape', 'image', 'chart', 'video', 'audio'].includes(e.type)).map(cleanEl).filter(e => e.type !== 'image' || e.src), bgImg: dataOk(s.bgImg, 'image/[\\w.+-]+') || '', notes: String(s.notes || '') }));
   return d;
@@ -945,6 +953,7 @@ const ribbon = buildRibbon($('ribbon'), [
   { name: 'Design', groups: [
     { name: 'Themes', items: Object.entries(THEMES).map(([k, n]) => ({ label: n, icon: `<span class="theme-${k}" style="display:inline-block;width:34px;height:20px;background:var(--bg);border:1px solid #ccc;color:var(--accent);font:700 12px/20px sans-serif">Aa</span>`, big: true, on: () => { snapshot(); deck.theme = k; changed(); } })) },
     { name: 'Customize', items: [
+      { t: 'menu', label: 'Slide size', icon: '⛶', big: true, items: [['Widescreen (16:9)', () => setSlideSize('16:9')], ['Standard (4:3)', () => setSlideSize('4:3')]] },
       { t: 'menu', label: 'Background', icon: '🎨', big: true, items: [...[['Theme default', ''], ['White', '#ffffff'], ['Light gray', '#f2f2f2'], ['Black', '#000000'], ['Navy', '#1f3864'], ['Cream', '#fbf6e9'], ['Blue gradient', 'linear-gradient(135deg,#1e3c72,#2a5298)'], ['Sunrise gradient', 'linear-gradient(135deg,#f6d365,#fda085)'], ['Purple gradient', 'linear-gradient(135deg,#667eea,#764ba2)']].map(([n, v]) => [n, () => { snapshot(); S().bg = v; S().bgImg = ''; changed(); }]), '-', ['Picture…', async () => { const f = await pickFile('image/*', 'dataUrl'); snapshot(); S().bgImg = f.dataUrl; changed(); }], ['Custom color…', async () => { const r = await ask('Background color', [{ name: 'c', label: 'Color', type: 'color', value: '#ffffff' }]); if (r) { snapshot(); S().bg = r.c; S().bgImg = ''; changed(); } }], ['Apply to all slides', () => { snapshot(); deck.slides.forEach(s => { s.bg = S().bg; s.bgImg = S().bgImg; }); changed(); }]] },
     ] },
   ] },
@@ -1043,6 +1052,7 @@ deck.slides = deck.slides.map(s => {
   return n;
 });
 if (!THEMES[deck.theme]) deck.theme = 'office';
+deck.size = deck.size === '4:3' ? '4:3' : '16:9';
 docname.value = deck.name;
 renderAll();
 $('ribbon').addEventListener('tabchange', syncRibbon);
