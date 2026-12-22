@@ -300,6 +300,13 @@ window.T = {
     await check('preview never saved (.docx)', `${xml}.then(x => [x.includes('Bob'), x.includes('Rome'), x.includes('02134')])`, [false, false, false]);
   });
 
+  await step('other simple fields open as before', async () => {
+    await check('other simple fields open as before', `(async () => { await loadScript('vendor/docx.umd.js'); const D = docx;
+      const b = await D.Packer.toBlob(new D.Document({ sections: [{ children: [new D.Paragraph({ children: [new D.TextRun('a '), new D.SimpleField(' DATE ', 'cached date'), new D.TextRun(' '), new D.SimpleMailMergeField('City')] })] }] }));
+      const p = window.pickFile; window.pickFile = async () => ({ name: 'f.docx', buffer: await b.arrayBuffer() }); try { await openDoc(); } finally { window.pickFile = p; } await T.settle();
+      return [page.textContent.includes('cached date'), T.chips().map(c => c[0])]; })()`, [false, ['City']]);
+  });
+
   await step('docx reopen gives chips', async () => {
     await ev(`(async () => { const p = window.pickFile; window.pickFile = async () => ({ name: 'letter.docx', buffer: await __tdocx.arrayBuffer() }); try { await openDoc(); } finally { window.pickFile = p; } await T.settle(); })()`);
     await check('docx reopen gives chips', `[!!page.querySelector('.mf[data-field="First name"]'), !!page.querySelector('.mf[data-field="City"]')]`, [true, true]);
@@ -311,6 +318,10 @@ window.T = {
     await check('merged docx', `${merged}.then(x => { const s = x.match(/<w:sectPr[\\s\\S]*?<\\/w:sectPr>/g) || []; return [T.saved, s.length, s.filter(p => p.includes('<w:pgNumType w:start="1"/>')).length, s.filter(p => p.includes('w:headerReference') && p.includes('w:footerReference')).length,
       ['Ann', 'Bob', 'Cy', 'Oslo', 'Rome', 'Pisa'].map(v => x.split(v).length - 1), x.includes('MERGEFIELD'), x.includes('«')]; })`,
       ['Document1 — merged.docx', 3, 3, 3, [1, 1, 1, 1, 1, 1], false, false]);
+    await check('merged docx: one header and footer part, letters count their own pages', `(async () => { insertPageNumber('bottom', 'right', 'pageof'); await T.settle(); const z = await T.zip(() => mergedDocx()), parts = Object.keys(z.files);
+      const foot = await z.file(parts.find(f => /^word\\/footer\\d*\\.xml$/.test(f))).async('string'), x = await z.file('word/document.xml').async('string'), s = x.match(/<w:sectPr[\\s\\S]*?<\\/w:sectPr>/g) || [];
+      const ids = s.map(p => (p.match(/w:footerReference [^>]*r:id="(\\w+)"/) || [])[1]);
+      return [parts.filter(f => /^word\\/header\\d*\\.xml$/.test(f)).length, parts.filter(f => /^word\\/footer\\d*\\.xml$/.test(f)).length, ids.length === 3 && ids.every(i => i && i === ids[0]), /SECTIONPAGES/.test(foot), /NUMPAGES/.test(foot)]; })()`, [1, 1, true, true, false]);
     await check('merged docx: formatting kept', `${merged}.then(x => /<w:b\\/>[\\s\\S]*?<w:t[^>]*>Oslo</.test(x))`, true);
     await check('merged docx: status line restored', `T.status()`, '3 recipients from three.csv');
     await ev(`setPreview(false)`);

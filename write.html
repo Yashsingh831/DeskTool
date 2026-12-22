@@ -827,7 +827,7 @@ async function docxRevisions(buffer) {
   const els = [...x.getElementsByTagNameNS(W_NS, '*')], kid = (el, name) => [...el.children].find(c => c.localName === name && c.namespaceURI === W_NS);
   const first = (el, name) => kid(el, name) || el.insertBefore(x.createElementNS(W_NS, 'w:' + name), el.firstChild);
   const moved = els.filter(el => el.localName === 'moveTo'); // mammoth drops moved text: unwrapped, it shows at its new place
-  const simple = els.filter(el => el.localName === 'fldSimple'); // mammoth drops simple fields (a MERGEFIELD): unwrapped, their shown text stays
+  const simple = els.filter(el => el.localName === 'fldSimple' && /^\s*MERGEFIELD\b/i.test(el.getAttributeNS(W_NS, 'instr') || '')); // mammoth drops simple fields: a merge field is unwrapped so its «NAME» stays
   for (const el of els) {
     const k = el.localName;
     if (/Change$|^(moveFrom|moveTo|cellIns|cellDel|cellMerge)$/.test(k)) same.other = true;
@@ -912,7 +912,7 @@ function docxKit(rec) {
       if (n.nodeType === 3) { if (n.nodeValue) out.push(textRun(n.nodeValue, n.parentElement)); }
       else if (n.nodeName === 'DEL' && rec) return; // accepted: deleted text is gone
       else if (n.matches?.(CHIP)) { const f = field(n); if (f) out.push(f); }
-      else if (n.classList?.contains('fld')) out.push(new D.TextRun({ children: [n.dataset.f === 'pages' ? D.PageNumber.TOTAL_PAGES : D.PageNumber.CURRENT], ...look(n) })); // a real page-number field
+      else if (n.classList?.contains('fld')) out.push(new D.TextRun({ children: [n.dataset.f !== 'pages' ? D.PageNumber.CURRENT : rec ? D.PageNumber.TOTAL_PAGES_IN_SECTION : D.PageNumber.TOTAL_PAGES], ...look(n) })); // a real page-number field; a merged letter counts its own pages
       else if (n.nodeName === 'BR') out.push(new D.TextRun({ break: 1 }));
       else if (n.nodeName === 'IMG') { const img = imageRun(n); if (img) out.push(img); }
       else if (n.nodeName === 'A' && /^(https?|mailto):/.test(n.getAttribute('href') || '')) out.push(new D.ExternalHyperlink({ link: n.href, children: n.querySelector('ins,del,' + CHIP) ? runs(n) : [new D.TextRun({ text: n.innerText, style: 'Hyperlink' })] }));
@@ -957,14 +957,14 @@ function docxKit(rec) {
   }
   return { blocks, lines };
 }
-// One section: the template's page setup, header and footer, with page numbers starting at start.
-function docxSection(kit, children, start) {
+// One section: the template's page setup, header and footer (hf false: none of its own), with page numbers starting at start.
+function docxSection(kit, children, start, hf = true) {
   const D = window.docx, [w, h] = pageDims(), [mt, ms] = MARGINS[layout.margin], tw = cm => Math.round(cm * 567);
   return {
     properties: { titlePage: layout.firstPage || undefined, page: { size: { width: tw(w), height: tw(h) }, margin: { top: tw(mt), bottom: tw(mt), left: tw(ms), right: tw(ms) }, pageNumbers: { start } }, column: layout.cols > 1 ? { count: layout.cols, space: 708 } : undefined },
     // Different first page: sheet 1 gets an empty header and footer.
-    headers: { default: new D.Header({ children: kit.lines(hdr) }), first: layout.firstPage ? new D.Header({ children: [new D.Paragraph('')] }) : undefined },
-    footers: { default: new D.Footer({ children: kit.lines(ftr) }), first: layout.firstPage ? new D.Footer({ children: [new D.Paragraph('')] }) : undefined },
+    headers: hf ? { default: new D.Header({ children: kit.lines(hdr) }), first: layout.firstPage ? new D.Header({ children: [new D.Paragraph('')] }) : undefined } : {},
+    footers: hf ? { default: new D.Footer({ children: kit.lines(ftr) }), first: layout.firstPage ? new D.Footer({ children: [new D.Paragraph('')] }) : undefined } : {},
     children,
   };
 }
@@ -1015,12 +1015,21 @@ async function mergedDocx() {
     // long merge reaches the later copies; lock the page if that turns out to matter.
     for (let i = 0; i < recs.length; i += 200) {
       showMerge(i, recs.length); await tick();
-      plainMarks(() => recs.slice(i, i + 200).forEach(rec => { const kit = docxKit(rec); sections.push(docxSection(kit, kit.blocks(page), 1)); }));
+      plainMarks(() => recs.slice(i, i + 200).forEach((rec, k) => { const kit = docxKit(rec); sections.push(docxSection(kit, kit.blocks(page), 1, !(i + k))); }));
     }
     showMerge(recs.length, recs.length); await tick();
-    download(`${docname.value || 'Document'} — merged.docx`, await window.docx.Packer.toBlob(docxDoc(sections)));
+    download(`${docname.value || 'Document'} — merged.docx`, await sharedHeaders(await window.docx.Packer.toBlob(docxDoc(sections))));
   } catch (err) { say('Finish & merge', 'Could not create the merged .docx: ' + err.message); }
   finally { merging = ''; updateState(); }
+}
+// Every section points at section 1's header and footer parts: two parts, not two per recipient (the library would write
+// one each, and compiling them stalls the window).
+async function sharedHeaders(blob) {
+  await loadScript('vendor/jszip.min.js');
+  const zip = await JSZip.loadAsync(blob), xml = await zip.file('word/document.xml').async('string');
+  const refs = (xml.match(/<w:sectPr\b[^>]*>((?:<w:(?:header|footer)Reference [^>]*\/>)*)/) || [])[1] || '';
+  zip.file('word/document.xml', xml.replace(/<w:sectPr\b[^>]*>(?!<w:(?:header|footer)Reference)/g, m => m + refs));
+  return zip.generateAsync({ type: 'blob', mimeType: blob.type });
 }
 async function printMerged() {
   if (!mergeData?.records.length || merging) return;
