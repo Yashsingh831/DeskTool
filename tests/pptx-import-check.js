@@ -200,7 +200,7 @@ const themeChecks = async () => {
       const d = await openPptx(await mkDeck({ slides: [{ tree: SP(XF(' rot="5400000"') + '<a:prstGeom prst="ellipse"/><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill>' + ln) + SP(XF() + '<a:prstGeom prst="ellipse"/>' + ln) }] }), 'x');
       const [a, b] = d.slides[0].els; return [a.line, a.lineW, a.rot, a.fill, b.line, b.fill ?? null];
     })()`);
-    eq('outline and rotation: line, width, rot, fill; outline colour not taken as fill', r, ['#ff0000', 3, 90, '#00ff00', '#ff0000', null]);
+    eq('outline and rotation: line, width, rot, fill; outline colour not taken as fill', r, ['#ff0000', 3, 90, '#00ff00', '#ff0000', 'transparent']);
   });
   await check('backgrounds', async () => {
     const r = await ev(`(async () => {
@@ -248,12 +248,13 @@ const themeChecks = async () => {
     const r = await ev(`(async () => {
       const ln = '<a:ln><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></a:ln>';
       const d = await openPptx(await mkDeck({ slides: [{ tree: SP(XF() + '<a:prstGeom prst="rect"/><a:noFill/>' + ln) + SP(XF() + '<a:prstGeom prst="rect"/>' + ln) }] }), 'x');
-      return d.slides[0].els.map(e => [e.type, e.fill ?? null, e.line]);
+      deck = d; current = 0; changed();
+      return [...d.slides[0].els.map(e => [e.type, e.fill ?? null, e.line]), [...editor.querySelectorAll('.el-shape svg g')].map(g => g.getAttribute('fill'))];
     })()`);
     eq('outline-only rect: transparent fill, green line', r[0], ['shape', 'transparent', '#00ff00']);
-    eq('no fill, line only: still a shape', r[1], ['shape', null, '#00ff00']);
-    const t = await ev(`(async () => (await openPptx(await mkDeck({ slides: [{ tree: SP(XF() + '<a:prstGeom prst="rect"/><a:noFill/>', '<a:p><a:r><a:t>Box</a:t></a:r></a:p>') + SP(XF() + '<a:prstGeom prst="rect"/><a:noFill/><a:ln><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></a:ln>', '<a:p><a:r><a:t>Framed</a:t></a:r></a:p>') }] }), 'x')).slides[0].els.map(e => [e.type, e.line ?? null]))()`);
-    eq('text boxes with no fill stay text, outline kept', t, [['text', null], ['text', '#00ff00']]);
+    eq('no fill, line only: a transparent shape, rendered without the accent fill', [r[1], r[2]], [['shape', 'transparent', '#00ff00'], ['transparent', 'transparent']]);
+    const t = await ev(`(async () => (await openPptx(await mkDeck({ slides: [{ tree: SP(XF() + '<a:prstGeom prst="rect"/><a:noFill/>', '<a:p><a:r><a:t>Box</a:t></a:r></a:p>') + SP(XF() + '<a:prstGeom prst="rect"/><a:noFill/><a:ln><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></a:ln>', '<a:p><a:r><a:t>Framed</a:t></a:r></a:p>') }] }), 'x')).slides[0].els.map(e => [e.type, e.line ?? null, e.fill ?? null]))()`);
+    eq('text boxes with no fill stay text, outline kept, no stored fill', t, [['text', null, null], ['text', '#00ff00', null]]);
   });
   await check('p:style colours', async () => {
     const r = await ev(`(async () => {
@@ -282,6 +283,25 @@ const themeChecks = async () => {
       return d.slides[0].els.map(e => e.type);
     })()`);
     eq('broken relationships: no Target or Type is skipped, slide opens', r, ['text']);
+  });
+  await check('gradient and pattern shape fill', async () => {
+    const r = await ev(`(async () => {
+      const g = '<a:gradFill><a:gsLst><a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs><a:gs pos="0"><a:schemeClr val="accent1"/></a:gs></a:gsLst></a:gradFill>';
+      const pt = '<a:pattFill prst="pct50"><a:fgClr><a:srgbClr val="00FF00"/></a:fgClr><a:bgClr><a:srgbClr val="FFFFFF"/></a:bgClr></a:pattFill>';
+      const d = await openPptx(await mkDeck({ theme: themeXml(), slides: [{ tree: SP(XF() + '<a:prstGeom prst="ellipse"/>' + g) + SP(XF() + '<a:prstGeom prst="ellipse"/>' + pt) }] }), 'x');
+      return d.slides[0].els.map(e => e.fill);
+    })()`);
+    eq('gradient and pattern shape fill: first stop, pattern foreground', r, ['#4472c4', '#00ff00']);
+  });
+  await check('transparent saves as no fill', async () => {
+    const r = await ev(`(async () => {
+      deck = blankDeck(); deck.slides[0].els = [{ id: 'a', type: 'shape', shape: 'rect', x: 5, y: 5, w: 30, h: 20, fill: 'transparent', line: '#00ff00', html: '' }, { id: 'b', type: 'text', x: 5, y: 40, w: 60, h: 20, html: '<p>Clear</p>' }];
+      current = 0; changed(); selId = 'b'; setProp('fill', 'transparent'); const textFill = findEl('b').fill;
+      const x = await (await unzip(await pptxBytes())).file('ppt/slides/slide1.xml').async('string');
+      const d = await openPptx(await pptxBytes(), 'x'), sh = d.slides[0].els.find(e => e.type === 'shape');
+      return [textFill, /<a:solidFill>\\s*<a:srgbClr val="(000000|B7472A)"/i.test(x), /<a:noFill\\/>\\s*<a:ln[^>]*>\\s*<a:solidFill>\\s*<a:srgbClr val="00FF00"/i.test(x), sh?.fill];
+    })()`);
+    eq('transparent saves as no fill: no black/accent fill, shape spPr noFill, reopens transparent', r, ['transparent', false, true, 'transparent']);
   });
   await check('50-slide open time', async () => {
     const r = await ev(`(async () => {
