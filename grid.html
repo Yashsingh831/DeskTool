@@ -772,10 +772,10 @@ async function summarize(opts) {
     opts = { rows: +r.rows, cols: r.cols ? +r.cols : null, values: +r.val, how: r.how };
   }
   const { rows, cols, values, how } = opts;
-  const labels = i => [...new Set(colVals(i).filter(v => v !== '' && v != null))].sort((a, b) => (typeof a === 'number') !== (typeof b === 'number') ? (typeof a === 'number' ? -1 : 1) : typeof a === 'number' ? a - b : String(a).localeCompare(String(b), undefined, { sensitivity: 'base' }));
+  const labels = i => [...new Map(colVals(i).filter(v => v !== '' && v != null).reverse().map(v => [String(v).toLowerCase(), v])).values()].sort((a, b) => (typeof a === 'number') !== (typeof b === 'number') ? (typeof a === 'number' ? -1 : 1) : typeof a === 'number' ? a - b : String(a).localeCompare(String(b), undefined, { sensitivity: 'base' }));
   const rl = labels(rows), cl = cols ? labels(cols) : [];
-  if (rl.length + 3 > ROWS || cl.length + 3 > COLS) return say('Summarize', 'Too many different values to summarize.');
-  const q = `'${src.name.replace(/'/g, "''")}'!`, rng = i => `${q}$${colName(c1 + i - 1)}$${r1 + 1}:$${colName(c1 + i - 1)}$${r2}`;
+  if (rl.length + 2 > ROWS || cl.length + 2 > COLS) return say('Summarize', 'Too many different values to summarize.');
+  const q = Formula.quoteSheet(src.name) + '!', rng = i => `${q}$${colName(c1 + i - 1)}$${r1 + 1}:$${colName(c1 + i - 1)}$${r2}`;
   const V = rng(values), cell = (...pairs) => {
     const p = pairs.map(([i, ref]) => `,${rng(i)},${ref}`).join('');
     return how === 'count' ? `=COUNTIFS(${V},"<>"${p})` : pairs.length ? `=${how === 'sum' ? 'SUMIFS' : 'AVERAGEIFS'}(${V}${p})` : `=${how === 'sum' ? 'SUM' : 'AVERAGE'}(${V})`;

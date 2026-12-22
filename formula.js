@@ -62,7 +62,7 @@
     SUMIF: (range, crit, sumRange = range) => { const r = flat([range]), s = flat([sumRange]), t = match(crit); return r.reduce((tot, x, i) => tot + (t(x) && typeof s[i] === 'number' ? s[i] : 0), 0); },
     SUMIFS: (sumRange, ...p) => { const s = flat([sumRange]); return ifs(sumRange, p).reduce((t, ok, i) => t + (ok && typeof s[i] === 'number' ? s[i] : 0), 0); },
     AVERAGEIF: (range, crit, avgRange = range) => { const r = flat([range]), s = flat([avgRange]), t = match(crit); const v = s.filter((x, i) => t(r[i]) && typeof x === 'number'); return v.length ? FN.SUM(v) / v.length : fail('#DIV/0!'); },
-    AVERAGEIFS: (avgRange, ...p) => { const s = flat([avgRange]); const v = s.filter((x, i) => ifs(avgRange, p)[i] && typeof x === 'number'); return v.length ? FN.SUM(v) / v.length : fail('#DIV/0!'); },
+    AVERAGEIFS: (avgRange, ...p) => { const s = flat([avgRange]), ok = ifs(avgRange, p); const v = s.filter((x, i) => ok[i] && typeof x === 'number'); return v.length ? FN.SUM(v) / v.length : fail('#DIV/0!'); },
     MAXIFS: (r, ...p) => { const s = flat([r]), ok = ifs(r, p); return FN.MAX(s.filter((x, i) => ok[i])); },
     MINIFS: (r, ...p) => { const s = flat([r]), ok = ifs(r, p); return FN.MIN(s.filter((x, i) => ok[i])); },
     SUMPRODUCT: (...a) => { const l = a.map(x => flat([x])); return l[0].reduce((t, _, i) => t + l.reduce((p, arr) => p * num(arr[i]), 1), 0); },
