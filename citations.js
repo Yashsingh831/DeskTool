@@ -1,0 +1,419 @@
+// Citations & bibliography engine for Write. Works in the browser (window.Cite) and in Node (require).
+// Pure: cleans sources, makes tags, and formats citations and bibliography entries as text segments
+// {t, i?} (i = italic). Never returns HTML: callers render segments with textContent / TextRun.
+(function (root) {
+  const MAX_SOURCES = 2000, MAX_FIELD = 2000, MAX_PEOPLE = 100;
+  const TAG_RE = /^[A-Za-z0-9_.-]{1,40}$/;
+  // Same control-character strip as merge.js (\x0B is a line break, the rest are illegal in XML).
+  const str = v => (v == null ? '' : String(v)).replace(/\x0B/g, '\n').replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/g, '');
+  const clip = v => str(v).slice(0, MAX_FIELD);
+  const own = (o, k) => !!o && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, k);
+
+  const STYLES = [
+    { id: 'apa', name: 'APA (7th)', kind: 'author-date', heading: 'References', ready: true },
+    { id: 'mla', name: 'MLA (9th)', kind: 'author-page', heading: 'Works Cited', ready: true },
+    { id: 'chicago', name: 'Chicago (17th)', kind: 'author-date', heading: 'Bibliography', ready: true },
+    { id: 'turabian', name: 'Turabian (9th)', kind: 'author-date', heading: 'Bibliography' },
+    { id: 'ieee', name: 'IEEE', kind: 'numbered', bracket: '[]', heading: 'Bibliography', ready: true },
+    { id: 'iso690-date', name: 'ISO 690 – First Element and Date', kind: 'author-date', heading: 'Bibliography' },
+    { id: 'iso690-num', name: 'ISO 690 – Numerical Reference', kind: 'numbered', bracket: '()', heading: 'Bibliography' },
+    { id: 'gost-name', name: 'GOST – Name Sort', kind: 'numbered', bracket: '[]', heading: 'Bibliography' },
+    { id: 'gost-title', name: 'GOST – Title Sort', kind: 'numbered', bracket: '[]', heading: 'Bibliography' },
+    { id: 'gb7714', name: 'GB7714 2005', kind: 'numbered', bracket: '[]', heading: 'Bibliography' },
+    { id: 'harvard', name: 'Harvard – Anglia 2008', kind: 'author-date', heading: 'References' },
+    { id: 'sist02', name: 'SIST02', kind: 'numbered', bracket: '[]', heading: 'Bibliography' },
+  ];
+
+  // Word's b:SourceType set. roles[0] is the role that stands in the author position.
+  const ACC = ['YearAccessed', 'MonthAccessed', 'DayAccessed'], WEB = ['URL', ...ACC];
+  const AET = ['Author', 'Editor', 'Translator'];
+  const T = (id, label, roles, fields) => ({ id, label, roles, fields });
+  const SOURCE_TYPES = [
+    T('Book', 'Book', AET, ['Title', 'Year', 'City', 'Publisher', 'Volume', 'Edition', ...WEB, 'Medium', 'Comments']),
+    T('BookSection', 'Book Section', AET, ['Title', 'BookTitle', 'Year', 'Pages', 'City', 'Publisher', 'Volume', 'Edition', ...WEB, 'Comments']),
+    T('JournalArticle', 'Journal Article', AET, ['Title', 'JournalName', 'Year', 'Month', 'Day', 'Volume', 'Issue', 'Pages', ...WEB, 'Medium', 'Comments']),
+    T('ArticleInAPeriodical', 'Article in a Periodical', AET, ['Title', 'PeriodicalTitle', 'Year', 'Month', 'Day', 'Volume', 'Issue', 'Pages', 'Edition', ...WEB, 'Comments']),
+    T('ConferenceProceedings', 'Conference Proceedings', AET, ['Title', 'ConferenceName', 'Year', 'Pages', 'City', 'Publisher', 'Volume', ...WEB, 'Comments']),
+    T('Report', 'Report', AET, ['Title', 'Year', 'Month', 'Day', 'ReportType', 'Institution', 'Publisher', 'City', 'Pages', ...WEB, 'Comments']),
+    T('InternetSite', 'Web site', ['Author', 'Editor'], ['Title', 'InternetSiteTitle', 'ProductionCompany', 'Year', 'Month', 'Day', ...WEB, 'Comments']),
+    T('DocumentFromInternetSite', 'Document from Web site', ['Author', 'Editor'], ['Title', 'InternetSiteTitle', 'ProductionCompany', 'Year', 'Month', 'Day', ...WEB, 'Comments']),
+    T('ElectronicSource', 'Electronic Source', AET, ['Title', 'Year', 'Month', 'Day', 'City', 'Publisher', 'ProductionCompany', 'Medium', 'Edition', ...WEB, 'Comments']),
+    T('Art', 'Art', ['Artist'], ['Title', 'Year', 'Institution', 'City', 'Medium', ...WEB, 'Comments']),
+    T('SoundRecording', 'Sound Recording', ['Performer', 'Composer', 'Conductor'], ['Title', 'Year', 'City', 'ProductionCompany', 'Medium', 'URL', 'Comments']),
+    T('Performance', 'Performance', ['Writer', 'Director', 'Performer'], ['Title', 'Year', 'Month', 'Day', 'Institution', 'City', 'ProductionCompany', 'Comments']),
+    T('Film', 'Film', ['Director', 'Writer', 'Performer'], ['Title', 'Year', 'ProductionCompany', 'Country', 'Medium', 'URL', 'Comments']),
+    T('Interview', 'Interview', ['Interviewee', 'Interviewer'], ['Title', 'Year', 'Month', 'Day', 'Medium', 'Publisher', 'City', ...WEB, 'Comments']),
+    T('Patent', 'Patent', ['Inventor'], ['Title', 'Year', 'Month', 'Day', 'Country', 'PatentNumber', 'URL', 'Comments']),
+    T('Case', 'Case', ['Counsel'], ['Title', 'Year', 'Month', 'Day', 'CaseNumber', 'Court', 'AbbreviatedCaseNumber', 'Volume', 'Pages', 'URL', 'Comments']),
+    T('Misc', 'Miscellaneous', AET, ['Title', 'Year', 'Month', 'Day', 'City', 'Publisher', 'Medium', ...WEB, 'Comments']),
+  ];
+  const TYPE = Object.fromEntries(SOURCE_TYPES.map(t => [t.id, t]));
+  const FIELDS = ['Title', 'Year', 'Month', 'Day', 'City', 'Publisher', 'JournalName', 'PeriodicalTitle', 'BookTitle', 'Volume', 'Issue', 'Pages', 'Edition', 'URL', 'YearAccessed', 'MonthAccessed', 'DayAccessed', 'Medium', 'Institution', 'ConferenceName', 'ReportType', 'InternetSiteTitle', 'ProductionCompany', 'Country', 'PatentNumber', 'CaseNumber', 'Court', 'AbbreviatedCaseNumber', 'Comments'];
+  const ROLES = ['Author', 'Editor', 'Translator', 'Performer', 'Director', 'Interviewee', 'Interviewer', 'Inventor', 'Artist', 'Composer', 'Conductor', 'Writer', 'Counsel'];
+  // Titles of works inside a container are quoted; standalone works are italic.
+  const PART = new Set(['BookSection', 'JournalArticle', 'ArticleInAPeriodical', 'ConferenceProceedings', 'InternetSite', 'DocumentFromInternetSite']);
+  const WEBT = new Set(['InternetSite', 'DocumentFromInternetSite']);
+
+  // ---- untrusted input ----
+  function cleanSource(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const tag = typeof raw.tag === 'string' ? raw.tag : '';
+    if (!TAG_RE.test(tag)) return null;
+    const out = { tag, type: own(TYPE, raw.type) ? raw.type : 'Misc', roles: {}, fields: {} };
+    if (raw.placeholder === true) out.placeholder = true;
+    const s = (o, k) => own(o, k) && typeof o[k] === 'string' ? clip(o[k]) : '';
+    for (const k of FIELDS) { const v = s(raw.fields, k); if (v) out.fields[k] = v; }
+    for (const role of ROLES) {
+      const r = own(raw.roles, role) ? raw.roles[role] : null;
+      if (!r || typeof r !== 'object') continue;
+      if (own(r, 'corporate')) { const c = s(r, 'corporate'); if (c.trim()) out.roles[role] = { corporate: c }; continue; }
+      if (!Array.isArray(r.people)) continue;
+      const people = r.people.slice(0, MAX_PEOPLE).map(p => ({ last: s(p, 'last'), first: s(p, 'first'), middle: s(p, 'middle') })).filter(p => p.last || p.first || p.middle);
+      if (people.length) out.roles[role] = { people };
+    }
+    return out;
+  }
+
+  // ---- source access ----
+  const fv = (s, k) => String((s.fields && s.fields[k]) || '').trim();
+  const typeOf = s => TYPE[s.type] || TYPE.Misc;
+  function contrib(s, role) {
+    const r = role && s.roles && s.roles[role];
+    if (!r) return null;
+    if (typeof r.corporate === 'string' && r.corporate.trim()) return { corp: r.corporate.trim() };
+    const people = (Array.isArray(r.people) ? r.people : []).map(p => ({ last: String(p.last || '').trim(), first: String(p.first || '').trim(), middle: String(p.middle || '').trim() })).filter(p => p.last || p.first || p.middle);
+    return people.length ? { people } : null;
+  }
+  // A case has counsel, not an author: it is always listed by its title.
+  const lead = s => s.type === 'Case' ? null : contrib(s, typeOf(s).roles[0]);
+
+  function makeTag(src, taken) {
+    const l = lead(src), p = l && l.people && l.people[0];
+    const word = (l && (l.corp || p.last || p.first || p.middle)) || fv(src, 'Title');
+    const base = (word.replace(/[^A-Za-z0-9]/g, '').slice(0, 3) || 'Src') + ((fv(src, 'Year').match(/\d+/) || [''])[0].slice(-2));
+    const has = t => !!taken && taken.has(t);
+    if (!has(base)) return base;
+    for (let i = 1; ; i++) { // a..z, aa..
+      let suf = '';
+      for (let k = i; k > 0; k = Math.floor((k - 1) / 26)) suf = String.fromCharCode(97 + (k - 1) % 26) + suf;
+      if (!has(base + suf)) return base + suf;
+    }
+  }
+
+  // ---- names ----
+  const given = p => [p.first, p.middle].filter(Boolean).join(' ');
+  const initials = t => t.split(/\s+/).filter(Boolean).map(w => w.split('-').map(x => x ? x[0] + '.' : '').join('-')).join(' ');
+  const inv = p => p.last && given(p) ? p.last + ', ' + given(p) : p.last || given(p);
+  const invI = p => p.last && given(p) ? p.last + ', ' + initials(given(p)) : p.last || given(p);
+  const norm = p => [given(p), p.last].filter(Boolean).join(' ');
+  const normI = p => [initials(given(p)), p.last].filter(Boolean).join(' ');
+  const surname = p => p.last || given(p);
+  function joinList(a, and, comma2) {
+    if (a.length < 2) return a[0] || '';
+    if (a.length === 2) return a[0] + (comma2 ? ', ' : ' ') + and + ' ' + a[1];
+    return a.slice(0, -1).join(', ') + ', ' + and + ' ' + a[a.length - 1];
+  }
+  const short = (l, and, max) => l.corp || (l.people.length > max ? surname(l.people[0]) + ' et al.' : joinList(l.people.map(surname), and, false));
+
+  // ---- dates ----
+  const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+  const ABBR = ['Jan.', 'Feb.', 'Mar.', 'Apr.', 'May', 'June', 'July', 'Aug.', 'Sept.', 'Oct.', 'Nov.', 'Dec.'];
+  function mon(m, abbr) {
+    const i = /^\d{1,2}$/.test(m) ? +m - 1 : MONTHS.indexOf(m.toLowerCase());
+    if (i < 0 || i > 11) return m;
+    return abbr ? ABBR[i] : MONTHS[i][0].toUpperCase() + MONTHS[i].slice(1);
+  }
+  const mdy = (m, d, y, abbr) => { const md = [m && mon(m, abbr), m && d].filter(Boolean).join(' '); return d && m && y ? md + ', ' + y : [md, y].filter(Boolean).join(' '); };
+  const dmy = (m, d, y) => [m && d, m && mon(m, true), y].filter(Boolean).join(' ');
+  const acc = s => [fv(s, 'MonthAccessed'), fv(s, 'DayAccessed'), fv(s, 'YearAccessed')];
+  const pp = p => (/[-–—,]/.test(p) ? 'pp. ' : 'p. ') + p;
+
+  // ---- segments ----
+  // A piece is a string or a Seg[]; empty pieces are skipped by seq().
+  const I = t => t ? [{ t, i: true }] : [];
+  const Q = t => t ? [{ t: '\u201C' + t + '\u201D' }] : [];
+  const segsOf = p => typeof p === 'string' ? (p ? [{ t: p }] : []) : (p || []).filter(x => x && x.t);
+  const cat = (...ps) => ps.flatMap(segsOf);
+  class Out {
+    constructor() { this.s = []; }
+    add(t, i) {
+      if (!t) return this;
+      const l = this.s[this.s.length - 1];
+      if (l && !l.i === !i) l.t += t; else this.s.push(i ? { t, i: true } : { t });
+      return this;
+    }
+    addSegs(segs) { for (const x of segsOf(segs)) this.add(x.t, x.i); return this; }
+    // Adds a separator such as '. ' or ', ': never "Title?." or "M..", and inside a closing quote.
+    punct(p) {
+      const l = this.s[this.s.length - 1], mark = p[0];
+      if (!l || (mark !== '.' && mark !== ',')) return this.add(p);
+      const q = !l.i && l.t.endsWith('\u201D'), core = q ? l.t.slice(0, -1) : l.t, c = core.slice(-1);
+      const skip = c === '?' || c === '!' || (mark === '.' && c === '.');
+      if (q) { if (!skip) l.t = core + mark + '\u201D'; return this.add(p.slice(1)); }
+      return this.add((skip ? '' : mark) + p.slice(1));
+    }
+    seq(pieces, sep) {
+      let any = false;
+      for (const piece of pieces) { const sg = segsOf(piece); if (!sg.length) continue; if (any) this.punct(sep); this.addSegs(sg); any = true; }
+      return any;
+    }
+  }
+  // sentences: a piece, or an array of pieces joined with ', '; each closed by '.'; tail follows unpunctuated (URLs).
+  function build(sentences, tail) {
+    const o = new Out();
+    for (const s of sentences) {
+      const x = new Out();
+      const segArr = Array.isArray(s) && s.length && s.every(e => e && typeof e === 'object' && !Array.isArray(e));
+      if (!x.seq(Array.isArray(s) && !segArr ? s : [s], ', ')) continue;
+      if (o.s.length) o.punct('. ');
+      o.addSegs(x.s);
+    }
+    if (tail) { if (o.s.length) o.punct('. '); o.add(tail); } else o.punct('.');
+    return o;
+  }
+  const titleSegs = s => PART.has(s.type) ? Q(fv(s, 'Title')) : I(fv(s, 'Title'));
+  const many = n => n > 1;
+  function caseLine(s, year) { // "Name, 347 U.S. 483 (Court 1954)"
+    const num = fv(s, 'AbbreviatedCaseNumber') || fv(s, 'CaseNumber');
+    const paren = [fv(s, 'Court'), year].filter(Boolean).join(' ');
+    return [fv(s, 'Title'), [num, paren && '(' + paren + ')'].filter(Boolean).join(' ')];
+  }
+
+  // ---- styles ----
+  const RULES = {};
+
+  RULES.apa = {
+    sort: ['name', 'year', 'title'], nd: true,
+    names(l, s) {
+      if (l.corp) return l.corp;
+      const a = l.people.map(invI);
+      const t = a.length > 20 ? a.slice(0, 19).join(', ') + ', . . . ' + a[a.length - 1] : joinList(a, '&', true);
+      return s.type === 'Film' ? t + (many(l.people.length) ? ' (Directors)' : ' (Director)') : t;
+    },
+    cite: (l, s) => short(l, '&', 2),
+    entry(s, x) {
+      const l = lead(s), au = l ? this.names(l, s) : '', t = fv(s, 'Title');
+      const dated = s.type !== 'JournalArticle' && fv(s, 'Month') ? [fv(s, 'Month') && mon(fv(s, 'Month')), fv(s, 'Day')].filter(Boolean).join(' ') : '';
+      const date = '(' + [x.year, dated].filter(Boolean).join(', ') + ')';
+      const url = fv(s, 'URL'), [am, ad, ay] = acc(s);
+      let tail = url;
+      if (url && WEBT.has(s.type) && ay && x.year === 'n.d.') tail = 'Retrieved ' + mdy(am, ad, ay) + ', from ' + url;
+      if (s.type === 'Case') return build([caseLine(s, fv(s, 'Year'))], url);
+      const ital = (extra) => cat(I(t), extra);
+      let title, rest;
+      const pub = fv(s, 'Publisher'), ed = fv(s, 'Edition'), vol = fv(s, 'Volume');
+      switch (s.type) {
+        case 'Book': title = ital(ed || vol ? ' (' + [ed && ed + ' ed.', vol && 'Vol. ' + vol].filter(Boolean).join(', ') + ')' : ''); rest = [[pub]]; break;
+        case 'BookSection': {
+          const e = contrib(s, 'Editor'), en = e ? (e.corp || joinList(e.people.map(normI), '&', false)) + (e.people && many(e.people.length) ? ' (Eds.), ' : ' (Ed.), ') : '';
+          title = t; rest = [[cat('In ' + en, I(fv(s, 'BookTitle')), fv(s, 'Pages') ? ' (' + pp(fv(s, 'Pages')) + ')' : '')], [pub]]; break;
+        }
+        case 'JournalArticle': case 'ArticleInAPeriodical': {
+          const jn = fv(s, s.type === 'JournalArticle' ? 'JournalName' : 'PeriodicalTitle'), iss = fv(s, 'Issue');
+          title = t; rest = [[cat(I([jn, vol].filter(Boolean).join(', ')), iss ? '(' + iss + ')' : ''), fv(s, 'Pages')]]; break;
+        }
+        case 'ConferenceProceedings': title = t; rest = [[cat('In ', I(fv(s, 'ConferenceName')), fv(s, 'Pages') ? ' (' + pp(fv(s, 'Pages')) + ')' : '')], [pub]]; break;
+        case 'Report': title = ital(fv(s, 'ReportType') ? ' (' + fv(s, 'ReportType') + ')' : ''); rest = [[pub || fv(s, 'Institution')]]; break;
+        case 'InternetSite': case 'DocumentFromInternetSite': title = I(t); rest = [[fv(s, 'InternetSiteTitle') || fv(s, 'ProductionCompany')]]; break;
+        default: {
+          const medium = fv(s, 'Medium') || (s.type === 'Film' ? 'Film' : '');
+          if (s.type === 'Patent') title = ital(' (' + [fv(s, 'Country'), 'Patent No. ' + fv(s, 'PatentNumber')].filter(Boolean).join(' ') + ')');
+          else title = ital(medium ? ' [' + medium + ']' : '');
+          rest = [[fv(s, 'ProductionCompany') || pub || fv(s, 'Institution'), s.type === 'Art' ? fv(s, 'City') : '']];
+        }
+      }
+      if (s.type === 'Patent' && !fv(s, 'PatentNumber')) title = I(t);
+      // No author: the title moves into the author position, before the date.
+      return build(au ? [au, date, title, ...rest] : [title, date, ...rest], tail);
+    },
+    inCite(name, year, pages) { const o = new Out(); o.seq([name, year, pages && pp(pages)], ', '); return o.s; },
+  };
+
+  RULES.mla = {
+    sort: ['name', 'title'], nd: false,
+    names(l, s) {
+      if (l.corp) return l.corp;
+      const a = l.people, t = a.length === 1 ? inv(a[0]) : a.length === 2 ? inv(a[0]) + ', and ' + norm(a[1]) : inv(a[0]) + ', et al.';
+      return s.type === 'Film' ? t + (many(a.length) ? ', directors' : ', director') : t;
+    },
+    cite: (l, s) => short(l, 'and', 2),
+    entry(s, x) {
+      const l = lead(s), au = l ? this.names(l, s) : '';
+      const date = dmy(fv(s, 'Month'), fv(s, 'Day'), fv(s, 'Year'));
+      const url = fv(s, 'URL').replace(/^https?:\/\//i, ''), [am, ad, ay] = acc(s);
+      const accessed = ay ? 'Accessed ' + dmy(am, ad, ay) : '';
+      const pub = fv(s, 'Publisher'), vol = fv(s, 'Volume') && 'vol. ' + fv(s, 'Volume'), ed = fv(s, 'Edition') && fv(s, 'Edition') + ' ed.';
+      const pages = fv(s, 'Pages') && pp(fv(s, 'Pages'));
+      let c;
+      switch (s.type) {
+        case 'Book': c = [ed, vol, pub, date]; break;
+        case 'BookSection': {
+          const e = contrib(s, 'Editor'), en = e && (e.corp || (e.people.length > 2 ? norm(e.people[0]) + ' et al.' : joinList(e.people.map(norm), 'and', false)));
+          c = [I(fv(s, 'BookTitle')), en && 'edited by ' + en, ed, vol, pub, date, pages]; break;
+        }
+        case 'JournalArticle': case 'ArticleInAPeriodical':
+          c = [I(fv(s, s.type === 'JournalArticle' ? 'JournalName' : 'PeriodicalTitle')), vol, fv(s, 'Issue') && 'no. ' + fv(s, 'Issue'), date, pages]; break;
+        case 'ConferenceProceedings': c = [I(fv(s, 'ConferenceName')), vol, pub, date, pages]; break;
+        case 'Report': c = [fv(s, 'ReportType'), pub || fv(s, 'Institution'), date, pages]; break;
+        case 'InternetSite': case 'DocumentFromInternetSite': c = [I(fv(s, 'InternetSiteTitle')), fv(s, 'ProductionCompany'), date]; break;
+        case 'Patent': c = [[fv(s, 'Country'), fv(s, 'PatentNumber') && 'Patent ' + fv(s, 'PatentNumber')].filter(Boolean).join(' '), date]; break;
+        case 'Case': c = [fv(s, 'AbbreviatedCaseNumber') || fv(s, 'CaseNumber'), fv(s, 'Court'), date]; break;
+        default: c = [fv(s, 'Medium'), fv(s, 'ProductionCompany') || pub || fv(s, 'Institution'), s.type === 'Art' ? fv(s, 'City') : '', date];
+      }
+      return build([au, titleSegs(s), [...c, url], accessed]);
+    },
+    inCite(name, year, pages) { const o = new Out(); o.seq([name, pages], ' '); return o.s; },
+  };
+
+  RULES.chicago = {
+    sort: ['name', 'year', 'title'], nd: true,
+    names(l, s) {
+      if (l.corp) return l.corp;
+      const a = [inv(l.people[0]), ...l.people.slice(1).map(norm)];
+      const t = a.length > 10 ? a.slice(0, 7).join(', ') + ', et al.' : joinList(a, 'and', true);
+      return s.type === 'Film' ? t + (many(a.length) ? ', dirs.' : ', dir.') : t;
+    },
+    cite: (l, s) => short(l, 'and', 3),
+    entry(s, x) {
+      const l = lead(s), au = l ? this.names(l, s) : '';
+      const where = (p) => [fv(s, 'City'), p].filter(Boolean).join(': ');
+      const pub = fv(s, 'Publisher'), m = fv(s, 'Month'), d = fv(s, 'Day'), y = fv(s, 'Year');
+      const [am, ad, ay] = acc(s), url = fv(s, 'URL');
+      const pages = fv(s, 'Pages'), vol = fv(s, 'Volume');
+      let rest;
+      switch (s.type) {
+        case 'Book': rest = [fv(s, 'Edition') && fv(s, 'Edition') + ' ed.', vol && 'Vol. ' + vol, where(pub)]; break;
+        case 'BookSection': {
+          const e = contrib(s, 'Editor'), en = e && (e.corp || joinList(e.people.map(norm), 'and', false));
+          rest = [[cat('In ', I(fv(s, 'BookTitle'))), en && 'edited by ' + en, pages], where(pub)]; break;
+        }
+        case 'JournalArticle': {
+          const tail = [vol, fv(s, 'Issue') && 'no. ' + fv(s, 'Issue')].filter(Boolean).join(', ') + ([m, d].filter(Boolean).length ? ' (' + [m, d].filter(Boolean).join(' ') + ')' : '') + (pages ? ': ' + pages : '');
+          rest = [cat(I(fv(s, 'JournalName')), tail.trim() ? ' ' + tail.trim() : '')]; break;
+        }
+        case 'ArticleInAPeriodical': rest = [[I(fv(s, 'PeriodicalTitle')), mdy(m, d, y), pages]]; break;
+        case 'ConferenceProceedings': rest = [[cat('In ', I(fv(s, 'ConferenceName'))), pages], where(pub)]; break;
+        case 'Report': rest = [fv(s, 'ReportType'), where(pub || fv(s, 'Institution'))]; break;
+        case 'InternetSite': case 'DocumentFromInternetSite':
+          rest = [[fv(s, 'InternetSiteTitle'), fv(s, 'ProductionCompany')], m ? 'Last modified ' + mdy(m, d, y) : ay ? 'Accessed ' + mdy(am, ad, ay) : '']; break;
+        case 'Patent': rest = [[fv(s, 'Country'), 'Patent ' + fv(s, 'PatentNumber')].filter(Boolean).join(' ').replace(/ ?Patent $/, '')]; break;
+        default: rest = [fv(s, 'Medium'), where(fv(s, 'ProductionCompany') || pub || fv(s, 'Institution'))];
+      }
+      if (s.type === 'Case') return build([caseLine(s, y), url]);
+      return build(au ? [au, x.year, titleSegs(s), ...rest, url] : [titleSegs(s), x.year, ...rest, url]);
+    },
+    inCite(name, year, pages) { const a = new Out(); a.seq([name, year], ' '); const o = new Out(); o.seq([a.s, pages], ', '); return o.s; },
+  };
+
+  RULES.ieee = {
+    sort: null, // uncited sources follow in the order they were added
+    names(l) {
+      if (l.corp) return l.corp;
+      return l.people.length >= 7 ? normI(l.people[0]) + ' et al.' : joinList(l.people.map(normI), 'and', false);
+    },
+    entry(s, x) {
+      const l = lead(s), au = l ? this.names(l) : '';
+      const m = fv(s, 'Month'), d = fv(s, 'Day'), y = fv(s, 'Year'), date = mdy(m, d, y, true);
+      const pages = fv(s, 'Pages') && pp(fv(s, 'Pages')), url = fv(s, 'URL'), [am, ad, ay] = acc(s);
+      const where = (p) => [fv(s, 'City'), p].filter(Boolean).join(': ');
+      const vol = fv(s, 'Volume') && 'vol. ' + fv(s, 'Volume'), pub = fv(s, 'Publisher');
+      const online = url ? '[Online]. Available: ' + url : '';
+      const t = fv(s, 'Title'), ed = fv(s, 'Edition') && fv(s, 'Edition') + ' ed.';
+      let sent;
+      switch (s.type) {
+        case 'Book': sent = [[au, I(t), ed, vol], [where(pub), y]]; break;
+        case 'BookSection': {
+          const e = contrib(s, 'Editor'), en = e && (e.corp || joinList(e.people.map(normI), 'and', false) + (many(e.people.length) ? ', Eds' : ', Ed'));
+          sent = [[au, Q(t), cat('in ', I(fv(s, 'BookTitle'))), ed, en], [where(pub), y, pages]]; break;
+        }
+        case 'JournalArticle': case 'ArticleInAPeriodical':
+          sent = [[au, Q(t), I(fv(s, s.type === 'JournalArticle' ? 'JournalName' : 'PeriodicalTitle')), vol, fv(s, 'Issue') && 'no. ' + fv(s, 'Issue'), pages, date]]; break;
+        case 'ConferenceProceedings': sent = [[au, Q(t), fv(s, 'ConferenceName') && cat('in ', I('Proc. ' + fv(s, 'ConferenceName'))), fv(s, 'City'), y, pages]]; break;
+        case 'Report': sent = [[au, Q(t), fv(s, 'Institution') || pub, fv(s, 'City'), fv(s, 'ReportType'), date]]; break;
+        case 'InternetSite': case 'DocumentFromInternetSite':
+          sent = [au, Q(t), fv(s, 'InternetSiteTitle'), ay ? 'Accessed: ' + mdy(am, ad, ay, true) : '']; break;
+        case 'Patent': sent = [[au, Q(t), [fv(s, 'Country'), fv(s, 'PatentNumber') && 'Patent ' + fv(s, 'PatentNumber')].filter(Boolean).join(' '), date]]; break;
+        case 'Case': sent = [caseLine(s, y)]; break;
+        default: sent = [[au, I(t), fv(s, 'Medium')], [where(fv(s, 'ProductionCompany') || pub || fv(s, 'Institution')), date]];
+      }
+      return build(sent, online);
+    },
+  };
+
+  // ---- formatting ----
+  function sortKey(s, f) {
+    if (f === 'year') { const y = fv(s, 'Year'); return y || '0'; } // undated first, as APA lists them
+    if (f === 'title') return fv(s, 'Title').replace(/^(a|an|the)\s+/i, '');
+    const l = lead(s);
+    if (!l) return sortKey(s, 'title');
+    return l.corp || l.people.map(p => [p.last, p.first, p.middle].join(' ')).join(' ');
+  }
+  const cmpBy = fields => (a, b) => {
+    for (const f of fields) { const c = sortKey(a, f).localeCompare(sortKey(b, f), undefined, { sensitivity: 'base', numeric: true }); if (c) return c; }
+    return 0;
+  };
+  // Who the work is by, for same-author-same-year letters.
+  function authorId(s) {
+    const l = lead(s);
+    return !l ? 'title:' + fv(s, 'Title') : l.corp ? 'corp:' + l.corp : l.people.map(p => [p.last, p.first, p.middle].join(',')).join(';');
+  }
+
+  function format(styleId, sources, cites) {
+    const st = STYLES.find(x => x.id === styleId);
+    if (!st) throw new Error('Unknown citation style: ' + styleId);
+    if (!st.ready) throw new Error('Citation style not available yet: ' + st.name);
+    const R = RULES[st.id];
+    const byTag = new Map();
+    for (const s of sources || []) if (s && typeof s.tag === 'string' && !byTag.has(s.tag)) byTag.set(s.tag, s);
+    const real = [...byTag.values()].filter(s => !s.placeholder);
+    cites = (cites || []).map(c => ({ tags: Array.isArray(c && c.tags) ? c.tags.map(String) : [], pages: String((c && c.pages) || '').trim(), hide: String((c && c.hide) || '') }));
+    const info = new Map(real.map(s => [s, { year: fv(s, 'Year') || (R.nd ? 'n.d.' : ''), n: 0 }]));
+
+    let order;
+    if (st.kind === 'numbered') {
+      const cited = [];
+      for (const c of cites) for (const t of c.tags) { const s = byTag.get(t); if (s && info.has(s) && !cited.includes(s)) cited.push(s); }
+      const rest = real.filter(s => !cited.includes(s));
+      if (R.sort) rest.sort(cmpBy(R.sort));
+      order = [...cited, ...rest];
+      order.forEach((s, k) => { info.get(s).n = k + 1; });
+    } else {
+      order = real.slice().sort(cmpBy(R.sort));
+      if (st.kind === 'author-date') {
+        const groups = new Map();
+        for (const s of order) { const k = authorId(s) + '|' + info.get(s).year; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(s); }
+        for (const g of groups.values()) if (g.length > 1) g.forEach((s, k) => { const x = info.get(s); x.year += (x.year === 'n.d.' ? '-' : '') + String.fromCharCode(97 + k % 26); });
+      }
+    }
+
+    const entries = order.map(s => {
+      const x = info.get(s), o = R.entry(s, x);
+      if (st.kind === 'numbered') o.s.unshift({ t: st.bracket[0] + x.n + st.bracket[1] + ' ' });
+      return new Out().addSegs(o.s).s; // re-merge the prefix with the first plain segment
+    });
+
+    const citeOut = cites.map(c => {
+      const o = new Out();
+      c.tags.forEach((t, k) => {
+        const s = byTag.get(t), x = s && info.get(s), pages = k === 0 ? c.pages : '';
+        if (st.kind === 'numbered') {
+          if (k) o.add(', ');
+          o.add(x ? st.bracket[0] + x.n + (pages ? ', ' + pp(pages) : '') + st.bracket[1] : '(' + t + ')');
+          return;
+        }
+        if (k) o.add('; ');
+        if (!x) return o.add(t);
+        const l = lead(s), h = c.hide;
+        const name = l ? (h.includes('a') ? '' : R.cite(l, s)) : (h.includes('t') ? [] : titleSegs(s));
+        o.addSegs(R.inCite(name, h.includes('y') ? '' : x.year, pages));
+      });
+      if (st.kind !== 'numbered') { o.s.unshift({ t: '(' }); o.s = new Out().addSegs(o.s).add(')').s; }
+      else if (!o.s.length) o.add('()');
+      return o.s;
+    });
+    return { cites: citeOut, bib: { heading: st.heading, entries } };
+  }
+
+  const api = { MAX_SOURCES, MAX_FIELD, STYLES, SOURCE_TYPES, cleanSource, makeTag, format };
+  if (typeof module !== 'undefined') module.exports = api; else root.Cite = api;
+})(this);
