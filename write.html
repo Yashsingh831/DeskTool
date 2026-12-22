@@ -583,7 +583,7 @@ function markDeleted(r, back) {
   for (const t of texts) {
     if (inMark(t, 'del')) continue;
     const ins = inMark(t, 'ins');
-    if (mine(ins, 'INS')) { ps.add(t.parentNode); t.remove(); if (!ins.textContent) { ps.add(ins.parentNode); ins.remove(); } continue; }
+    if (mine(ins, 'INS')) { ps.add(t.parentNode); t.remove(); if (!ins.hasChildNodes()) { ps.add(ins.parentNode); ins.remove(); } continue; }
     let d = t.previousSibling; // a deletion of yours beside it grows, so Backspace makes one mark
     if (mine(d, 'DEL')) d.append(t);
     else if (mine((d = t.nextSibling), 'DEL')) d.prepend(t);
@@ -676,7 +676,7 @@ async function openDoc() {
       const tc = await docxRevisions(f.buffer);
       const r = await mammoth.convertToHtml({ arrayBuffer: tc.buffer }, { styleMap: tc.styleMap, convertImage: mammoth.images.imgElement(img => img.read('base64').then(d => ({ src: `data:${img.contentType};base64,${d}` }))) });
       load({ name, html: tc.mark(cleanHtml(r.value)) });
-      if (tc.other) say('Open', 'This file has tracked changes that could not be shown here (such as formatting changes or moved text). They are shown as accepted.');
+      if (tc.other) say('Open', 'This file has tracked changes Write cannot show as changes, such as formatting changes, moved text, or added or removed paragraph breaks and table rows. They appear without change marks, and saving does not keep them as tracked changes.');
       return;
     }
     const text = new TextDecoder().decode(f.buffer);
@@ -1005,8 +1005,10 @@ function updateState() {
 document.getElementById('ribbon').addEventListener('tabchange', updateState);
 
 /* ---------- events ---------- */
-page.addEventListener('input', e => { if (/^insertFrom(Paste|Drop)$|^insertHTML$/.test(e.inputType)) pager.scrub(); if (e.inputType === 'historyUndo') nativeRedo++; else if (e.inputType === 'historyRedo') nativeRedo--; else { nativeRedo = 0; ownRedo.length = 0; } changed(); });
-[hdr, ftr].forEach(el => el.addEventListener('input', hfChanged)); // the body's layout does not depend on them
+// The browser's undo history spans the body, header and footer: count its redo steps from all three.
+const countHistory = e => { if (e.inputType === 'historyUndo') nativeRedo++; else if (e.inputType === 'historyRedo') nativeRedo--; else { nativeRedo = 0; ownRedo.length = 0; } };
+page.addEventListener('input', e => { if (/^insertFrom(Paste|Drop)$|^insertHTML$/.test(e.inputType)) pager.scrub(); countHistory(e); changed(); });
+[hdr, ftr].forEach(el => el.addEventListener('input', e => { countHistory(e); hfChanged(); })); // the body's layout does not depend on them
 // Gaps near an edit come out before the browser works out the edit, which it does before beforeinput: Backspace/Delete
 // at a page edge reach real text, and the edit sees only whole text nodes, never a piece a gap split off (normalize
 // detaches those, so an edit recorded against one could not be undone). Undo and redo get every text node whole.

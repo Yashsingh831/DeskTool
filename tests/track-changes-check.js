@@ -92,6 +92,30 @@ const restored = () => `T.settle().then(() => [pager.cleanHTML(page) === __befor
     await check('delete own insert', `T.settle().then(() => [T.txt(), T.marks()])`, ['ax', ['ins:x']]);
   });
 
+  // Backspacing all the text of your own insertion keeps what else it holds (a picture, a line break).
+  const ownInsertKeeps = async (name, put) => {
+    await ev(`T.open('<p>a</p>').then(() => T.caretAt(T.t(1), 1))`);
+    await typeKeys('Fig'); await put();
+    await ev(`T.settle().then(() => { const t = page.querySelector('ins').firstChild; T.caretAt(t, t.length); })`);
+    await press('Backspace', 3);
+    await check(name, `T.settle().then(() => [T.txt(), !!page.querySelector('ins img, p img'), !!page.querySelector('p br')])`, name.includes('picture') ? ['a', true, false] : ['a', false, true]);
+  };
+  // As the ribbon's Insert > Pictures or Shift+Enter can leave them, at the end of the insertion.
+  await step('own insert keeps a picture', () => ownInsertKeeps('own insert keeps a picture', () => ev(`page.querySelector('ins').append(Object.assign(new Image(), { src: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' }))`)));
+  await step('own insert keeps a line break', () => ownInsertKeeps('own insert keeps a line break', () => ev(`page.querySelector('ins').append(document.createElement('br'))`)));
+
+  await step('header redo after a tracked edit', async () => {
+    await ev(`T.open('<p>abc</p>').then(() => T.caretAt(T.t(1), 3))`);
+    await press('Backspace'); // a tracked edit: our own undo history is not empty
+    await ev(`T.settle().then(() => { hdr.innerHTML = 'Head'; hdr.focus(); const r = document.createRange(); r.setStart(hdr.firstChild, 4); r.collapse(true); getSelection().removeAllRanges(); getSelection().addRange(r); })`);
+    await typeKeys('er');
+    await press('z', 1, CTRL); await ev('T.settle()');
+    const undone = await ev('hdr.textContent');
+    await press('y', 1, CTRL);
+    await check('header redo after a tracked edit', `T.settle().then(() => [${JSON.stringify(undone)} !== 'Header', hdr.textContent])`, [true, 'Header']);
+    await ev(`hdr.innerHTML = ''`);
+  });
+
   await step('type over selection', async () => {
     await ev(`T.open('<p>abcd</p>').then(() => T.select(T.t(1), 1, T.t(1), 3))`);
     await press('Z');
@@ -220,12 +244,12 @@ const restored = () => `T.settle().then(() => [pager.cleanHTML(page) === __befor
 
   await step('unsupported revision', async () => {
     await ev(`T.docx('<w:p><w:r><w:rPr><w:b/><w:rPrChange w:id="1" w:author="Ann" w:date="2026-03-04T05:06:00Z"><w:rPr/></w:rPrChange></w:rPr><w:t>bold text</w:t></w:r></w:p>').then(T.openBytes)`);
-    await check('unsupported revision', `(() => { const m = T.dialogs(); return [T.txt(), T.revs(), m.length, /could not be shown/.test(m[0])]; })()`, ['bold text', [], 1, true]);
+    await check('unsupported revision', `(() => { const m = T.dialogs(); return [T.txt(), T.revs(), m.length, /cannot show as changes/.test(m[0])]; })()`, ['bold text', [], 1, true]);
   });
 
   await step('moved text once', async () => {
     await ev(`T.docx('<w:p><w:moveFrom w:id="1" w:author="Ann" w:date="2026-03-04T05:06:00Z"><w:r><w:delText>moved</w:delText></w:r></w:moveFrom><w:r><w:t xml:space="preserve"> stay </w:t></w:r><w:moveTo w:id="2" w:author="Ann" w:date="2026-03-04T05:06:00Z"><w:r><w:t>moved</w:t></w:r></w:moveTo>${rev('ins', 'Bob', '2026-03-05T06:07')}<w:r><w:t>new</w:t></w:r></w:ins></w:p>').then(T.openBytes)`);
-    await check('moved text once', `(() => { const m = T.dialogs(); return [(T.txt().match(/moved/g) || []).length, T.marks(), m.length, /could not be shown/.test(m[0])]; })()`, [1, ['ins:new'], 1, true]);
+    await check('moved text once', `(() => { const m = T.dialogs(); return [(T.txt().match(/moved/g) || []).length, T.marks(), m.length, /cannot show as changes/.test(m[0])]; })()`, [1, ['ins:new'], 1, true]);
     await ev(`T.docx('<w:p><w:moveFrom w:id="1" w:author="Ann" w:date="2026-03-04T05:06:00Z"><w:r><w:delText>moved</w:delText></w:r></w:moveFrom><w:r><w:t xml:space="preserve"> stay </w:t></w:r><w:moveTo w:id="2" w:author="Ann" w:date="2026-03-04T05:06:00Z"><w:r><w:t>moved</w:t></w:r></w:moveTo></w:p>').then(T.openBytes)`);
     await check('moved text once, no other revisions', `(() => { const m = T.dialogs(); return [T.txt(), T.marks(), m.length]; })()`, [' stay moved', [], 1]);
   });
