@@ -633,12 +633,13 @@ function trackInput(e) {
   if (tr && page.contains(tr.startContainer) && page.contains(tr.endContainer)) { r.setStart(tr.startContainer, tr.startOffset); r.setEnd(tr.endContainer, tr.endOffset); }
   else if (s.rangeCount) { const q = s.getRangeAt(0); r.setStart(q.startContainer, q.startOffset); r.setEnd(q.endContainer, q.endOffset); }
   else return false;
-  if (t.startsWith('delete')) return trackEdit(r, '', /Backward/.test(t)), true;
-  if (/^insert(Paragraph|LineBreak)$/.test(t)) { if (r.collapsed) return false; trackEdit(r, ''); document.execCommand(t); return true; }
+  // Cancelled first: if a tracked edit fails, the browser's must not remove the text for real.
+  if (t.startsWith('delete')) return e.preventDefault(), trackEdit(r, '', /Backward/.test(t)), true;
+  if (/^insert(Paragraph|LineBreak)$/.test(t)) { if (r.collapsed) return false; e.preventDefault(); trackEdit(r, ''); document.execCommand(t); return true; }
   const text = e.data ?? e.dataTransfer?.getData('text/plain');
   if (!/^insert(Text|ReplacementText|FromPaste|FromDrop|FromYank)$/.test(t) || !text) return false;
   if (t === 'insertText' && r.collapsed && !inMark(r.startContainer, 'del') && mine(inMark(r.startContainer, 'ins'), 'INS')) return false; // typing on in your insertion: the browser's own, one undo step a word
-  trackEdit(r, text);
+  e.preventDefault(); trackEdit(r, text);
   return true;
 }
 // Accept keeps insertions as plain text and drops deletions; Reject the reverse. The change at the cursor, the
