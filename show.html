@@ -812,8 +812,8 @@ async function openPptx(buffer, name) {
 const COLOR = /^(#[0-9a-f]{3}|#[0-9a-f]{6}|transparent)$/i, GRADIENT = /^linear-gradient\([\w\s#,.%-]*\)$/; // the Background menu's gradients
 const dataOk = (v, mime) => (typeof v === 'string' && new RegExp(`^data:${mime};base64,[A-Za-z0-9+/=]*$`).test(v) ? v : undefined);
 const oneOf = (v, list) => (list.includes(v) ? v : undefined);
-// Runs saved before the per-point unit carry the 960-pt unit as a literal.
-const legacyPt = h => h.replace(/\.10417cqw/g, 'var(--pu)');
+// Runs saved before the per-point unit hold the 960-pt unit: `calc(N * .10417cqw)`, or Chromium's folded `calc(Xcqw)`. Only style font-sizes change.
+const legacyPt = h => h.replace(/style="([^"]*)"/g, (m, v) => 'style="' + v.replace(/font-size:\s*(?:calc\(\s*([\d.]+)\s*\*\s*0?\.10417cqw\s*\)|calc\(\s*([\d.]+)cqw\s*\)|([\d.]+)cqw)/g, (_, n, x, y) => 'font-size:calc(' + (n ?? Math.round(((x ?? y) / .10417) * 2) / 2) + ' * var(--pu))') + '"');
 function cleanEl(e) {
   const o = { ...e, id: uid(), html: legacyPt(cleanHtml(String(e.html || ''))), src: dataOk(e.src, 'image/[\\w.+-]+'), chart: e.type === 'chart' ? normChart(e.chart) : undefined };
   for (const k of ['x', 'y', 'w', 'h']) o[k] = Number.isFinite(+e[k]) ? +e[k] : 10;

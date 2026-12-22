@@ -85,11 +85,15 @@ const sizeChecks = async () => {
     eq('4:3 run font round trip: run saves sz=3000', r, true);
   });
   await check('legacy run migrates', async () => {
-    const mk = () => ({ name: 'L', theme: 'office', size: '16:9', slides: [{ layout: 'blank', els: [{ id: 'a', type: 'text', x: 5, y: 5, w: 60, h: 20, size: 18, html: '<p><span style="font-size:calc(24 * .10417cqw)">Hi</span></p>' }] }] });
+    // Built the way the old editor did: through the CSSOM, so Chromium folds the product (calc(2.50008cqw)).
+    const LEG = await ev(`(() => { const p = document.createElement('p'), s = document.createElement('span'); s.style.fontSize = 'calc(24 * .10417cqw)'; s.textContent = 'Hi'; p.append(s); return p.innerHTML; })()`);
+    eq('legacy run migrates: old editor form is folded', /2\.5\d*cqw/.test(LEG) && !/\*/.test(LEG), true);
+    const mk = () => ({ name: 'L', theme: 'office', size: '16:9', slides: [{ layout: 'blank', els: [{ id: 'a', type: 'text', x: 5, y: 5, w: 60, h: 20, size: 18, html: LEG }, { id: 'b', type: 'text', x: 5, y: 40, w: 60, h: 20, html: '<p>keep .10417cqw and font-size: 3cqw</p>' }] }] });
     const frac = `(() => { const sp = [...editor.querySelectorAll('.txt span')].find(n => n.style.fontSize); return parseFloat(getComputedStyle(sp).fontSize) / editor.querySelector('.slide').getBoundingClientRect().width; })()`;
     const via = async (name, load) => {
       await ev(load);
       const a = await ev(`(() => { changed(); return ${frac}; })()`), b = await ev(`(() => { setSlideSize('4:3'); return ${frac}; })()`);
+      eq(name + ': text with .10417cqw kept', await ev(`deck.slides[0].els[1].html`), '<p>keep .10417cqw and font-size: 3cqw</p>');
       eq(name + ': 16:9 unchanged, 4:3 follows width', [near(a, 24 / 960), near(b, 24 / 720)], [true, true]);
     };
     await via('legacy run (.show.json)', `deck = deckFromJson(${JSON.stringify(JSON.stringify(mk()))}); current = 0; 0`);
