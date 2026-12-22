@@ -133,6 +133,131 @@ const sizeChecks = async () => {
   });
 };
 
+// Builds a full package in the page: window.mkDeck({ slides: [{ tree, bg, attrs, layout, rels }], layouts: [{ tree, bg, attrs, rels }], master: { tree, bg, clrMap, rels }, theme, media }).
+// Each rels entry is [id, type, target]; targets are relative to the part.
+const DECK = `
+  window.PNG = color => { const c = document.createElement('canvas'); c.width = c.height = 2; const g = c.getContext('2d'); g.fillStyle = color; g.fillRect(0, 0, 2, 2); return Uint8Array.from(atob(c.toDataURL('image/png').split(',')[1]), ch => ch.charCodeAt(0)); };
+  window.mkDeck = async ({ slides, layouts = [{}], master = {}, theme, media = {} }) => {
+    await loadScript(JSZIPLIB); const z = new JSZip(), R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+    const NS = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="' + R + '"';
+    const rel = list => '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + list.map(([id, type, t]) => '<Relationship Id="' + id + '" Type="' + R + '/' + type + '" Target="' + t + '"/>').join('') + '</Relationships>';
+    const part = (tag, p) => '<p:' + tag + ' ' + NS + (p.attrs || '') + '><p:cSld>' + (p.bg ? '<p:bg>' + p.bg + '</p:bg>' : '') + '<p:spTree>' + (p.tree || '') + '</p:spTree></p:cSld>' + (p.tail || '') + '</p:' + tag + '>';
+    z.file('ppt/presentation.xml', '<p:presentation ' + NS + '><p:sldIdLst>' + slides.map((s, i) => '<p:sldId id="' + (256 + i) + '" r:id="rId' + (i + 1) + '"/>').join('') + '</p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/></p:presentation>');
+    z.file('ppt/_rels/presentation.xml.rels', rel(slides.map((s, i) => ['rId' + (i + 1), 'slide', 'slides/slide' + (i + 1) + '.xml'])));
+    slides.forEach((s, i) => { z.file('ppt/slides/slide' + (i + 1) + '.xml', part('sld', s)); z.file('ppt/slides/_rels/slide' + (i + 1) + '.xml.rels', rel([['rL', 'slideLayout', '../slideLayouts/slideLayout' + ((s.layout || 0) + 1) + '.xml'], ...(s.rels || [])])); });
+    layouts.forEach((l, i) => { z.file('ppt/slideLayouts/slideLayout' + (i + 1) + '.xml', part('sldLayout', l)); z.file('ppt/slideLayouts/_rels/slideLayout' + (i + 1) + '.xml.rels', rel([['rM', 'slideMaster', '../slideMasters/slideMaster1.xml'], ...(l.rels || [])])); });
+    z.file('ppt/slideMasters/slideMaster1.xml', part('sldMaster', { ...master, tail: '<p:clrMap ' + (master.clrMap || 'bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"') + '/>' }));
+    z.file('ppt/slideMasters/_rels/slideMaster1.xml.rels', rel([...(theme ? [['rT', 'theme', '../theme/theme1.xml']] : []), ...(master.rels || [])]));
+    if (theme) z.file('ppt/theme/theme1.xml', theme);
+    for (const [n, b] of Object.entries(media)) z.file('ppt/media/' + n, b);
+    return z.generateAsync({ type: 'arraybuffer' });
+  };
+  window.themeXml = (colors = {}, major = 'Calibri Light', minor = 'Calibri') => {
+    const c = { dk1: '000000', lt1: 'FFFFFF', dk2: '44546A', lt2: 'E7E6E6', accent1: '4472C4', accent2: 'ED7D31', accent3: 'A5A5A5', accent4: 'FFC000', accent5: '5B9BD5', accent6: '70AD47', hlink: '0563C1', folHlink: '954F72', ...colors };
+    return '<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="T"><a:themeElements><a:clrScheme name="T">' + Object.entries(c).map(([k, v]) => '<a:' + k + '><a:srgbClr val=\\'' + v + '\\'/></a:' + k + '>').join('') + '</a:clrScheme><a:fontScheme name="T"><a:majorFont><a:latin typeface="' + major + '"/></a:majorFont><a:minorFont><a:latin typeface="' + minor + '"/></a:minorFont></a:fontScheme></a:themeElements></a:theme>';
+  };
+  window.XF = (rot = '') => '<a:xfrm' + rot + '><a:off x="0" y="0"/><a:ext cx="3048000" cy="1714500"/></a:xfrm>';
+  window.SP = (spPr, body = '', nvPr = '') => '<p:sp><p:nvSpPr><p:cNvPr id="2" name="S"/><p:cNvSpPr/><p:nvPr>' + nvPr + '</p:nvPr></p:nvSpPr><p:spPr>' + spPr + '</p:spPr>' + (body ? '<p:txBody><a:bodyPr/>' + body + '</p:txBody>' : '') + '</p:sp>';
+  window.PIC = (rid, extra = '') => '<p:pic><p:nvPicPr><p:cNvPr id="3" name="Logo"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="' + rid + '"/>' + extra + '</p:blipFill><p:spPr>' + XF() + '</p:spPr></p:pic>';
+  window.fontsOf = html => [...new DOMParser().parseFromString(html, 'text/html').querySelectorAll('span')].map(s => s.style.fontFamily);
+  0`;
+const hexNear = (got, want) => typeof got === 'string' && /^#[0-9a-f]{6}$/.test(got) && [1, 3, 5].every(i => Math.abs(parseInt(got.substr(i, 2), 16) - parseInt(want.substr(i, 2), 16)) <= 2);
+
+const themeChecks = async () => {
+  await ev(DECK);
+  await check('scheme colours', async () => {
+    const r = await ev(`(async () => {
+      const d = await openPptx(await mkDeck({ theme: themeXml(), slides: [{ tree:
+        SP(XF() + '<a:prstGeom prst="rect"/><a:solidFill><a:schemeClr val="accent1"><a:lumMod val="75000"/></a:schemeClr></a:solidFill>') +
+        SP(XF(), '<a:p><a:r><a:rPr><a:solidFill><a:schemeClr val="tx1"/></a:solidFill></a:rPr><a:t>Ink</a:t></a:r></a:p>') }] }), 'x');
+      const els = d.slides[0].els; return [els[0].type, els[0].fill, els[1].html];
+    })()`);
+    eq('scheme colours: accent1 lumMod 75% fill', [r[0], hexNear(r[1], '#2f5597')], ['shape', true]);
+    eq('scheme colours: tx1 run is #000000', /color:\s*#000000/.test(r[2]), true);
+  });
+  await check('dark theme deck readable', async () => {
+    const r = await ev(`(async () => {
+      const d = await openPptx(await mkDeck({ theme: themeXml({ dk1: '1F1F1F' }),
+        master: { bg: '<p:bgRef idx="1001"><a:schemeClr val="bg1"/></p:bgRef>', clrMap: 'bg1="dk1" tx1="lt1" bg2="dk2" tx2="lt2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"' },
+        slides: [{ tree: SP('', '<a:p><a:r><a:t>Readable</a:t></a:r></a:p>', '<p:ph type="title"/>') }] }), 'x');
+      deck = d; current = 0; changed();
+      const t = d.slides[0].els.find(e => /Readable/.test(e.html));
+      return [d.slides[0].bg, t?.fg, getComputedStyle(editor.querySelector('.role-title .txt')).color];
+    })()`);
+    eq('dark theme deck readable: bg, fg, rendered colour', r, ['#1f1f1f', '#ffffff', 'rgb(255, 255, 255)']);
+  });
+  await check('fonts', async () => {
+    const r = await ev(`(async () => {
+      const run = (f, t) => '<a:r><a:rPr><a:latin typeface="' + f + '"/></a:rPr><a:t>' + t + '</a:t></a:r>';
+      const d = await openPptx(await mkDeck({ theme: themeXml({}, 'Georgia'), slides: [{ tree: SP(XF(), '<a:p>' + run('+mj-lt', 'A') + run('Garamond', 'B') + run('Courier New', 'C') + run('Helvetica', 'D') + run('Verdana', 'E') + '</a:p>') }] }), 'x');
+      return fontsOf(d.slides[0].els[0].html);
+    })()`);
+    eq('fonts: +mj-lt, Garamond, Courier New, Helvetica, Verdana', r, ['Georgia', 'Georgia', 'Consolas', 'Calibri', 'Verdana']);
+  });
+  await check('outline and rotation', async () => {
+    const r = await ev(`(async () => {
+      const ln = '<a:ln w="38100"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln>';
+      const d = await openPptx(await mkDeck({ slides: [{ tree: SP(XF(' rot="5400000"') + '<a:prstGeom prst="ellipse"/><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill>' + ln) + SP(XF() + '<a:prstGeom prst="ellipse"/>' + ln) }] }), 'x');
+      const [a, b] = d.slides[0].els; return [a.line, a.lineW, a.rot, a.fill, b.line, b.fill ?? null];
+    })()`);
+    eq('outline and rotation: line, width, rot, fill; outline colour not taken as fill', r, ['#ff0000', 3, 90, '#00ff00', '#ff0000', null]);
+  });
+  await check('backgrounds', async () => {
+    const r = await ev(`(async () => {
+      const d = await openPptx(await mkDeck({ media: { 'bg.png': PNG('#123456') },
+        master: { bg: '<p:bgPr><a:solidFill><a:srgbClr val="000000"/></a:solidFill></p:bgPr>' },
+        layouts: [{ bg: '<p:bgPr><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></p:bgPr>' }, {}],
+        slides: [{ bg: '<p:bgPr><a:blipFill><a:blip r:embed="rB"/></a:blipFill></p:bgPr>', rels: [['rB', 'image', '../media/bg.png']] }, {},
+          { bg: '<p:bgPr><a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs><a:gs pos="50000"><a:srgbClr val="FFFFFF"/></a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs></a:gsLst><a:lin ang="0"/></a:gradFill></p:bgPr>' }, { layout: 1 }] }), 'x');
+      const g = d.slides[2].bg; return [/^data:image\\/png;base64,/.test(d.slides[0].bgImg), d.slides[1].bg, /^linear-gradient\\(.*#ff0000.*#0000ff\\)$/.test(g), GRADIENT.test(g), deckFromJson(JSON.stringify(d)).slides[2].bg === g, d.slides[3].bg];
+    })()`);
+    eq('backgrounds: slide picture, layout solid, gradient (shape, passes the check, kept by .show.json), master solid', r, [true, '#00ff00', true, true, true, '#000000']);
+  });
+  await check('master pictures', async () => {
+    const r = await ev(`(async () => {
+      const logo = PNG('#ff0000'), band = PNG('#0000ff');
+      const d = await openPptx(await mkDeck({ media: { 'logo.png': logo, 'band.png': band },
+        master: { tree: PIC('rP'), rels: [['rP', 'image', '../media/logo.png']] },
+        layouts: [{ tree: PIC('rQ'), rels: [['rQ', 'image', '../media/band.png']] }, { attrs: ' showMasterSp="0"' }],
+        slides: [{ tree: TXT }, { tree: TXT, attrs: ' showMasterSp="0"' }, { tree: TXT, layout: 1 }] }), 'x');
+      const kinds = s => s.els.map(e => e.type), src = (s, i) => s.els[i].src;
+      const L = await (async () => { const b = new Blob([logo]); return new Promise(res => { const f = new FileReader(); f.onload = () => res(f.result.split(',')[1]); f.readAsDataURL(b); }); })();
+      return [kinds(d.slides[0]), src(d.slides[0], 0).endsWith(L), kinds(d.slides[1]), kinds(d.slides[2])];
+    })()`);
+    eq('master pictures: master, layout, content; slide and layout showMasterSp="0"', r, [['image', 'image', 'text'], true, ['text'], ['text']]);
+  });
+  await check('cropping and custom shapes named once', async () => {
+    const r = await ev(`(async () => {
+      const cust = SP(XF() + '<a:custGeom><a:pathLst/></a:custGeom><a:solidFill><a:srgbClr val="336699"/></a:solidFill>', '<a:p><a:r><a:t>Free</a:t></a:r></a:p>');
+      const crop = PIC('rP', '<a:srcRect l="10000"/>');
+      const d = await openPptx(await mkDeck({ media: { 'p.png': PNG('#00ff00') }, slides: [1, 2].map(() => ({ tree: cust + crop, rels: [['rP', 'image', '../media/p.png']] })) }), 'x');
+      return [d.skipped.filter(x => /crop/i.test(x)).length, d.skipped.filter(x => /custom/i.test(x)).length, d.slides[0].els.map(e => e.type + ':' + (e.shape || ''))];
+    })()`);
+    eq('cropping and custom shapes named once: one line each, shape as rectangle, picture kept', r, [1, 1, ['shape:rect', 'image:']]);
+  });
+  await check('theme injection', async () => {
+    const r = await ev(`(async () => {
+      const d = await openPptx(await mkDeck({ theme: themeXml({ accent1: 'red" onmouseover="x' }), slides: [{ tree:
+        SP(XF() + '<a:prstGeom prst="rect"/><a:solidFill><a:schemeClr val="accent1"/></a:solidFill>', '<a:p><a:r><a:rPr><a:solidFill><a:schemeClr val="accent1"/></a:solidFill></a:rPr><a:t>Evil</a:t></a:r></a:p>') }] }), 'x');
+      deck = d; current = 0; changed();
+      return [/onmouseover/.test(document.body.innerHTML), /^#[0-9a-f]{6}$/.test(d.slides[0].els[0].fill)];
+    })()`);
+    eq('theme injection: not in rendered HTML, fill still a hex colour', r, [false, true]);
+  });
+  await check('50-slide open time', async () => {
+    const r = await ev(`(async () => {
+      const run = '<a:p><a:r><a:rPr><a:solidFill><a:schemeClr val="accent2"><a:lumMod val="50000"/></a:schemeClr></a:solidFill></a:rPr><a:t>Point</a:t></a:r></a:p>';
+      const buf = await mkDeck({ theme: themeXml(), media: { 'logo.png': PNG('#ff0000') }, master: { tree: PIC('rP'), rels: [['rP', 'image', '../media/logo.png']], bg: '<p:bgRef idx="1001"><a:schemeClr val="bg2"/></p:bgRef>' },
+        slides: Array.from({ length: 50 }, () => ({ tree: SP(XF(), run + run) + SP(XF() + '<a:prstGeom prst="ellipse"/><a:solidFill><a:schemeClr val="accent1"/></a:solidFill>') })) });
+      const t0 = performance.now(), d = await openPptx(buf, 'big'), ms = performance.now() - t0;
+      deck = d; current = 0; undoStack.length = 0; redoStack.length = 0; changed(); await new Promise(res => setTimeout(res, 900));
+      return [ms, d.slides.length, d.slides.every(s => s.els[0].type === 'image'), (localStorage.getItem(KEY) || '').length];
+    })()`);
+    console.log(`     50-slide open: ${Math.round(r[0])} ms, autosave desk.show length ${r[3]} chars`);
+    eq('50-slide open time: under 5000 ms, 50 slides, logo first on each', [r[0] < 5000, r[1], r[2]], [true, 50, true]);
+  });
+};
+
 (async () => {
   const tabs = await (await fetch(`http://127.0.0.1:${PORT}/json`)).json();
   const page = tabs.find(t => t.type === 'page' && /show\.html$/.test(t.url));
@@ -141,6 +266,7 @@ const sizeChecks = async () => {
   await new Promise(r => (ws.onopen = r));
   ws.onmessage = e => { const m = JSON.parse(e.data); pend.get(m.id)?.(m); };
   await sizeChecks();
+  await themeChecks();
   await ev(`deck = blankDeck(); current = 0; undoStack.length = 0; redoStack.length = 0; changed(); 0`);
   console.log(fails ? `\n${fails} FAILED` : '\nall checks OK');
   process.exit(fails ? 1 : 0);

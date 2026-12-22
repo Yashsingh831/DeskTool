@@ -707,7 +707,7 @@ function pptxChart(doc, skip) {
   return normChart({ type, title: text(kid(kid(doc.getElementsByTagName('c:chart')[0], 'c:title'), 'c:tx')), cats: Array.from({ length: Math.min(n, CHART_MAX.rows) }, (_, i) => cats[i] ?? (cats.length ? '' : String(i + 1))), series });
 }
 const MEDIA_MIME = { mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm', ogv: 'video/ogg', wmv: 'video/x-ms-wmv', avi: 'video/x-msvideo', mpg: 'video/mpeg', mpeg: 'video/mpeg', mp3: 'audio/mpeg', m4a: 'audio/mp4', wav: 'audio/wav', ogg: 'audio/ogg', oga: 'audio/ogg', wma: 'audio/x-ms-wma', aac: 'audio/aac' };
-// Basic .pptx import: text boxes, placeholders, pictures, simple shapes, solid backgrounds, notes, charts, video and audio.
+// .pptx import: text boxes, placeholders, pictures, simple shapes, theme colours and fonts, outlines, backgrounds, master pictures, notes, charts, video and audio.
 // The deck comes back with `skipped`: what was left out, one line each.
 async function openPptx(buffer, name) {
   await loadScript(JSZIPLIB);
@@ -722,33 +722,102 @@ async function openPptx(buffer, name) {
   const ids = [...pres.getElementsByTagName('p:sldId')].map(n => n.getAttribute('r:id'));
   const xfrm = sp => { const x = sp.getElementsByTagName('a:xfrm')[0] || sp.getElementsByTagName('p:xfrm')[0]; if (!x) return null; const off = x.getElementsByTagName('a:off')[0], ext = x.getElementsByTagName('a:ext')[0]; return off && ext ? { x: (+off.getAttribute('x') / CX) * 100, y: (+off.getAttribute('y') / CY) * 100, w: (+ext.getAttribute('cx') / CX) * 100, h: (+ext.getAttribute('cy') / CY) * 100, rot: x.getAttribute('rot') ? Math.round(+x.getAttribute('rot') / 60000) : 0 } : null; };
   const phOf = sp => { const ph = sp.getElementsByTagName('p:ph')[0]; return ph ? { type: ph.getAttribute('type') || 'body', idx: ph.getAttribute('idx') || '' } : null; };
-  const color = n => { const v = n?.getElementsByTagName('a:srgbClr')[0]?.getAttribute('val'); return /^[0-9a-f]{6}$/i.test(v || '') ? v : undefined; }; // reaches style="..."
+  const kid = (n, tag) => n && [...n.children].find(c => c.tagName === tag);
+  const hex = v => (/^[0-9a-f]{6}$/i.test(v || '') ? '#' + v.toLowerCase() : undefined); // colours reach style="...": hex only
+  // Layouts, masters and pictures are shared by many slides: each is read once.
+  const cache = new Map(), once = (k, f) => (cache.has(k) ? cache.get(k) : (cache.set(k, f()), cache.get(k)));
+  const part = p => once('part:' + p, async () => { const x = await read(p); return x ? { doc: parse(x), rels: await rels(p) } : null; });
+  const IMG = { jpg: 'jpeg', jpeg: 'jpeg', png: 'png', gif: 'gif', svg: 'svg+xml', bmp: 'bmp' };
+  const imgUrl = p => { const mime = IMG[(p || '').split('.').pop().toLowerCase()]; return mime && zip.file(p) ? once('img:' + p, () => zip.file(p).async('base64').then(b => `data:image/${mime};base64,` + b)) : undefined; };
+  // The theme part linked from the master; missing parts or bad values keep Show's default (Office-like) scheme.
+  async function pptxTheme(zip, masterPath) {
+    const t = masterPath && Object.values((await part(masterPath))?.rels || {}).find(r => r.type.endsWith('/theme'))?.target, x = t && (await zip.file(t)?.async('string')), doc = x && parse(x);
+    const colors = { dk1: '#000000', lt1: '#ffffff', dk2: '#44546a', lt2: '#e7e6e6', accent1: '#4472c4', accent2: '#ed7d31', accent3: '#a5a5a5', accent4: '#ffc000', accent5: '#5b9bd5', accent6: '#70ad47', hlink: '#0563c1', folHlink: '#954f72' };
+    for (const k of Object.keys(colors)) { const n = doc?.getElementsByTagName('a:' + k)[0], c = hex(kid(n, 'a:srgbClr')?.getAttribute('val') ?? kid(n, 'a:sysClr')?.getAttribute('lastClr')); if (c) colors[k] = c; }
+    const font = w => kid(doc?.getElementsByTagName(w)[0], 'a:latin')?.getAttribute('typeface');
+    return { colors, fonts: { major: font('a:majorFont') || 'Calibri Light', minor: font('a:minorFont') || 'Calibri' } };
+  }
+  const scheme = (v, { theme, clrMap }) => { const k = Object.hasOwn(clrMap, v) ? clrMap[v] : v; return Object.hasOwn(theme.colors, k) ? theme.colors[k] : undefined; };
+  const toHsl = ([r, g, b]) => { const mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = (mx + mn) / 2, d = mx - mn; if (!d) return [0, 0, l]; return [60 * (mx === r ? ((g - b) / d + 6) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4), d / (1 - Math.abs(2 * l - 1)), l]; };
+  const fromHsl = ([h, s, l]) => [0, 8, 4].map(n => { const k = (n + h / 30) % 12; return l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1)); });
+  // The first srgbClr/schemeClr/sysClr child of `node`, with lumMod/lumOff/tint/shade applied: '#rrggbb' or undefined.
+  function resolveColor(node, ctx) {
+    const c = node && [...node.children].find(n => /^a:(srgbClr|schemeClr|sysClr)$/.test(n.tagName)); if (!c) return;
+    const base = c.tagName === 'a:srgbClr' ? hex(c.getAttribute('val')) : c.tagName === 'a:sysClr' ? hex(c.getAttribute('lastClr')) : scheme(c.getAttribute('val'), ctx); if (!base) return;
+    let rgb = [1, 3, 5].map(i => parseInt(base.substr(i, 2), 16) / 255);
+    for (const m of c.children) {
+      const v = +m.getAttribute('val') / 100000; if (!Number.isFinite(v)) continue;
+      if (m.tagName === 'a:tint') rgb = rgb.map(x => x + (1 - x) * (1 - v));
+      else if (m.tagName === 'a:shade') rgb = rgb.map(x => x * v);
+      else if (m.tagName === 'a:lumMod' || m.tagName === 'a:lumOff') { const h = toHsl(rgb); h[2] = Math.min(1, Math.max(0, m.tagName === 'a:lumMod' ? h[2] * v : h[2] + v)); rgb = fromHsl(h); }
+    }
+    return '#' + rgb.map(x => Math.round(Math.min(1, Math.max(0, x)) * 255).toString(16).padStart(2, '0')).join('');
+  }
+  // Theme font references resolve through the theme; fonts Show lacks get the nearest family it has.
+  function fontFor(typeface, theme) {
+    const f = typeface === '+mj-lt' ? theme.fonts.major : typeface === '+mn-lt' ? theme.fonts.minor : typeface;
+    if (!f || f.startsWith('+')) return;
+    return FONTS.find(x => x.toLowerCase() === f.toLowerCase()) || (/mono|courier|consol|menlo|monaco|code/i.test(f) ? 'Consolas' : !/sans/i.test(f) && /serif|garamond|times|cambria|palatino|book|baskerville|bodoni|didot|schoolbook|constantia|minion|caslon|rockwell/i.test(f) ? 'Georgia' : 'Calibri');
+  }
+  // A part's p:bg as { bg } or { bgImg }, or null when it sets none.
+  async function bgOf(p, ctx) {
+    const bg = p?.doc.getElementsByTagName('p:bg')[0], pr = kid(bg, 'p:bgPr'), ref = kid(bg, 'p:bgRef');
+    if (ref) { const c = resolveColor(ref, ctx); return c ? { bg: c } : null; }
+    const solid = kid(pr, 'a:solidFill'), grad = kid(pr, 'a:gradFill'), blip = kid(kid(pr, 'a:blipFill'), 'a:blip');
+    if (solid) { const c = resolveColor(solid, ctx); return c ? { bg: c } : null; }
+    if (grad) {
+      const stops = [...(kid(grad, 'a:gsLst')?.children || [])].sort((a, b) => +a.getAttribute('pos') - +b.getAttribute('pos')).map(g => resolveColor(g, ctx)).filter(Boolean);
+      const deg = Math.round(+(kid(grad, 'a:lin')?.getAttribute('ang') || 0) / 60000 + 90) % 360; // the file's 0 runs left to right, CSS's 90deg does
+      return stops.length ? { bg: `linear-gradient(${deg}deg,${stops[0]},${stops.at(-1)})` } : null;
+    }
+    if (blip) { if (crop(blip.parentNode)) cropped = true; const u = await imgUrl(p.rels[blip.getAttribute('r:embed')]?.target); return u ? { bgImg: u } : null; }
+    return null;
+  }
+  let cropped = false, custom = false;
+  const crop = n => { const r = n?.getElementsByTagName('a:srcRect')[0]; return !!r && ['l', 't', 'r', 'b'].some(a => +(r.getAttribute(a) || 0)); };
+  // Pictures on a layout or master that are not placeholders: copied onto each slide.
+  const sharedPics = async p => {
+    const out = [];
+    for (const n of p?.doc.getElementsByTagName('p:spTree')[0]?.children || []) {
+      if (n.tagName !== 'p:pic' || n.getElementsByTagName('p:ph')[0] || n.getElementsByTagName('a:videoFile')[0] || n.getElementsByTagName('a:audioFile')[0]) continue;
+      const src = await imgUrl(p.rels[n.getElementsByTagName('a:blip')[0]?.getAttribute('r:embed')]?.target), pos = xfrm(n);
+      if (src && pos) { if (crop(n)) cropped = true; out.push({ id: uid(), type: 'image', ...pos, src }); }
+    }
+    return out;
+  };
+  const attrs = n => (n ? Object.fromEntries([...n.attributes].map(a => [a.name, a.value])) : {});
   const slides = [], skipped = [];
   for (const rid of ids) {
     const path = presRels[rid]?.target; if (!path) continue;
     const doc = parse(await read(path)), sRels = await rels(path);
+    const layoutPath = Object.values(sRels).find(r => r.type.endsWith('/slideLayout'))?.target, L = layoutPath && (await part(layoutPath));
+    const masterPath = L && Object.values(L.rels).find(r => r.type.endsWith('/slideMaster'))?.target, M = masterPath && (await part(masterPath));
+    const theme = await once('theme:' + masterPath, () => pptxTheme(zip, masterPath));
+    const ctx = { theme, clrMap: { bg1: 'lt1', tx1: 'dk1', bg2: 'lt2', tx2: 'dk2', ...attrs(M?.doc.getElementsByTagName('p:clrMap')[0]), ...attrs(L?.doc.getElementsByTagName('a:overrideClrMapping')[0]), ...attrs(doc.getElementsByTagName('a:overrideClrMapping')[0]) } };
+    const tx1 = scheme('tx1', ctx);
     // placeholder positions from the slide layout (and its master) when the slide doesn't set them
-    const layoutPath = Object.values(sRels).find(r => r.type.endsWith('/slideLayout'))?.target;
     const phPos = {};
-    if (layoutPath) {
-      const lRels = await rels(layoutPath), masterPath = Object.values(lRels).find(r => r.type.endsWith('/slideMaster'))?.target;
-      for (const p of [masterPath, layoutPath]) { if (!p) continue; const x = parse(await read(p)); [...x.getElementsByTagName('p:sp')].forEach(sp => { const ph = phOf(sp), pos = xfrm(sp); if (ph && pos) { phPos[ph.type] = pos; if (ph.idx) phPos['idx' + ph.idx] = pos; } }); }
-    }
+    for (const p of [M, L]) p?.doc && [...p.doc.getElementsByTagName('p:sp')].forEach(sp => { const ph = phOf(sp), pos = xfrm(sp); if (ph && pos) { phPos[ph.type] = pos; if (ph.idx) phPos['idx' + ph.idx] = pos; } });
     const s = { ...newSlide('blank'), layout: 'blank' }, skip = what => skipped.push(`Slide ${slides.length + 1}: ${what}`);
-    const bg = doc.getElementsByTagName('p:bg')[0]; if (bg && color(bg)) s.bg = '#' + color(bg);
+    for (const p of [{ doc, rels: sRels }, L, M]) { const b = await bgOf(p, ctx); if (b) { Object.assign(s, b); break; } } // slide, then layout, then master
+    const shows = n => n?.documentElement.getAttribute('showMasterSp') !== '0';
+    if (shows(doc)) s.els.push(...(shows(L?.doc) ? await sharedPics(M) : []), ...(await sharedPics(L)));
     for (const sp of doc.getElementsByTagName('p:spTree')[0]?.children || []) {
       if (sp.tagName === 'p:sp') {
         const ph = phOf(sp);
         const pos = xfrm(sp) || (ph && (phPos['idx' + ph.idx] || phPos[ph.type] || phPos[ph.type === 'ctrTitle' ? 'title' : ph.type === 'subTitle' ? 'body' : 'body'])) || { x: 10, y: 10, w: 80, h: 20 };
         const role = ph ? (/title/i.test(ph.type) ? 'title' : ph.type === 'subTitle' ? 'subtitle' : 'body') : '';
         if (ph && /^(dt|ftr|sldNum)$/.test(ph.type)) continue;
-        let html = '', inList = false;
+        let html = '', inList = false, bare = false, anyRun = false;
         for (const para of sp.getElementsByTagName('a:p')) {
           const runs = [...para.children].filter(c => c.tagName === 'a:r' || c.tagName === 'a:br').map(r => {
             if (r.tagName === 'a:br') return '<br>';
-            const pr = r.getElementsByTagName('a:rPr')[0], t = escapeHtml(r.getElementsByTagName('a:t')[0]?.textContent || '');
+            const pr = kid(r, 'a:rPr'), t = escapeHtml(r.getElementsByTagName('a:t')[0]?.textContent || '');
             let st = ''; if (pr?.getAttribute('b') === '1') st += 'font-weight:bold;'; if (pr?.getAttribute('i') === '1') st += 'font-style:italic;'; if (pr?.getAttribute('u') && pr.getAttribute('u') !== 'none') st += 'text-decoration:underline;';
-            if (pr?.getAttribute('sz')) st += `font-size:calc(${+pr.getAttribute('sz') / 100} * var(--pu));`; const c = color(pr?.getElementsByTagName('a:solidFill')[0]); if (c) st += `color:#${c};`;
+            if (pr?.getAttribute('sz')) st += `font-size:calc(${+pr.getAttribute('sz') / 100} * var(--pu));`;
+            const c = resolveColor(kid(pr, 'a:solidFill'), ctx), f = fontFor(kid(pr, 'a:latin')?.getAttribute('typeface'), theme);
+            anyRun = true; if (c) st += `color:${c};`; else bare = true;
+            if (f) st += `font-family:${f};`;
             return st ? `<span style="${st}">${t}</span>` : t;
           }).join('');
           const ppr = para.getElementsByTagName('a:pPr')[0], bullet = role === 'body' ? !ppr?.getElementsByTagName('a:buNone')[0] : !!ppr?.getElementsByTagName('a:buChar')[0] || !!ppr?.getElementsByTagName('a:buAutoNum')[0];
@@ -759,10 +828,12 @@ async function openPptx(buffer, name) {
         if (inList) html += '</ul>';
         if (html.replace(/<[^>]+>/g, '').trim() === '') html = '';
         const prst = sp.getElementsByTagName('a:prstGeom')[0]?.getAttribute('prst');
-        const spPr = sp.getElementsByTagName('p:spPr')[0], fill = color(spPr?.getElementsByTagName('a:solidFill')[0]);
-        const shape = Object.entries(PPTX_SHAPES).find(([, v]) => v === prst)?.[0];
-        if (!ph && shape && (fill || prst !== 'rect')) s.els.push({ id: uid(), type: 'shape', shape, ...pos, fill: fill ? '#' + fill : undefined, html });
-        else if (html || ph) s.els.push({ id: uid(), type: 'text', role, ...pos, html, fill: !ph && fill ? '#' + fill : undefined });
+        const spPr = kid(sp, 'p:spPr'), fill = resolveColor(kid(spPr, 'a:solidFill'), ctx), ln = kid(spPr, 'a:ln'), line = resolveColor(kid(ln, 'a:solidFill'), ctx);
+        const outline = !ph && line ? { line, lineW: ln.getAttribute('w') ? +ln.getAttribute('w') / 12700 : undefined } : {}; // EMU to pt
+        const cust = !!kid(spPr, 'a:custGeom'); if (cust) custom = true;
+        const shape = cust ? 'rect' : Object.entries(PPTX_SHAPES).find(([, v]) => v === prst)?.[0];
+        if (!ph && shape && (fill || prst !== 'rect')) s.els.push({ id: uid(), type: 'shape', shape, ...pos, fill, ...outline, html });
+        else if (html || ph) s.els.push({ id: uid(), type: 'text', role, ...pos, html, fill: !ph ? fill : undefined, ...outline, fg: bare || !anyRun ? tx1 : undefined });
       } else if (sp.tagName === 'p:graphicFrame') {
         const rid = sp.getElementsByTagName('c:chart')[0]?.getAttribute('r:id'), part = sRels[rid]?.target, pos = xfrm(sp);
         if (!rid) { if (sp.getElementsByTagName('cx:chart')[0]) skip('a chart inside a group or in a newer chart format'); continue; } // tables and other frames: not read yet
@@ -791,10 +862,10 @@ async function openPptx(buffer, name) {
       } else if (sp.tagName !== 'p:pic' && ['c:chart', 'cx:chart', 'a:videoFile', 'a:audioFile'].some(t => sp.getElementsByTagName(t)[0])) {
         skip('a chart or clip inside a group or in a newer chart format'); // groups and mc:AlternateContent are not read
       } else if (sp.tagName === 'p:pic') {
-        const emb = sp.getElementsByTagName('a:blip')[0]?.getAttribute('r:embed'), media = sRels[emb]?.target, pos = xfrm(sp);
-        if (!media || !pos || !zip.file(media)) continue;
-        const ext = media.split('.').pop().toLowerCase(), mime = { jpg: 'jpeg', jpeg: 'jpeg', png: 'png', gif: 'gif', svg: 'svg+xml', bmp: 'bmp' }[ext]; if (!mime) continue;
-        s.els.push({ id: uid(), type: 'image', ...pos, src: `data:image/${mime};base64,` + (await zip.file(media).async('base64')) });
+        const src = await imgUrl(sRels[sp.getElementsByTagName('a:blip')[0]?.getAttribute('r:embed')]?.target), pos = xfrm(sp);
+        if (!src || !pos) continue;
+        if (crop(sp)) cropped = true;
+        s.els.push({ id: uid(), type: 'image', ...pos, src });
       }
     }
     if (s.els.some(e => e.role === 'title') && s.els.filter(e => e.role).length <= 2) s.layout = s.els.some(e => e.role === 'subtitle') ? 'title' : 'content';
@@ -805,6 +876,8 @@ async function openPptx(buffer, name) {
     slides.push(s);
   }
   if (!slides.length) throw new Error('No slides found.');
+  if (cropped) skipped.push('Cropped pictures are shown whole');
+  if (custom) skipped.push('Custom-drawn shapes open as rectangles');
   return { name, theme: 'office', size: Math.abs(CX / CY - 4 / 3) <= 0.02 * 4 / 3 ? '4:3' : '16:9', slides, skipped };
 }
 
