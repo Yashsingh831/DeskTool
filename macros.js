@@ -41,7 +41,7 @@
     bg: blankOr(color), fg: blankOr(color), indent: int(0, 250), list: text(0, 2000),
   };
   // Extra keys a whole fmt object (Format painter, Format cells) may carry.
-  const FULL_FMT = { ...FMT_VAL, n: oneOf(NUMFMTS), dec: num(-30, 30), cur: oneOf(CURRENCIES), comma: bool, bt: int(1, 2), br: int(1, 2), bb: int(1, 2), bl: int(1, 2) };
+  const FULL_FMT = { ...FMT_VAL, n: oneOf(NUMFMTS), dec: num(0, 30), cur: oneOf(CURRENCIES), comma: bool, bt: int(1, 2), br: int(1, 2), bb: int(1, 2), bl: int(1, 2) };
   const FMT_KEYS = Object.freeze(Object.keys(FMT_VAL));
   const cleanObj = table => v => {
     if (!v || typeof v !== 'object' || Array.isArray(v)) fail('must be an object');
@@ -62,7 +62,7 @@
     clear: { what: [oneOf(['all', 'contents', 'formats'])] }, fill: { dir: [oneOf(['down', 'right'])] },
     autosum: { fn: [oneOf(['SUM', 'AVERAGE', 'COUNT', 'MAX', 'MIN'])] },
     fmt: { key: [oneOf(FMT_KEYS)], val: [null] }, // val is checked against key below
-    numfmt: { n: [oneOf(NUMFMTS)], extra: [cleanObj({ cur: oneOf(CURRENCIES), comma: bool, dec: num(-30, 30) }), true] },
+    numfmt: { n: [oneOf(NUMFMTS)], extra: [cleanObj({ cur: oneOf(CURRENCIES), comma: bool, dec: num(0, 30) }), true] },
     decimals: { d: [oneOf([1, -1])] }, borders: { kind: [oneOf(BORDERS)] }, merge: { kind: [oneOf(MERGES)] },
     cellStyle: { name: [oneOf(CELLSTYLES)] }, table: { color: [oneOf(TABLE_COLORS)] }, setFormat: { f: [fmtF] },
     insert: { axis: [oneOf(['row', 'col'])], sign: [oneOf([1, -1])] }, colWidth: { w: [num(16, 600)] },

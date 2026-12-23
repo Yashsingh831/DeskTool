@@ -54,10 +54,11 @@ bad(mac([{ op: 'pasteText', rows: Array(501).fill(['a']) }]));
 // fix round 1: everything Grid itself stores is accepted
 const okStep = s => assert.ok(M.validateMacro(mac([s])).ok, JSON.stringify(s));
 okStep({ op: 'fmt', key: 'bg', val: 'rgb(222, 235,247)' });
-okStep({ op: 'setFormat', f: { bg: 'rgb(222,235,247)', fg: '#ffffff', n: 'datetime', dec: -3.5, size: 10.5, indent: 250 } });
+okStep({ op: 'setFormat', f: { bg: 'rgb(222,235,247)', fg: '#ffffff', n: 'datetime', dec: 2.5, size: 10.5, indent: 250 } });
 okStep({ op: 'fmt', key: 'size', val: 10.5 }); okStep({ op: 'fmt', key: 'indent', val: 200 });
 okStep({ op: 'numfmt', n: 'datetime' });
-okStep({ op: 'setFormat', f: { dec: 30 } });
+okStep({ op: 'setFormat', f: { dec: 30 } }); okStep({ op: 'setFormat', f: { dec: 0 } });
+bad(mac([{ op: 'setFormat', f: { dec: -3.5 } }])); bad(mac([{ op: 'setFormat', f: { dec: -1 } }])); bad(mac([{ op: 'numfmt', n: 'number', extra: { dec: -1 } }]));
 bad(mac([{ op: 'fmt', key: 'bg', val: 'rgb(256,0,0)' }])); bad(mac([{ op: 'fmt', key: 'bg', val: 'rgb(1,2)' }]));
 bad(mac([{ op: 'setFormat', f: { dec: 31 } }])); bad(mac([{ op: 'fmt', key: 'indent', val: 251 }]));
 bad(mac([{ op: 'fill', dir: 'up' }])); bad(mac([{ op: 'fill', dir: 'left' }]));
