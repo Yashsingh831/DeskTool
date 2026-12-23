@@ -188,6 +188,22 @@ const CHANGED = 'This file was changed on another device or app.', GONE = 'This 
   await ev(`document.querySelector('dialog[open] .primary').click(); 0`);
   await waitFor(`document.title === 'c2m.xlsm — Desk Grid'`);
   eq('…Save as .xlsm: asked where, wrote an .xlsm', fs.existsSync(P('c2m.xlsm')), true);
+  // the gone bar's Save as asks the same question, never writing an .xlsx without the macros silently
+  await dialog(P('v.xlsx'));
+  await ev(`window.__p = save('xlsx'); 0`);
+  await waitFor(`${dlgMsg} !== ''`);
+  await ev(`[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent === 'Save as .xlsx without macros').click(); 0`);
+  await waitFor(`document.title === 'v.xlsx — Desk Grid'`);
+  fs.unlinkSync(P('v.xlsx'));
+  await focusWin();
+  await waitFor(`${barText} === ${JSON.stringify(GONE)}`);
+  await barClick('Save as');
+  await waitFor(`${dlgMsg} !== ''`);
+  await check('gone + VBA: the bar\'s Save as shows the .xlsm prompt', dlgMsg, ASK);
+  await dialog(P('v2'));
+  await ev(`document.querySelector('dialog[open] .primary').click(); 0`);
+  await waitFor(`document.title === 'v2.xlsm — Desk Grid'`);
+  eq('gone + VBA: saved as .xlsm', [fs.existsSync(P('v2.xlsm')), fs.existsSync(P('v2.xlsx'))], [true, false]);
   await ev(`delete book.vba; 0`);
 
   // ---- New forgets the last link's format ----

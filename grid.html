@@ -1628,7 +1628,7 @@ showVbaBar(false);
 book.view = { grid: true, heads: true, zoom: 100, formulas: false, ...(book.view || {}) };
 docname.value = book.name;
 // bytes is late-bound so the checks can wrap fileBytes
-const link = FileLink({ app: 'grid', key: KEY, docname, load: (n, b) => (finishAway(), openBuffer(n, b)), bytes: ext => fileBytes(ext), defaultExt: () => book.vba ? 'xlsm' : 'xlsx', accept: '.xlsx,.xlsm,.xls,.ods,.csv,.json' });
+const link = FileLink({ app: 'grid', key: KEY, docname, load: (n, b) => (finishAway(), openBuffer(n, b)), bytes: ext => fileBytes(ext), defaultExt: () => book.vba ? 'xlsm' : 'xlsx', accept: '.xlsx,.xlsm,.xls,.ods,.csv,.json', onSave: () => save() });
 useSheet(Math.min(book.active || 0, book.sheets.length - 1));
 setZoom(book.view.zoom);
 wrap.focus();

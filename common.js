@@ -190,9 +190,10 @@ const confirmBox = async (title, message, ok = 'OK') => !!(await ask(title, [], 
    FileLink({ app, key, docname, load, bytes, defaultExt, accept }) keeps a document linked to the file it was
    opened from or first saved to (installed app only; the browser keeps pickFile and downloads).
    load(name, buffer) opens like Open and resolves truthy on success; bytes(ext) gives the file's bytes;
-   defaultExt (a string or a function) is the format a first Save asks for; accept is the browser picker's list.
+   defaultExt (a string or a function) is the format a first Save asks for; accept is the browser picker's list;
+   onSave, if given, is the app's own Save (with its prompts), which the moved-or-deleted bar's Save as runs.
    The link is kept under <key>.link, never inside the document, so undo and the autosave never carry it. */
-function FileLink({ app, key, docname, load, bytes, defaultExt, accept }) {
+function FileLink({ app, key, docname, load, bytes, defaultExt, accept, onSave }) {
   const files = window.deskFiles, LK = key + '.link', appTitle = 'Desk ' + app[0].toUpperCase() + app.slice(1);
   const statusEl = document.getElementById('saved');
   let id = null, name = '', ext = '', rkey = null, stamp = null;
@@ -216,7 +217,7 @@ function FileLink({ app, key, docname, load, bytes, defaultExt, accept }) {
   function showBar(s) {
     state = s;
     if (s === 'same') { bar.hidden = true; return; }
-    const btns = s === 'gone' ? [['Save as', () => saveNow({})]] : [['Reload', reloadNow], ['Keep mine', () => { keepMine = true; showBar('same'); }]];
+    const btns = s === 'gone' ? [['Save as', () => (onSave ? onSave() : saveNow({}))]] : [['Reload', reloadNow], ['Keep mine', () => { keepMine = true; showBar('same'); }]];
     bar.replaceChildren(Object.assign(document.createElement('span'), { textContent: s === 'gone' ? 'This file was moved or deleted.' : 'This file was changed on another device or app.' }),
       ...btns.map(([label, fn]) => Object.assign(document.createElement('button'), { type: 'button', textContent: label, onclick: fn, disabled: busy })));
     bar.hidden = false;
