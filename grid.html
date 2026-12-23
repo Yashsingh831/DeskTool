@@ -81,13 +81,14 @@
   </div>
 </div>
 <div class="tabs" id="tabs"></div>
-<div class="statusbar"><span id="mode">Ready</span><span class="spacer"></span><span id="stats"></span>
+<div class="statusbar"><span id="mode">Ready</span><span id="recBar" hidden><span id="recName"></span> <button type="button" id="recStop" title="Stop recording and save the macro">■ Stop</button></span><span id="note" role="status" aria-live="polite"></span><span class="spacer"></span><span id="stats"></span>
   <input type="range" id="zoom" min="50" max="200" step="10" value="100" aria-label="Zoom"><span id="zoomPct">100%</span></div>
 <div id="print"></div>
 
 <script src="common.js"></script>
 <script src="formula.js"></script>
 <script src="xlsxcharts.js"></script>
+<script src="macros.js"></script>
 <script>
 const COLS = 52, ROWS = 500, KEY = 'desk.grid', DEFW = 72;
 const $ = s => document.getElementById(s);
@@ -95,7 +96,7 @@ const grid = $('grid'), wrap = $('wrap'), area = $('area'), fx = $('fx'), addr =
 const { colName, splitId } = Formula;
 const id = (c, r) => colName(c) + r;
 const blankSheet = name => ({ name, cells: {}, fmt: {}, notes: {}, colW: {}, merges: [], charts: [], cond: [], filter: null, freeze: { row: false, col: false } });
-const blankBook = () => ({ name: 'Book1', active: 0, sheets: [blankSheet('Sheet1')], view: { grid: true, heads: true, zoom: 100, formulas: false } });
+const blankBook = () => ({ name: 'Book1', active: 0, sheets: [blankSheet('Sheet1')], view: { grid: true, heads: true, zoom: 100, formulas: false }, macros: [] });
 
 let book, engine;
 // Sheet lookup is a case-insensitive scan over the array, so names like "constructor" are ordinary.
@@ -105,6 +106,9 @@ const S = () => book.sheets[book.active];
 let cur = [1, 1], anchor = [1, 1];
 let editing = null; // { td, input }
 const undoStack = [], redoStack = [];
+// Macro recorder: recording is { name, relative, origin, steps } while recording; recAt is the sheet and selection the steps so far leave behind.
+let recording = null, recAt = null, running = false, noteTimer;
+const UNDO_NOTE = "Undo isn't recorded; remove the step in Manage macros › Steps if you don't want it.";
 
 /* ---------- build the grid once ---------- */
 let html = '<colgroup><col style="width:44px">' + Array.from({ length: COLS }, (_, i) => `<col data-c="${i + 1}">`).join('') + '</colgroup>';
@@ -297,9 +301,13 @@ function selectRange(ref) { const [c1, r1, c2, r2] = rangeBounds(ref); anchor = 
 
 /* ---------- saving & undo ---------- */
 let saveTimer;
-function snapshot() { undoStack.push(JSON.stringify(book)); if (undoStack.length > 100) undoStack.shift(); redoStack.length = 0; }
-function restore(from, to) { finishAway(); if (!from.length) return; to.push(JSON.stringify(book)); book = JSON.parse(from.pop()); const sel = [anchor, cur]; useSheet(Math.min(book.active, book.sheets.length - 1)); [anchor, cur] = sel; docname.value = book.name; changed(); }
+// Macros and VBA sit outside undo: snapshots leave them out and restore() keeps the current ones.
+const bookJson = () => JSON.stringify({ ...book, macros: undefined, vba: undefined });
+function swapBook(json) { const { macros, vba } = book; book = JSON.parse(json); book.macros = macros; if (vba !== undefined) book.vba = vba; }
+function snapshot() { if (running) return; undoStack.push(bookJson()); if (undoStack.length > 100) undoStack.shift(); redoStack.length = 0; }
+function restore(from, to) { finishAway(); if (!from.length) return; if (recording) note(UNDO_NOTE); to.push(bookJson()); swapBook(from.pop()); const sel = [anchor, cur]; useSheet(Math.min(book.active, book.sheets.length - 1)); [anchor, cur] = sel; docname.value = book.name; changed(); }
 function changed() {
+  if (running) return engine.reset(); // a macro run renders once, at its end
   book.name = docname.value;
   render();
   clearTimeout(saveTimer);
@@ -310,6 +318,7 @@ function changed() {
 }
 function useSheet(i) {
   book.active = i;
+  if (!Array.isArray(book.macros)) book.macros = [];
   const sh = S();
   for (const k of ['notes', 'colW', 'merges', 'charts', 'cond', 'fmt', 'cells']) sh[k] ||= ['merges', 'charts', 'cond'].includes(k) ? [] : {};
   sh.freeze ||= { row: false, col: false };
@@ -369,6 +378,7 @@ function cancelEdit() { editing = null; $('mode').textContent = 'Ready'; render(
 function commit(raw) {
   if (!editing) return;
   const { k } = editing; editing = null; $('mode').textContent = 'Ready';
+  rec({ op: 'type', raw }, k);
   if ((S().cells[k] ?? '') !== raw) { snapshot(); setCell(k, raw); }
   changed(); wrap.focus();
 }
@@ -433,7 +443,7 @@ grid.addEventListener('contextmenu', e => {
 function startColResize(e) {
   e.preventDefault(); e.stopPropagation();
   const c = +e.target.parentElement.dataset.c, startX = e.clientX, startW = S().colW[c] || DEFW;
-  snapshot();
+  noRec('Dragging a column width'); snapshot();
   const mv = ev => { S().colW[c] = Math.max(16, startW + (ev.clientX - startX) / (book.view.zoom / 100)); colEls[c].style.width = S().colW[c] + 'px'; grid.style.width = ''; renderSelection(); };
   addEventListener('mousemove', mv);
   addEventListener('mouseup', () => { removeEventListener('mousemove', mv); changed(); }, { once: true });
@@ -442,7 +452,7 @@ grid.addEventListener('dblclick', e => { if (e.target.classList.contains('rs')) 
 function autofit(c) {
   const probe = document.createElement('span'); probe.style.cssText = 'position:absolute;visibility:hidden;white-space:nowrap;font:11pt Calibri,Carlito,sans-serif'; document.body.appendChild(probe);
   let w = 30; for (let r = 1; r <= ROWS; r++) { const td = cellEl[id(c, r)]; if (td.textContent) { probe.style.font = getComputedStyle(td).font; probe.textContent = td.textContent; w = Math.max(w, probe.offsetWidth + 12); } }
-  probe.remove(); snapshot(); S().colW[c] = Math.min(w, 600); changed();
+  probe.remove(); noRec('AutoFit'); snapshot(); S().colW[c] = Math.min(w, 600); changed();
 }
 
 /* ---------- fill handle ---------- */
@@ -460,7 +470,7 @@ $('fill').addEventListener('mousedown', e => {
     Object.assign(fb.style, { display: 'block', left: bx.left + 'px', top: bx.top + 'px', width: bx.right - bx.left + 'px', height: bx.bottom - bx.top + 'px' });
   };
   grid.addEventListener('mouseover', over);
-  addEventListener('mouseup', () => { grid.removeEventListener('mouseover', over); fb.style.display = 'none'; if (target) fillTo(...target); }, { once: true });
+  addEventListener('mouseup', () => { grid.removeEventListener('mouseover', over); fb.style.display = 'none'; if (target) { noRec('The fill handle'); fillTo(...target); } }, { once: true });
 });
 // Fills from the selection in a direction, continuing number series and shifting formulas.
 function fillTo(dir, to) {
@@ -493,6 +503,7 @@ function fillTo(dir, to) {
 }
 function fillDir(dir) {
   const [c1, r1, c2, r2] = selRange();
+  rec({ op: 'fill', dir });
   if (dir === 'down' && r2 > r1) { const keep = [anchor, cur]; anchor = [c1, r1]; cur = [c2, r1]; fillTo('down', r2); [anchor, cur] = keep; changed(); }
   if (dir === 'right' && c2 > c1) { const keep = [anchor, cur]; anchor = [c1, r1]; cur = [c1, r2]; fillTo('right', c2); [anchor, cur] = keep; changed(); }
 }
@@ -502,7 +513,7 @@ wrap.addEventListener('keydown', e => {
   if (editing || document.querySelector('dialog[open]')) return;
   const ctrl = e.ctrlKey || e.metaKey, k = e.key;
   const arrows = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] };
-  if (selChart && (k === 'Delete' || k === 'Backspace')) { e.preventDefault(); snapshot(); S().charts = S().charts.filter(c => c !== selChart); selChart = null; return changed(); }
+  if (selChart && (k === 'Delete' || k === 'Backspace')) { e.preventDefault(); noRec('Chart'); snapshot(); S().charts = S().charts.filter(c => c !== selChart); selChart = null; return changed(); }
   if (arrows[k]) { e.preventDefault(); return ctrl ? jump(...arrows[k], e.shiftKey) : move(...arrows[k], e.shiftKey); }
   if (k === 'PageDown' || k === 'PageUp') { e.preventDefault(); return move(0, (k === 'PageDown' ? 1 : -1) * Math.floor(wrap.clientHeight / 22), e.shiftKey); }
   if (k === 'Home') { e.preventDefault(); cur = ctrl ? [1, 1] : [1, cur[1]]; if (!e.shiftKey) anchor = [...cur]; scrollToCell(...cur); return renderSelection(); }
@@ -515,7 +526,7 @@ wrap.addEventListener('keydown', e => {
   if (ctrl && k === ' ') { e.preventDefault(); anchor = [cur[0], 1]; cur = [cur[0], ROWS]; return renderSelection(); }
   if (e.altKey && k === '=') { e.preventDefault(); return autoSum('SUM'); }
   if (ctrl) {
-    const map = { z: () => restore(undoStack, redoStack), y: () => restore(redoStack, undoStack), b: () => toggleFmt('b'), i: () => toggleFmt('i'), u: () => toggleFmt('u'), a: () => { anchor = [1, 1]; cur = [COLS, ROWS]; renderSelection(); }, d: () => fillDir('down'), r: () => fillDir('right'), f: () => findReplace(false), h: () => findReplace(true), s: () => save('xlsx'), p: printSheet, o: openBook, 1: formatCellsDialog, ';': () => { snapshot(); setCell(id(...cur), Formula.fmtDate(Math.floor(Formula.toSerial(new Date())))); changed(); }, '5': () => toggleFmt('s') };
+    const map = { z: () => restore(undoStack, redoStack), y: () => restore(redoStack, undoStack), b: () => toggleFmt('b'), i: () => toggleFmt('i'), u: () => toggleFmt('u'), a: () => { anchor = [1, 1]; cur = [COLS, ROWS]; renderSelection(); }, d: () => fillDir('down'), r: () => fillDir('right'), f: () => findReplace(false), h: () => findReplace(true), s: () => save('xlsx'), p: printSheet, o: openBook, 1: formatCellsDialog, ';': () => { const v = Formula.fmtDate(Math.floor(Formula.toSerial(new Date()))); rec({ op: 'type', raw: v }); snapshot(); setCell(id(...cur), v); changed(); }, '5': () => toggleFmt('s') };
     const fn = map[k.toLowerCase()];
     if (fn) { e.preventDefault(); fn(); }
     return;
@@ -528,7 +539,7 @@ fx.addEventListener('keydown', e => {
   if (e.key === 'Enter') {
     e.preventDefault();
     const k = id(...cur), v = editing ? editing.input.value : fx.value;
-    if (editing) { goHome(); commit(v); } else if ((S().cells[k] ?? '') !== v) { snapshot(); setCell(k, v); changed(); }
+    if (editing) { goHome(); commit(v); } else { rec({ op: 'type', raw: v }, k); if ((S().cells[k] ?? '') !== v) { snapshot(); setCell(k, v); changed(); } }
     wrap.focus(); move(0, 1);
   }
   if (e.key === 'Tab' && editing) { e.preventDefault(); goHome(); commit(editing.input.value); move(e.shiftKey ? -1 : 1, 0); }
@@ -546,6 +557,7 @@ addr.addEventListener('keydown', e => {
 /* ---------- clipboard ---------- */
 let clip = null; // { text, ref, sheet, raws, fmts, cut }
 function doCopy(cut) {
+  rec({ op: 'copy', cut });
   const [c1, r1, c2, r2] = selRange(), sh = S(), raws = [], fmts = [], lines = [];
   for (let r = r1; r <= r2; r++) {
     const rr = [], ff = [], vv = [];
@@ -559,7 +571,7 @@ function doCopy(cut) {
 }
 function pasteInternal(valuesOnly) {
   if (!clip) return say('Paste', 'Copy some cells first (Ctrl+C), or press Ctrl+V to paste from another app.');
-  snapshot();
+  rec({ op: 'paste', values: !!valuesOnly }); snapshot();
   const [c0, r0] = selRange(), sh = S(), src = book.sheets[clip.sheet], h = clip.raws.length, w = clip.raws[0].length;
   const tmpEngine = bookEngine.forSheet(() => src.name);
   clip.raws.forEach((row, dr) => row.forEach((raw, dc) => {
@@ -577,7 +589,7 @@ function pasteInternal(valuesOnly) {
     clip = null;
   }
   anchor = [c0, r0]; cur = [Math.min(COLS, c0 + w - 1), Math.min(ROWS, r0 + h - 1)];
-  changed();
+  changed(); recSettle();
 }
 document.addEventListener('copy', e => { if (editing || document.activeElement !== wrap) return; e.clipboardData.setData('text/plain', doCopy(false)); e.preventDefault(); });
 document.addEventListener('cut', e => { if (editing || document.activeElement !== wrap) return; e.clipboardData.setData('text/plain', doCopy(true)); e.preventDefault(); });
@@ -586,15 +598,20 @@ document.addEventListener('paste', e => {
   e.preventDefault();
   const text = e.clipboardData.getData('text/plain').replace(/\r\n/g, '\n');
   if (clip && text.replace(/\n$/, '') === clip.text) return pasteInternal(false);
-  snapshot();
-  const [c0, r0] = selRange();
-  text.replace(/\n$/, '').split('\n').forEach((line, dr) => line.split('\t').forEach((v, dc) => { if (c0 + dc <= COLS && r0 + dr <= ROWS) setCell(id(c0 + dc, r0 + dr), v); }));
-  changed();
+  pasteRows(text.replace(/\n$/, '').split('\n').map(line => line.split('\t')));
 });
+// Text from outside Desk, as rows of cell values: a macro step keeps the rows, so tabs and newlines inside cells survive.
+function pasteRows(rows) {
+  const [c0, r0] = selRange();
+  rows = rows.slice(0, ROWS - r0 + 1).map(row => row.slice(0, COLS - c0 + 1));
+  rec({ op: 'pasteText', rows }); snapshot();
+  rows.forEach((row, dr) => row.forEach((v, dc) => setCell(id(c0 + dc, r0 + dr), v)));
+  changed();
+}
 
 /* ---------- formatting ---------- */
 function setFmt(key, val) {
-  snapshot();
+  rec({ op: 'fmt', key, val }); snapshot();
   forSel(k => {
     const f = { ...S().fmt[k] };
     if (val === undefined || val === null || val === '' || val === false) delete f[key]; else f[key] = val;
@@ -603,10 +620,10 @@ function setFmt(key, val) {
   changed();
 }
 function toggleFmt(key) { setFmt(key, !(S().fmt[id(...cur)] || {})[key]); }
-function setNumFmt(n, extra = {}) { snapshot(); forSel(k => { const f = { ...S().fmt[k], n, ...extra }; if (!n) delete f.n; S().fmt[k] = f; }); changed(); }
-function bumpDec(d) { snapshot(); forSel(k => { const f = { ...S().fmt[k] }; const shown = engine.display(k); const curDec = f.dec ?? (f.n === 'pct' ? 0 : ['number', 'currency', 'accounting'].includes(f.n) ? 2 : (shown.split('.')[1] || '').length); f.dec = Math.max(0, Math.min(10, curDec + d)); S().fmt[k] = f; }); changed(); }
+function setNumFmt(n, extra = {}) { rec({ op: 'numfmt', n, ...(Object.keys(extra).length ? { extra } : {}) }); snapshot(); forSel(k => { const f = { ...S().fmt[k], n, ...extra }; if (!n) delete f.n; S().fmt[k] = f; }); changed(); }
+function bumpDec(d) { rec({ op: 'decimals', d }); snapshot(); forSel(k => { const f = { ...S().fmt[k] }; const shown = engine.display(k); const curDec = f.dec ?? (f.n === 'pct' ? 0 : ['number', 'currency', 'accounting'].includes(f.n) ? 2 : (shown.split('.')[1] || '').length); f.dec = Math.max(0, Math.min(10, curDec + d)); S().fmt[k] = f; }); changed(); }
 function borders(kind) {
-  snapshot();
+  rec({ op: 'borders', kind }); snapshot();
   const [c1, r1, c2, r2] = selRange();
   forSel((k, c, r) => {
     const f = { ...S().fmt[k] };
@@ -621,31 +638,33 @@ function borders(kind) {
   changed();
 }
 function clearSel(what) {
-  snapshot();
+  rec({ op: 'clear', what }); snapshot();
   forSel(k => { if (what !== 'formats') { delete S().cells[k]; } if (what !== 'contents') delete S().fmt[k]; if (what === 'all') delete S().notes[k]; });
   if (what === 'all' || what === 'formats') S().merges = S().merges.filter(m => !rangesOverlap(m, selRef()));
   changed();
 }
 const rangesOverlap = (a, b) => { const [a1, a2, a3, a4] = rangeBounds(a), [b1, b2, b3, b4] = rangeBounds(b); return a1 <= b3 && a3 >= b1 && a2 <= b4 && a4 >= b2; };
+const contains = (a, b) => { const [a1, a2, a3, a4] = rangeBounds(a), [b1, b2, b3, b4] = rangeBounds(b); return a1 <= b1 && a2 <= b2 && a3 >= b3 && a4 >= b4; };
 function merge(kind) {
-  const ref = selRef(); snapshot();
-  S().merges = S().merges.filter(m => !rangesOverlap(m, ref));
-  if (kind === 'unmerge') return changed();
-  const [c1, r1, c2, r2] = rangeBounds(ref);
-  if (kind === 'across') for (let r = r1; r <= r2; r++) { if (c2 > c1) S().merges.push(`${id(c1, r)}:${id(c2, r)}`); }
-  else if (c2 > c1 || r2 > r1) S().merges.push(ref);
+  const ref = selRef(), [c1, r1, c2, r2] = rangeBounds(ref);
+  const made = kind === 'unmerge' ? [] : kind === 'across' ? (c2 > c1 ? Array.from({ length: r2 - r1 + 1 }, (_, i) => `${id(c1, r1 + i)}:${id(c2, r1 + i)}`) : []) : c2 > c1 || r2 > r1 ? [ref] : [];
+  // A merge that would cut through an existing merged area is refused, so no merge is lost by surprise.
+  if (kind !== 'unmerge' && S().merges.some(m => rangesOverlap(m, ref) && !made.some(n => contains(n, m)))) return say('Merge', 'These cells would split a merged area. Unmerge it first.');
+  rec({ op: 'merge', kind }); snapshot();
+  S().merges = S().merges.filter(m => !rangesOverlap(m, ref)).concat(made);
   if (kind === 'center') { const f = { ...S().fmt[id(c1, r1)], al: 'center' }; S().fmt[id(c1, r1)] = f; }
   changed();
 }
 let painterFmt = null;
 function startPainter() { painterFmt = { ...(S().fmt[id(...cur)] || {}) }; $('mode').textContent = 'Click or drag over cells to paste formatting'; }
-function applyPainter() { const f = painterFmt; painterFmt = null; $('mode').textContent = 'Ready'; snapshot(); forSel(k => { if (Object.keys(f).length) S().fmt[k] = { ...f }; else delete S().fmt[k]; }); changed(); }
+function applyPainter() { const f = painterFmt; painterFmt = null; $('mode').textContent = 'Ready'; applyFormat(f); }
+function applyFormat(f) { rec({ op: 'setFormat', f }); snapshot(); forSel(k => { if (Object.keys(f).length) S().fmt[k] = { ...f }; else delete S().fmt[k]; }); changed(); }
 const CELLSTYLES = { Normal: {}, Good: { bg: '#c6efce', fg: '#006100' }, Bad: { bg: '#ffc7ce', fg: '#9c0006' }, Neutral: { bg: '#ffeb9c', fg: '#9c5700' }, Input: { bg: '#ffcc99', fg: '#3f3f76', bt: 1, bb: 1, bl: 1, br: 1 }, Note: { bg: '#ffffcc', bt: 1, bb: 1, bl: 1, br: 1 }, Title: { b: true, size: 18, fg: '#44546a' }, 'Heading 1': { b: true, size: 15, fg: '#44546a', bb: 2 }, 'Heading 2': { b: true, size: 13, fg: '#44546a', bb: 1 }, Total: { b: true, bt: 1, bb: 2 }, Accent: { bg: '#4472c4', fg: '#ffffff' } };
-function cellStyle(name) { snapshot(); forSel(k => { const keep = { n: S().fmt[k]?.n, dec: S().fmt[k]?.dec, cur: S().fmt[k]?.cur }; const f = { ...CELLSTYLES[name] }; for (const x in keep) if (keep[x] != null) f[x] = keep[x]; if (Object.keys(f).length) S().fmt[k] = f; else delete S().fmt[k]; }); changed(); }
+function cellStyle(name) { rec({ op: 'cellStyle', name }); snapshot(); forSel(k => { const keep = { n: S().fmt[k]?.n, dec: S().fmt[k]?.dec, cur: S().fmt[k]?.cur }; const f = { ...CELLSTYLES[name] }; for (const x in keep) if (keep[x] != null) f[x] = keep[x]; if (Object.keys(f).length) S().fmt[k] = f; else delete S().fmt[k]; }); changed(); }
 function formatAsTable(color) {
   const [c1, r1, c2, r2] = selRange();
   if (r2 === r1) return say('Format as table', 'Select your data, including the header row, first.');
-  snapshot();
+  rec({ op: 'table', color }); snapshot();
   forSel((k, c, r) => { const f = { ...S().fmt[k] }; if (r === r1) Object.assign(f, { b: true, bg: color, fg: '#ffffff' }); else { f.bg = (r - r1) % 2 ? lighten(color) : '#ffffff'; delete f.fg; } f.bb = r === r2 ? 1 : f.bb; S().fmt[k] = f; });
   S().filter = { range: selRef(), hide: {} };
   changed();
@@ -668,9 +687,9 @@ async function formatCellsDialog() {
     { name: 'bg', label: 'Fill color', type: 'color', value: f.bg || '#ffffff' },
   ], { ok: 'Apply' });
   if (!r) return;
-  snapshot();
+  noRec('Format cells'); snapshot();
   forSel(k => {
-    const g = { ...S().fmt[k], n: r.n || undefined, dec: r.dec === '' ? undefined : +r.dec, cur: r.cur, comma: r.comma ? undefined : false, font: r.font || undefined, size: +r.size === 11 ? undefined : +r.size, al: r.al || undefined, va: r.va || undefined, wrap: r.wrap || undefined, fg: r.fg === '#000000' ? undefined : r.fg, bg: r.bg === '#ffffff' ? undefined : r.bg };
+    const g = { ...S().fmt[k], n: r.n || undefined, dec: r.dec === '' ? undefined : Math.min(30, Math.max(0, +r.dec || 0)), cur: r.cur, comma: r.comma ? undefined : false, font: r.font || undefined, size: +r.size === 11 ? undefined : +r.size, al: r.al || undefined, va: r.va || undefined, wrap: r.wrap || undefined, fg: r.fg === '#000000' ? undefined : r.fg, bg: r.bg === '#ffffff' ? undefined : r.bg };
     Object.keys(g).forEach(x => g[x] === undefined && delete g[x]);
     if (!g.n) { delete g.cur; delete g.comma; }
     S().fmt[k] = g;
@@ -694,7 +713,7 @@ function insertRC(axis, sign) {
   const [c1, r1, c2, r2] = selRange();
   const at = axis === 'row' ? r1 : c1, count = axis === 'row' ? r2 - r1 + 1 : c2 - c1 + 1;
   const n = sign * (count === (axis === 'row' ? ROWS : COLS) ? 1 : count);
-  snapshot();
+  rec({ op: 'insert', axis, sign }); snapshot();
   const sh = S();
   sh.cells = moveKeys(sh.cells, axis, at, n);
   for (const o of book.sheets) for (const k in o.cells) if (o.cells[k].startsWith('=')) o.cells[k] = Formula.insertShift(o.cells[k], axis, at, n, o.name, sh.name);
@@ -743,7 +762,7 @@ function sortSel(asc) {
   if (r1 === r2) return say('Sort', 'Select the data to sort, or click a cell inside it.');
   if (looksHeader(c1, c2, r1)) r1++;
   if (isTotalsRow(c1, c2, r2)) r2--;
-  snapshot(); sortRows(c1, r1, c2, r2, Math.min(Math.max(cur[0], c1), c2), asc); changed();
+  rec({ op: 'sort', asc }); snapshot(); sortRows(c1, r1, c2, r2, Math.min(Math.max(cur[0], c1), c2), asc); changed();
 }
 async function customSort() {
   let [c1, r1, c2, r2] = dataRegion();
@@ -751,11 +770,17 @@ async function customSort() {
   const hdr = looksHeader(c1, c2, r1);
   const cols = Array.from({ length: c2 - c1 + 1 }, (_, i) => [String(c1 + i), hdr ? `${S().cells[id(c1 + i, r1)]} (column ${colName(c1 + i)})` : `Column ${colName(c1 + i)}`]);
   const r = await ask('Sort', [{ name: 'col', label: 'Sort by', type: 'select', options: cols }, { name: 'order', label: 'Order', type: 'select', options: [['1', 'A → Z / smallest to largest'], ['0', 'Z → A / largest to smallest']] }, { name: 'hdr', label: 'My data has headers', type: 'checkbox', value: hdr }, { name: 'then', label: 'Then by (optional)', type: 'select', options: [['', '—'], ...cols] }]);
-  if (!r) return;
-  snapshot();
-  const start = r.hdr ? r1 + 1 : r1;
-  if (r.then) sortRows(c1, start, c2, r2, +r.then, r.order === '1');
-  sortRows(c1, start, c2, r2, +r.col, r.order === '1'); // stable sort keeps the "then by" order within ties
+  if (r) applyCustomSort({ col: +r.col - c1, asc: r.order === '1', hdr: r.hdr, then: r.then ? +r.then - c1 : null });
+}
+// col and then are offsets from the data's first column, so a macro step sorts the same way wherever it runs.
+function applyCustomSort({ col, asc, hdr, then }) {
+  let [c1, r1, c2, r2] = dataRegion();
+  if (isTotalsRow(c1, c2, r2)) r2--;
+  if (Math.max(col, then ?? 0) > c2 - c1) return say('Sort', 'The data has fewer columns than this sort uses.');
+  rec({ op: 'customSort', col, asc, hdr, then }); snapshot();
+  const start = hdr ? r1 + 1 : r1;
+  if (then != null) sortRows(c1, start, c2, r2, c1 + then, asc);
+  sortRows(c1, start, c2, r2, c1 + col, asc); // stable sort keeps the "then by" order within ties
   changed();
 }
 // Insert > Summarize (pivot): live SUMIFS/COUNTIFS/AVERAGEIFS summary of the table, on a new sheet.
@@ -771,6 +796,7 @@ async function summarize(opts) {
     if (!r) return;
     opts = { rows: +r.rows, cols: r.cols ? +r.cols : null, values: +r.val, how: r.how };
   }
+  noRec('Summarize');
   const { rows, cols, values, how } = opts;
   const labels = i => [...new Map(colVals(i).filter(v => v !== '' && v != null).reverse().map(v => [String(v).toLowerCase(), v])).values()].sort((a, b) => (typeof a === 'number') !== (typeof b === 'number') ? (typeof a === 'number' ? -1 : 1) : typeof a === 'number' ? a - b : String(a).localeCompare(String(b), undefined, { sensitivity: 'base' }));
   const rl = labels(rows), cl = cols ? labels(cols) : [];
@@ -798,7 +824,7 @@ async function summarize(opts) {
   changed();
 }
 function toggleFilter() {
-  snapshot();
+  rec({ op: 'filter' }); snapshot();
   if (S().filter) { S().filter = null; return changed(); }
   const [c1, r1, c2, r2] = dataRegion();
   S().filter = { range: `${id(c1, r1)}:${id(c2, r2)}`, hide: {} };
@@ -818,28 +844,32 @@ async function filterMenu(c) {
   const hidden = f.hide[c] || [];
   const r = await ask(`Filter: ${S().cells[id(c, r1)] || 'column ' + colName(c)}`, [{ name: 'sort', label: 'Sort', type: 'select', options: [['', '—'], ['asc', 'Sort A → Z'], ['desc', 'Sort Z → A']] }, ...vals.map((v, i) => ({ name: 'v' + i, label: v === '' ? '(Blanks)' : v, type: 'checkbox', value: !hidden.includes(v) }))], { ok: 'Apply' });
   if (!r) return;
-  snapshot();
+  noRec('Choosing filter values'); snapshot();
   f.hide[c] = vals.filter((v, i) => !r['v' + i]);
   if (r.sort) { const [c1, , c2] = rangeBounds(f.range); sortRows(c1, r1 + 1, c2, r2, c, r.sort === 'asc'); }
   changed();
 }
-function removeDuplicates() {
+function clearFilter() { if (S().filter) { rec({ op: 'filterClear' }); snapshot(); S().filter.hide = {}; changed(); } }
+function removeDuplicates() { const [gone, left] = dedupe(); say('Remove duplicates', `${gone} duplicate row(s) removed; ${left} unique row(s) remain.`); }
+function dedupe() {
   let [c1, r1, c2, r2] = dataRegion();
   const hdr = looksHeader(c1, c2, r1); if (hdr) r1++;
-  snapshot();
+  rec({ op: 'dedupe' }); snapshot();
   const sh = S(), seen = new Set(), keep = [];
   for (let r = r1; r <= r2; r++) { const key = Array.from({ length: c2 - c1 + 1 }, (_, i) => String(valOf(id(c1 + i, r)) ?? '')).join('\u0001'); if (!seen.has(key)) { seen.add(key); keep.push(Array.from({ length: c2 - c1 + 1 }, (_, i) => [sh.cells[id(c1 + i, r)], sh.fmt[id(c1 + i, r)]])); } }
   for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) { delete sh.cells[id(c, r)]; delete sh.fmt[id(c, r)]; }
   keep.forEach((row, i) => row.forEach(([v, f], j) => { const k = id(c1 + j, r1 + i); if (v != null) sh.cells[k] = v; if (f) sh.fmt[k] = f; }));
   changed();
-  say('Remove duplicates', `${r2 - r1 + 1 - keep.length} duplicate row(s) removed; ${keep.length} unique row(s) remain.`);
+  return [r2 - r1 + 1 - keep.length, keep.length];
 }
 async function textToColumns() {
   const r = await ask('Text to columns', [{ name: 'sep', label: 'Split at', type: 'select', options: [[',', 'Comma'], [';', 'Semicolon'], ['\t', 'Tab'], [' ', 'Space'], ['|', 'Pipe |'], ['-', 'Dash -']] }]);
-  if (!r) return;
-  snapshot();
+  if (r) splitText(r.sep);
+}
+function splitText(sep) {
+  rec({ op: 'textToColumns', sep }); snapshot();
   const [c1, r1, , r2] = selRange();
-  for (let row = r1; row <= r2; row++) { const v = S().cells[id(c1, row)]; if (!v || v.startsWith('=')) continue; v.split(r.sep).forEach((part, i) => c1 + i <= COLS && setCell(id(c1 + i, row), part.trim())); }
+  for (let row = r1; row <= r2; row++) { const v = S().cells[id(c1, row)]; if (!v || v.startsWith('=')) continue; v.split(sep).forEach((part, i) => c1 + i <= COLS && setCell(id(c1 + i, row), part.trim())); }
   changed();
 }
 async function dataValidation() {
@@ -859,12 +889,16 @@ async function findReplace(replace) {
     if (!next) return say('Find', `"${r.f}" was not found.`);
     selectRange(next); return;
   }
-  snapshot();
+  say('Replace', `Made ${replaceAll({ find: r.f, replace: r.r, mc: r.mc, whole: r.whole })} replacement(s).`);
+}
+function replaceAll({ find, replace, mc = false, whole = false }) {
+  rec({ op: 'replaceAll', find, replace, mc, whole }); snapshot();
+  const norm = s => (mc ? s : s.toLowerCase()), needle = norm(find);
   let n = 0;
-  const re = new RegExp(r.f.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), r.mc ? 'g' : 'gi');
-  for (const k of keys) { const v = S().cells[k]; if (r.whole ? norm(v) === needle : re.test(v)) { re.lastIndex = 0; S().cells[k] = r.whole ? r.r : v.replace(re, () => (n++, r.r)); if (r.whole) n++; } re.lastIndex = 0; }
+  const re = new RegExp(find.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), mc ? 'g' : 'gi');
+  for (const k of Object.keys(S().cells)) { const v = S().cells[k]; if (whole ? norm(v) === needle : re.test(v)) { re.lastIndex = 0; S().cells[k] = whole ? replace : v.replace(re, () => (n++, replace)); if (whole) n++; } re.lastIndex = 0; }
   changed();
-  say('Replace', `Made ${n} replacement(s).`);
+  return n;
 }
 
 /* ---------- functions ---------- */
@@ -885,17 +919,18 @@ async function insertFnDialog() {
 }
 function autoSum(fn) {
   const [c1, r1, c2, r2] = selRange();
-  snapshot();
   if (r2 > r1 || c2 > c1) { // selection: put totals under each column
+    rec({ op: 'autosum', fn }); snapshot();
     for (let c = c1; c <= c2; c++) setCell(id(c, r2 + 1), `=${fn}(${id(c, r1)}:${id(c, r2)})`);
     return changed();
   }
   const [c, r] = cur;
   let top = r - 1; while (top >= 1 && S().cells[id(c, top)] && !isNaN(engine.display(id(c, top)))) top--;
   let left = c - 1; while (left >= 1 && S().cells[id(left, r)] && !isNaN(engine.display(id(left, r)))) left--;
+  if (top === r - 1 && left === c - 1) return running ? say('AutoSum', 'There are no numbers next to the cell to add up.') : startEdit(`=${fn}(`);
+  rec({ op: 'autosum', fn }); snapshot();
   if (top < r - 1) setCell(id(c, r), `=${fn}(${id(c, top + 1)}:${id(c, r - 1)})`);
-  else if (left < c - 1) setCell(id(c, r), `=${fn}(${id(left + 1, r)}:${id(c - 1, r)})`);
-  else { undoStack.pop(); return startEdit(`=${fn}(`); }
+  else setCell(id(c, r), `=${fn}(${id(left + 1, r)}:${id(c - 1, r)})`);
   changed();
 }
 
@@ -904,7 +939,7 @@ async function editNote() {
   const k = id(...cur);
   const r = await ask(`Note for ${k}`, [{ name: 'n', label: 'Note (leave empty to delete)', type: 'textarea', value: S().notes[k] || '' }]);
   if (!r) return;
-  snapshot(); if (r.n.trim()) S().notes[k] = r.n; else delete S().notes[k]; changed();
+  noRec('Notes'); snapshot(); if (r.n.trim()) S().notes[k] = r.n; else delete S().notes[k]; changed();
 }
 
 /* ---------- conditional formatting ---------- */
@@ -917,9 +952,9 @@ async function addCond(type) {
     if (!r) return; v1 = r.v0 ?? ''; v2 = r.v1 ?? ''; style = r.style;
   }
   const [bg, fg] = ['bars', 'scale'].includes(type) ? [] : style.split('|');
-  snapshot(); S().cond.push({ range: selRef(), type, v1, v2, bg: bg || undefined, fg: fg || undefined }); changed();
+  noRec('Conditional formatting'); snapshot(); S().cond.push({ range: selRef(), type, v1, v2, bg: bg || undefined, fg: fg || undefined }); changed();
 }
-function clearCond(all) { snapshot(); S().cond = all ? [] : S().cond.filter(c => !rangesOverlap(c.range, selRef())); changed(); }
+function clearCond(all) { noRec('Conditional formatting'); snapshot(); S().cond = all ? [] : S().cond.filter(c => !rangesOverlap(c.range, selRef())); changed(); }
 
 /* ---------- charts ---------- */
 let selChart = null;
@@ -952,7 +987,7 @@ function renderCharts() {
       const resize = e.target.classList.contains('rz'), sx = e.clientX, sy = e.clientY, o = { ...ch }, z = book.view.zoom / 100;
       let movedAny = false;
       const mv = ev => {
-        if (!movedAny) { snapshot(); movedAny = true; }
+        if (!movedAny) { noRec('Chart'); snapshot(); movedAny = true; }
         if (resize) { ch.w = Math.max(200, o.w + (ev.clientX - sx) / z); ch.h = Math.max(140, o.h + (ev.clientY - sy) / z); div.style.width = ch.w + 'px'; div.style.height = ch.h + 'px'; }
         else { ch.x = Math.max(44, o.x + (ev.clientX - sx) / z); ch.y = Math.max(22, o.y + (ev.clientY - sy) / z); div.style.left = ch.x + 'px'; div.style.top = ch.y + 'px'; }
       };
@@ -966,6 +1001,7 @@ function renderCharts() {
 wrap.addEventListener('mousedown', e => { if (selChart && !e.target.closest('.chart')) { selChart = null; $('charts').querySelectorAll('.chart.sel').forEach(c => c.classList.remove('sel')); } }, true);
 const CHART_TYPES = [['col', 'Column'], ['stacked', 'Stacked column'], ['bar', 'Bar'], ['line', 'Line'], ['area', 'Area'], ['scatter', 'Scatter (points)'], ['pie', 'Pie'], ['doughnut', 'Doughnut']];
 function addChart(type) {
+  noRec('Chart');
   let [c1, r1, c2, r2] = dataRegion();
   if (c1 === c2 && r1 === r2) return say('Insert chart', 'Select the data to chart first (with headers if you have them).');
   const bx = boxOf(c1, r1, c2, r2);
@@ -977,7 +1013,7 @@ async function editChart(ch) {
   const r = await ask('Chart', [{ name: 'title', label: 'Title', value: ch.title }, { name: 'type', label: 'Chart type', type: 'select', options: CHART_TYPES, value: ch.type }, { name: 'range', label: 'Data range', value: ch.range }], { ok: 'Apply' });
   if (!r) return;
   if (!/^[A-Z]{1,2}\d+:[A-Z]{1,2}\d+$/i.test(r.range)) return say('Chart', 'The data range should look like A1:C10.');
-  snapshot(); Object.assign(ch, { title: r.title, type: r.type, range: r.range.toUpperCase() }); changed();
+  noRec('Chart'); snapshot(); Object.assign(ch, { title: r.title, type: r.type, range: r.range.toUpperCase() }); changed();
 }
 
 /* ---------- sheets ---------- */
@@ -997,9 +1033,11 @@ $('tabs').addEventListener('mousedown', e => {
 });
 $('tabs').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
-  if (b.hasAttribute('data-add')) { snapshot(); book.sheets.push(blankSheet(uniqueName('Sheet', n => n, book.sheets.length + 1))); useSheet(book.sheets.length - 1); changed(); }
+  if (editing && editing.home === book.active) commit(editing.input.value); // the editor's blur commit may not have run yet
+  if (b.hasAttribute('data-add')) addSheet();
   else if (+b.dataset.i !== book.active) { selChart = null; useSheet(+b.dataset.i); }
 });
+function addSheet() { rec({ op: 'addSheet' }); snapshot(); book.sheets.push(blankSheet(uniqueName('Sheet', n => n, book.sheets.length + 1))); useSheet(book.sheets.length - 1); changed(); recSettle(); }
 // First base+suffix(k), k counting up from `from`, that no sheet has (any case) and fits Excel's 31 characters.
 function uniqueName(base, suffix, from) {
   const taken = new Set(book.sheets.map(s => s.name.toLowerCase()));
@@ -1011,14 +1049,14 @@ function applyRename(i, raw) {
   if (!name) return 'A sheet needs a name.';
   if (/[\[\]:*?\/\\]/.test(name)) return 'A sheet name cannot contain [ ] : * ? / \\';
   if (book.sheets.some((s, j) => j !== i && s.name.toLowerCase() === name.toLowerCase())) return 'Another sheet already has that name.';
-  snapshot();
+  noRec('Renaming a sheet'); snapshot();
   const old = book.sheets[i].name;
   for (const s of book.sheets) for (const k in s.cells) if (s.cells[k].startsWith('=')) s.cells[k] = Formula.renameSheetRefs(s.cells[k], old, name);
   book.sheets[i].name = name; renderTabs(); changed();
   return null;
 }
 function deleteSheetAt(i) {
-  snapshot();
+  noRec('Deleting a sheet'); snapshot();
   const [gone] = book.sheets.splice(i, 1);
   for (const s of book.sheets) for (const k in s.cells) if (s.cells[k].startsWith('=')) s.cells[k] = Formula.deleteSheetRefs(s.cells[k], gone.name);
   useSheet(Math.min(i, book.sheets.length - 1)); changed();
@@ -1030,7 +1068,7 @@ $('tabs').addEventListener('contextmenu', e => {
   e.preventDefault(); finishAway();
   const i = +b.dataset.i;
   const a = { getBoundingClientRect: () => ({ left: e.clientX, bottom: e.clientY - 150 }), classList: { contains: () => false, add() {} } };
-  openMenu(a, [['Rename', () => renameSheet(i)], ['Duplicate', () => { snapshot(); const c = JSON.parse(JSON.stringify(book.sheets[i])); c.name = uniqueName(c.name, n => ` (${n})`, 2); book.sheets.splice(i + 1, 0, c); useSheet(i + 1); changed(); }], ['Move left', () => { if (i) { snapshot(); [book.sheets[i - 1], book.sheets[i]] = [book.sheets[i], book.sheets[i - 1]]; useSheet(i - 1); changed(); } }], ['Move right', () => { if (i < book.sheets.length - 1) { snapshot(); [book.sheets[i + 1], book.sheets[i]] = [book.sheets[i], book.sheets[i + 1]]; useSheet(i + 1); changed(); } }], '-', ['Delete', async () => { if (book.sheets.length === 1) return say('Delete sheet', 'A workbook needs at least one sheet.'); if (await confirmBox('Delete sheet', `Delete "${book.sheets[i].name}"? You can undo with Ctrl+Z.`, 'Delete')) deleteSheetAt(i); }]]);
+  openMenu(a, [['Rename', () => renameSheet(i)], ['Duplicate', () => { noRec('Copying a sheet'); snapshot(); const c = JSON.parse(JSON.stringify(book.sheets[i])); c.name = uniqueName(c.name, n => ` (${n})`, 2); book.sheets.splice(i + 1, 0, c); useSheet(i + 1); changed(); }], ['Move left', () => { if (i) { noRec('Moving a sheet'); snapshot(); [book.sheets[i - 1], book.sheets[i]] = [book.sheets[i], book.sheets[i - 1]]; useSheet(i - 1); changed(); } }], ['Move right', () => { if (i < book.sheets.length - 1) { noRec('Moving a sheet'); snapshot(); [book.sheets[i + 1], book.sheets[i]] = [book.sheets[i], book.sheets[i + 1]]; useSheet(i + 1); changed(); } }], '-', ['Delete', async () => { if (book.sheets.length === 1) return say('Delete sheet', 'A workbook needs at least one sheet.'); if (await confirmBox('Delete sheet', `Delete "${book.sheets[i].name}"? You can undo with Ctrl+Z.`, 'Delete')) deleteSheetAt(i); }]]);
 });
 
 /* ---------- files ---------- */
@@ -1155,7 +1193,7 @@ async function openBuffer(name, buffer) {
         if (n) say('Open', `${n} chart${n > 1 ? 's were' : ' was'} not opened: ${[...new Set(r.skipped)].join('; ')}.`);
       }
     }
-    snapshot();
+    noRec('Opening a file'); snapshot();
     book = { ...blankBook(), name: baseName(f.name), sheets };
     docname.value = book.name; selChart = null; useSheet(0); changed();
   } catch (err) { say('Open', 'Could not open the file: ' + err.message); }
@@ -1163,7 +1201,7 @@ async function openBuffer(name, buffer) {
 async function newBook() {
   finishAway();
   if (book.sheets.some(s => Object.keys(s.cells).length) && !(await confirmBox('New workbook', 'Start a new workbook? Anything you have not saved to a file will be replaced (you can still undo).', 'New workbook'))) return;
-  snapshot(); book = blankBook(); docname.value = book.name; selChart = null; useSheet(0); changed();
+  noRec('New workbook'); snapshot(); book = blankBook(); docname.value = book.name; selChart = null; useSheet(0); changed();
 }
 function printSheet() {
   const sh = S(), [mc, mr] = usedRange(sh);
@@ -1178,11 +1216,172 @@ function printSheet() {
   window.print();
 }
 
+/* ---------- macros: recorder, runner, Manage macros ---------- */
+// Recordable handlers call rec(step) next to their snapshot(); the runner replays steps through the same handlers.
+const selKey = () => { const a = id(...anchor), c = id(...cur); return a === c ? c : a + ':' + c; }; // anchor first, so the active cell survives replay
+function note(text) { const n = $('note'); n.textContent = text; clearTimeout(noteTimer); noteTimer = setTimeout(() => (n.textContent = ''), 5000); }
+const noRec = action => { if (recording) note(`${action} isn't recorded in macros`); };
+function recPush(step) {
+  if (recording.steps.length < Macros.MAX_STEPS) return recording.steps.push(step);
+  note(`A macro can hold ${Macros.MAX_STEPS.toLocaleString('en')} steps. Stop recording to save it.`);
+}
+// Records a sheet switch and the selection the next step needs, merging consecutive selections into the last one.
+function recSync(at = selKey()) {
+  if (S().name !== recAt.sheet) { recPush({ op: 'sheet', name: S().name }); recAt.sheet = S().name; recAt.sel = 'A1'; } // useSheet selects A1
+  if (at === recAt.sel) return;
+  const last = recording.steps.at(-1);
+  if (last?.op === 'select') last.ref = at; else recPush({ op: 'select', ref: at });
+  recAt.sel = at;
+}
+function rec(step, at) {
+  if (!recording) return;
+  const v = Macros.validateMacro({ name: 'step', steps: [step] }); // a step that would not load again is not kept
+  if (!v.ok) return note(`${Macros.describe(step)} isn't recorded in macros`);
+  recSync(at); recPush(v.macro.steps[0]);
+}
+const recSettle = () => { if (recording) { recAt.sheet = S().name; recAt.sel = selKey(); } }; // after a step that moves the selection itself
+const finishEdit = () => { finishAway(); if (editing) commit(editing.input.value); };
+function showRec() {
+  $('recBar').hidden = !recording;
+  $('recName').textContent = recording ? 'Recording ' + recording.name : '';
+  if (document.querySelector('#ribbon .rtabs button.on')?.textContent === 'View') ribbon.show('View');
+}
+const macroNameError = (name, except) => !name ? 'Type a name for the macro.' : name.length > Macros.MAX_NAME ? `A macro name can be up to ${Macros.MAX_NAME} characters.`
+  : book.macros.some(m => m !== except && m.name.toLowerCase() === name.toLowerCase()) ? 'Another macro already has that name.' : '';
+function startRecording(name, relative) {
+  finishEdit();
+  recording = { name, relative, origin: id(...cur), steps: [] };
+  // An absolute macro names its first selection; a relative one starts from wherever it is run.
+  recAt = { sheet: S().name, sel: relative ? selKey() : null, start: selKey() };
+  showRec();
+}
+function stopRecording() {
+  if (!recording) return;
+  finishEdit(); // a value still being typed is recorded once, here
+  if (recording.steps.length || selKey() !== recAt.start || S().name !== recAt.sheet) recSync();
+  const m = recording; recording = recAt = null; showRec();
+  if (!m.steps.length) return say('Record macro', 'Nothing was recorded.');
+  for (let k = 2, base = m.name.slice(0, Macros.MAX_NAME - 4); macroNameError(m.name); k++) m.name = base + ' ' + k; // renamed into a clash while recording
+  book.macros.push(m); changed();
+}
+async function recordMacro() {
+  if (recording) return stopRecording();
+  if (book.macros.length >= Macros.MAX_MACROS) return say('Record macro', `A workbook can hold ${Macros.MAX_MACROS} macros. Delete one in Manage macros first.`);
+  let n = 1; while (book.macros.some(m => m.name.toLowerCase() === 'macro' + n)) n++;
+  let name = 'Macro' + n, rel = false, message = '';
+  for (;;) {
+    const r = await ask('Record macro', [{ name: 'n', label: 'Macro name', value: name }, { name: 'rel', label: 'Use relative references', type: 'checkbox', value: rel }], { ok: 'Record', message });
+    if (!r) return;
+    ({ n: name, rel } = r); message = macroNameError(name.trim());
+    if (!message) return startRecording(name.trim(), rel);
+  }
+}
+
+const RUN = {
+  select: s => { const [a, b = a] = s.ref.split(':'); anchor = splitId(a); cur = splitId(b); },
+  sheet: s => { const sh = sheetByName(s.name); if (!sh) throw new Error(`there is no sheet named "${s.name}"`); useSheet(book.sheets.indexOf(sh)); },
+  addSheet: () => addSheet(),
+  type: s => { const k = id(...cur); rec({ op: 'type', raw: s.raw }, k); setCell(k, s.raw); changed(); },
+  clear: s => clearSel(s.what), fill: s => fillDir(s.dir), autosum: s => autoSum(s.fn),
+  fmt: s => setFmt(s.key, s.val), numfmt: s => setNumFmt(s.n, s.extra), decimals: s => bumpDec(s.d),
+  borders: s => borders(s.kind), merge: s => merge(s.kind), cellStyle: s => cellStyle(s.name), table: s => formatAsTable(s.color), setFormat: s => applyFormat(s.f),
+  insert: s => insertRC(s.axis, s.sign), colWidth: s => setColWidth(s.w),
+  sort: s => sortSel(s.asc), customSort: s => applyCustomSort(s), filter: () => toggleFilter(), filterClear: () => clearFilter(), dedupe: () => dedupe(),
+  textToColumns: s => splitText(s.sep), replaceAll: s => replaceAll(s),
+  copy: s => doCopy(s.cut), paste: s => pasteInternal(s.values), pasteText: s => pasteRows(s.rows),
+};
+// One undo step per run. Any throw, handler message or cap rolls the whole run back and names the step.
+async function runMacro(name) {
+  const m = book.macros.find(x => x.name === name);
+  if (!m || running) return { ok: false, error: m ? 'A macro is already running.' : `There is no macro named "${name}".` };
+  finishEdit();
+  const [oc, or] = splitId(m.origin), dc = m.relative ? cur[0] - oc : 0, dr = m.relative ? cur[1] - or : 0;
+  const redo = [...redoStack], sel = [anchor, cur], clipBefore = clip, recLen = recording?.steps.length, recWas = recAt && { ...recAt };
+  const askBefore = window.ask, t0 = performance.now();
+  let i = 0, msg = null, error = null;
+  snapshot(); running = true;
+  window.ask = (title, fields, o = {}) => { msg ??= o.message || title; return Promise.resolve(null); }; // say/confirm/ask during a run fail the step
+  try {
+    for (; i < m.steps.length; i++) {
+      if (i >= Macros.MAX_RUN_STEPS) throw new Error(`the run stopped after ${Macros.MAX_RUN_STEPS.toLocaleString('en')} steps`);
+      if (performance.now() - t0 > Macros.MAX_RUN_MS) throw new Error(`the run stopped after ${Macros.MAX_RUN_MS / 1000} seconds`);
+      const s = Macros.mapStep(m.steps[i], dc, dr, Formula.shiftFormula);
+      if (s.error) throw new Error(s.error);
+      if (!Object.hasOwn(RUN, s.op)) throw new Error('Desk does not know this step');
+      RUN[s.op](s);
+      if (msg) throw new Error(msg);
+    }
+  } catch (e) {
+    error = `Step ${i + 1} of ${m.steps.length} (${Macros.describe(m.steps[i])}) failed: ${e.message}`;
+  } finally { window.ask = askBefore; running = false; }
+  if (!error) { changed(); scrollToCell(...cur); return { ok: true }; }
+  swapBook(undoStack.pop());
+  redoStack.splice(0, redoStack.length, ...redo);
+  useSheet(Math.min(book.active, book.sheets.length - 1)); [anchor, cur] = sel; clip = clipBefore; docname.value = book.name;
+  if (recording) { recording.steps.length = recLen; recAt = recWas; }
+  changed();
+  say('Run macro', error);
+  return { ok: false, error };
+}
+
+function setColWidth(w) { rec({ op: 'colWidth', w }); snapshot(); const [c1, , c2] = selRange(); for (let c = c1; c <= c2; c++) S().colW[c] = Math.max(16, +w || DEFW); changed(); }
+
+// Manage macros: names and steps are set with textContent / new Option, never as markup. Changes autosave and are not undo steps.
+function macroDialog(title, build) {
+  const d = document.createElement('dialog'), f = document.createElement('form'), h = document.createElement('h3'), btns = document.createElement('div');
+  d.className = 'dlg'; d.setAttribute('aria-label', title); f.method = 'dialog'; h.textContent = title; btns.className = 'btns';
+  const button = (text, act, fn) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = text; b.dataset.act = act; b.onclick = fn; btns.appendChild(b); return b; };
+  const list = document.createElement('select'); list.size = 10; list.style.minWidth = '320px';
+  f.append(h, list, btns); d.appendChild(f); document.body.appendChild(d);
+  d.onclose = () => d.remove();
+  build(list, button);
+  button('Close', 'close', () => d.close()).className = 'primary';
+  d.showModal(); list.focus();
+  return d;
+}
+function manageMacros() {
+  const d = macroDialog('Manage macros', (list, button) => {
+    list.setAttribute('aria-label', 'Macros');
+    const pick = () => book.macros.find(m => m.name === list.value);
+    const fill = name => {
+      list.replaceChildren(...book.macros.length ? book.macros.map(m => new Option(m.name, m.name)) : [Object.assign(new Option('No macros yet. Use View › Record macro to make one.'), { disabled: true })]);
+      list.value = name ?? book.macros[0]?.name ?? '';
+    };
+    fill();
+    button('Run', 'run', () => { const m = pick(); if (m) { d.close(); runMacro(m.name); } });
+    button('Rename…', 'rename', async () => {
+      const m = pick(); if (!m) return;
+      for (let message = '', name = m.name; ;) {
+        const r = await ask('Rename macro', [{ name: 'n', label: 'Macro name', value: name }], { ok: 'Rename', message });
+        if (!r) return;
+        name = r.n; message = macroNameError(name.trim(), m);
+        if (!message) { m.name = name.trim(); changed(); return fill(m.name); }
+      }
+    });
+    button('Delete', 'delete', async () => {
+      const m = pick(); if (!m || !(await confirmBox('Delete macro', `Delete the macro "${m.name}"? Undo does not bring it back.`, 'Delete'))) return;
+      book.macros.splice(book.macros.indexOf(m), 1); changed(); fill();
+    });
+    button('Steps…', 'steps', () => { const m = pick(); if (m) macroSteps(m); });
+  });
+}
+function macroSteps(m) {
+  macroDialog('Steps of ' + m.name, (list, button) => {
+    list.setAttribute('aria-label', 'Steps');
+    const fill = i => { list.replaceChildren(...m.steps.map((s, j) => new Option(Macros.describe(s), String(j)))); list.selectedIndex = Math.min(i, m.steps.length - 1); };
+    const move = by => { const i = list.selectedIndex, j = i + by; if (i < 0 || j < 0 || j >= m.steps.length) return; [m.steps[i], m.steps[j]] = [m.steps[j], m.steps[i]]; changed(); fill(j); };
+    fill(0);
+    button('Delete step', 'delstep', () => { const i = list.selectedIndex; if (i < 0) return; m.steps.splice(i, 1); changed(); fill(i); });
+    button('Move up', 'up', () => move(-1));
+    button('Move down', 'down', () => move(1));
+  });
+}
+
 /* ---------- ribbon ---------- */
 const FONTS = ['Calibri', 'Arial', 'Cambria', 'Candara', 'Consolas', 'Courier New', 'Georgia', 'Segoe UI', 'Tahoma', 'Times New Roman', 'Trebuchet MS', 'Verdana'];
 const SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 36, 48, 72];
 function setZoom(z) { z = Math.max(50, Math.min(200, z)); book.view.zoom = z; area.style.zoom = z / 100; $('zoom').value = z; $('zoomPct').textContent = z + '%'; renderSelection(); }
-function view(k) { book.view[k] = !book.view[k]; changed(); }
+function view(k) { noRec('Changing the view'); book.view[k] = !book.view[k]; changed(); }
 const curF = () => S().fmt[id(...cur)] || {};
 const ribbon = buildRibbon($('ribbon'), [
   { name: 'File', groups: [
@@ -1237,12 +1436,12 @@ const ribbon = buildRibbon($('ribbon'), [
     { name: 'Cells', items: [
       { t: 'menu', label: 'Insert', icon: '➕', big: true, items: [['Insert cells… rows above', () => insertRC('row', 1)], ['Insert sheet columns left', () => insertRC('col', 1)], ['Insert sheet', () => $('tabs').querySelector('[data-add]').click()]] },
       { t: 'menu', label: 'Delete', icon: '➖', big: true, items: [['Delete sheet rows', () => insertRC('row', -1)], ['Delete sheet columns', () => insertRC('col', -1)]] },
-      { t: 'menu', label: 'Format', icon: '⚙', big: true, items: [['Column width…', async () => { const r = await ask('Column width', [{ name: 'w', label: 'Width in pixels', type: 'number', value: S().colW[cur[0]] || DEFW }]); if (r) { snapshot(); const [c1, , c2] = selRange(); for (let c = c1; c <= c2; c++) S().colW[c] = Math.max(16, +r.w || DEFW); changed(); } }], ['AutoFit column width', () => { const [c1, , c2] = selRange(); for (let c = c1; c <= c2; c++) autofit(c); }], ['Default width', () => { snapshot(); const [c1, , c2] = selRange(); for (let c = c1; c <= c2; c++) delete S().colW[c]; changed(); }], '-', ['Format cells… (Ctrl+1)', formatCellsDialog], ['Rename sheet', () => renameSheet(book.active)]] },
+      { t: 'menu', label: 'Format', icon: '⚙', big: true, items: [['Column width…', async () => { const r = await ask('Column width', [{ name: 'w', label: 'Width in pixels', type: 'number', value: S().colW[cur[0]] || DEFW }]); if (r) setColWidth(Math.max(16, +r.w || DEFW)); }], ['AutoFit column width', () => { const [c1, , c2] = selRange(); for (let c = c1; c <= c2; c++) autofit(c); }], ['Default width', () => { noRec('Default width'); snapshot(); const [c1, , c2] = selRange(); for (let c = c1; c <= c2; c++) delete S().colW[c]; changed(); }], '-', ['Format cells… (Ctrl+1)', formatCellsDialog], ['Rename sheet', () => renameSheet(book.active)]] },
     ] },
     { name: 'Editing', items: [
       { t: 'menu', label: 'AutoSum', icon: 'Σ', big: true, title: 'Alt+=', items: [['Sum', () => autoSum('SUM')], ['Average', () => autoSum('AVERAGE')], ['Count numbers', () => autoSum('COUNT')], ['Max', () => autoSum('MAX')], ['Min', () => autoSum('MIN')], '-', ['More functions…', insertFnDialog]] },
-      { t: 'menu', label: 'Fill', icon: '⬇', big: true, items: [['Down (Ctrl+D)', () => fillDir('down')], ['Right (Ctrl+R)', () => fillDir('right')], ['Series… (or drag the fill handle)', async () => { const r = await ask('Fill series', [{ name: 'start', label: 'Start value', type: 'number', value: 1 }, { name: 'step', label: 'Step', type: 'number', value: 1 }, { name: 'n', label: 'How many cells (down)', type: 'number', value: 10 }]); if (!r) return; snapshot(); for (let i = 0; i < +r.n && cur[1] + i <= ROWS; i++) setCell(id(cur[0], cur[1] + i), String(+r.start + i * +r.step)); changed(); }]] },
-      { t: 'menu', label: 'Clear', icon: '🧹', big: true, items: [['Clear all', () => clearSel('all')], ['Clear formats', () => clearSel('formats')], ['Clear contents', () => clearSel('contents')], ['Clear notes', () => { snapshot(); forSel(k => delete S().notes[k]); changed(); }]] },
+      { t: 'menu', label: 'Fill', icon: '⬇', big: true, items: [['Down (Ctrl+D)', () => fillDir('down')], ['Right (Ctrl+R)', () => fillDir('right')], ['Series… (or drag the fill handle)', async () => { const r = await ask('Fill series', [{ name: 'start', label: 'Start value', type: 'number', value: 1 }, { name: 'step', label: 'Step', type: 'number', value: 1 }, { name: 'n', label: 'How many cells (down)', type: 'number', value: 10 }]); if (!r) return; noRec('Fill series'); snapshot(); for (let i = 0; i < +r.n && cur[1] + i <= ROWS; i++) setCell(id(cur[0], cur[1] + i), String(+r.start + i * +r.step)); changed(); }]] },
+      { t: 'menu', label: 'Clear', icon: '🧹', big: true, items: [['Clear all', () => clearSel('all')], ['Clear formats', () => clearSel('formats')], ['Clear contents', () => clearSel('contents')], ['Clear notes', () => { noRec('Notes'); snapshot(); forSel(k => delete S().notes[k]); changed(); }]] },
       { t: 'menu', label: 'Sort & Filter', icon: '⇅', big: true, items: [['Sort A → Z', () => sortSel(true)], ['Sort Z → A', () => sortSel(false)], ['Custom sort…', customSort], '-', ['Filter on/off', toggleFilter]] },
       { t: 'menu', label: 'Find', icon: '🔍', big: true, items: [['Find… (Ctrl+F)', () => findReplace(false)], ['Replace… (Ctrl+H)', () => findReplace(true)], ['Go to… (type in the Name Box)', () => addr.select()]] },
     ] },
@@ -1258,7 +1457,7 @@ const ribbon = buildRibbon($('ribbon'), [
     ] },
     { name: 'Functions', items: [{ label: 'Function', icon: 'ƒx', big: true, on: insertFnDialog }] },
     { name: 'Notes', items: [{ label: 'Note', icon: '📝', big: true, on: editNote }] },
-    { name: 'Symbols', items: [{ t: 'menu', label: 'Symbol', icon: 'Ω', big: true, items: () => ({ grid: SYMBOLS.concat(EMOJI).map(s => [s, () => { if (editing) typeInto(s); else { snapshot(); setCell(id(...cur), (S().cells[id(...cur)] || '') + s); changed(); } }]) }) }] },
+    { name: 'Symbols', items: [{ t: 'menu', label: 'Symbol', icon: 'Ω', big: true, items: () => ({ grid: SYMBOLS.concat(EMOJI).map(s => [s, () => { if (editing) typeInto(s); else { const v = (S().cells[id(...cur)] || '') + s; rec({ op: 'type', raw: v }); snapshot(); setCell(id(...cur), v); changed(); } }]) }) }] },
   ] },
   { name: 'Page Layout', groups: [
     { name: 'Page setup', items: [
@@ -1266,7 +1465,7 @@ const ribbon = buildRibbon($('ribbon'), [
       { label: 'Print area', icon: '⬚', big: true, title: 'Select cells, then Print: only the selection is printed', on: () => say('Print area', 'Select the cells you want, then press Print (Ctrl+P). With a single cell selected, the whole used area prints.') },
     ] },
     { name: 'Sheet options', items: [
-      { label: 'Print gridlines', icon: '▦', big: true, on: () => { book.view.printGrid = !book.view.printGrid; say('Print gridlines', `Gridlines will ${book.view.printGrid ? '' : 'not '}be printed.`); } },
+      { label: 'Print gridlines', icon: '▦', big: true, on: () => { noRec('Changing the view'); book.view.printGrid = !book.view.printGrid; say('Print gridlines', `Gridlines will ${book.view.printGrid ? '' : 'not '}be printed.`); } },
     ] },
   ] },
   { name: 'Formulas', groups: [
@@ -1283,7 +1482,7 @@ const ribbon = buildRibbon($('ribbon'), [
     { name: 'Sort & Filter', items: [
       { label: 'A → Z', icon: '↓A', big: true, on: () => sortSel(true) }, { label: 'Z → A', icon: '↓Z', big: true, on: () => sortSel(false) },
       { label: 'Sort', icon: '⇅', big: true, on: customSort }, { label: 'Filter', icon: '⏷', big: true, on: toggleFilter },
-      { label: 'Clear', icon: '✖', big: true, title: 'Clear all filter choices', on: () => { if (S().filter) { snapshot(); S().filter.hide = {}; changed(); } } },
+      { label: 'Clear', icon: '✖', big: true, title: 'Clear all filter choices', on: clearFilter },
     ] },
     { name: 'Data tools', items: [
       { label: 'Text to columns', icon: '⫼', big: true, on: textToColumns },
@@ -1292,13 +1491,17 @@ const ribbon = buildRibbon($('ribbon'), [
     ] },
   ] },
   { name: 'Review', groups: [
-    { name: 'Notes', items: [{ label: 'New note', icon: '📝', big: true, on: editNote }, { label: 'Delete note', icon: '🗑', big: true, on: () => { snapshot(); forSel(k => delete S().notes[k]); changed(); } }] },
+    { name: 'Notes', items: [{ label: 'New note', icon: '📝', big: true, on: editNote }, { label: 'Delete note', icon: '🗑', big: true, on: () => { noRec('Notes'); snapshot(); forSel(k => delete S().notes[k]); changed(); } }] },
     { name: 'Statistics', items: [{ label: 'Workbook statistics', icon: '🔢', big: true, on: () => say('Workbook statistics', book.sheets.map(s => `${s.name}: ${Object.keys(s.cells).length} cells with data, ${Object.values(s.cells).filter(v => v.startsWith('=')).length} formulas, ${s.charts.length} charts`).join('\n')) }] },
   ] },
   { name: 'View', groups: [
     { name: 'Show', items: [{ label: 'Gridlines', icon: '▦', big: true, on: () => view('grid') }, { label: 'Headings', icon: 'A1', big: true, on: () => view('heads') }, { label: 'Formulas', icon: '𝑓', big: true, on: () => view('formulas') }] },
-    { name: 'Window', items: [{ t: 'menu', label: 'Freeze panes', icon: '❄', big: true, items: [['Freeze top row', () => { snapshot(); S().freeze.row = !S().freeze.row; changed(); }], ['Freeze first column', () => { snapshot(); S().freeze.col = !S().freeze.col; changed(); }], ['Unfreeze panes', () => { snapshot(); S().freeze = { row: false, col: false }; changed(); }]] }] },
+    { name: 'Window', items: [{ t: 'menu', label: 'Freeze panes', icon: '❄', big: true, items: [['Freeze top row', () => { noRec('Freeze panes'); snapshot(); S().freeze.row = !S().freeze.row; changed(); }], ['Freeze first column', () => { noRec('Freeze panes'); snapshot(); S().freeze.col = !S().freeze.col; changed(); }], ['Unfreeze panes', () => { noRec('Freeze panes'); snapshot(); S().freeze = { row: false, col: false }; changed(); }]] }] },
     { name: 'Zoom', items: [{ label: 'Zoom in', icon: '➕', big: true, on: () => setZoom(book.view.zoom + 10) }, { label: 'Zoom out', icon: '➖', big: true, on: () => setZoom(book.view.zoom - 10) }, { label: '100%', icon: '①', big: true, on: () => setZoom(100) }] },
+    { name: 'Macros', items: [
+      { icon: '⏺', big: true, get label() { return recording ? 'Stop recording' : 'Record macro'; }, get title() { return recording ? 'Stop recording and save the macro' : 'Record your steps as a macro you can run again'; }, on: recordMacro },
+      { t: 'menu', label: 'Macros', icon: '▶', big: true, title: 'Run a macro, or manage them', items: () => [...book.macros.map(m => [escapeHtml(m.name), () => runMacro(m.name)]), ...(book.macros.length ? ['-'] : []), ['Manage macros…', manageMacros]] },
+    ] },
   ] },
 ]);
 function syncRibbon() {
@@ -1316,11 +1519,14 @@ $('ribbon').addEventListener('tabchange', () => syncRibbon());
 $('qaSave').onclick = () => save('xlsx');
 $('qaUndo').onclick = () => restore(undoStack, redoStack);
 $('qaRedo').onclick = () => restore(redoStack, undoStack);
+$('recStop').onmousedown = e => e.preventDefault(); // keep the cell editor's focus: stopRecording commits it once
+$('recStop').onclick = stopRecording;
 $('fxBtn').onclick = insertFnDialog;
 $('zoom').oninput = e => setZoom(+e.target.value);
 docname.addEventListener('input', () => { book.name = docname.value; changed(); });
 try { book = JSON.parse(localStorage.getItem(KEY)); } catch {}
 if (!book?.sheets?.length) book = blankBook();
+{ const m = Macros.validateBook(book.macros ?? []); book.macros = m.macros; if (m.dropped) say('Macros', `${m.dropped} macro(s) in this file could not be read and were left out.`); }
 book.view = { grid: true, heads: true, zoom: 100, formulas: false, ...(book.view || {}) };
 docname.value = book.name;
 useSheet(Math.min(book.active || 0, book.sheets.length - 1));
@@ -1339,7 +1545,7 @@ function gridContext() {
 }
 function pasteGrid(rows) {
   if (!rows.length) throw new Error('There is nothing to put into cells.');
-  const [c0, r0] = cur; snapshot();
+  const [c0, r0] = cur; noRec('Putting text from Claude into cells'); snapshot();
   rows.forEach((row, i) => row.forEach((v, j) => { if (r0 + i <= ROWS && c0 + j <= COLS) setCell(id(c0 + j, r0 + i), String(v ?? '').trim()); }));
   changed(); selectRange(`${id(c0, r0)}:${id(Math.min(COLS, c0 + Math.max(...rows.map(r => r.length)) - 1), Math.min(ROWS, r0 + rows.length - 1))}`);
 }
