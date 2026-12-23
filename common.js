@@ -143,7 +143,8 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') closeMenu();
 /* ---------- Dialogs (work in any browser window, unlike prompt()) ----------
    fields: [{ name, label, type: 'text'|'number'|'select'|'checkbox'|'color'|'textarea', value, options }]
    Resolves to { name: value } or null when cancelled. */
-function ask(title, fields = [], { ok = 'OK', message = '', cancel = 'Cancel' } = {}) {
+// other: a third button's label; choosing it resolves to { other: true }.
+function ask(title, fields = [], { ok = 'OK', message = '', cancel = 'Cancel', other = '' } = {}) {
   return new Promise(resolve => {
     const d = document.createElement('dialog');
     d.className = 'dlg';
@@ -166,12 +167,13 @@ function ask(title, fields = [], { ok = 'OK', message = '', cancel = 'Cancel' } 
     });
     const btns = document.createElement('div');
     btns.className = 'btns';
-    btns.innerHTML = (cancel ? `<button value="cancel" type="button" data-c>${escapeHtml(cancel)}</button>` : '') + `<button value="ok" class="primary">${escapeHtml(ok)}</button>`;
+    btns.innerHTML = (cancel ? `<button value="cancel" type="button" data-c>${escapeHtml(cancel)}</button>` : '') + (other ? `<button type="button" data-o>${escapeHtml(other)}</button>` : '') + `<button value="ok" class="primary">${escapeHtml(ok)}</button>`;
     f.appendChild(btns);
     d.appendChild(f);
     document.body.appendChild(d);
     let result = null;
     btns.querySelector('[data-c]')?.addEventListener('click', () => d.close());
+    btns.querySelector('[data-o]')?.addEventListener('click', () => { result = { other: true }; d.close(); });
     f.onsubmit = () => {
       result = {};
       fields.forEach(fl => { const el = f.elements[fl.name]; result[fl.name] = fl.type === 'checkbox' ? el.checked : el.value; });

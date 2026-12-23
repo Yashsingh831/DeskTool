@@ -21,7 +21,7 @@ const click = async elExpr => {
   for (const type of ['mousePressed', 'mouseReleased']) await cdp('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
   await sleep(80);
 };
-const KEYS = { Enter: 13, ArrowDown: 40, ArrowRight: 39, z: 90, y: 89 };
+const KEYS = { Enter: 13, ArrowDown: 40, ArrowRight: 39, z: 90, y: 89, s: 83 };
 const press = async (key, modifiers = 0) => {
   const code = key.length === 1 ? 'Key' + key.toUpperCase() : key;
   await cdp('Input.dispatchKeyEvent', { type: 'rawKeyDown', key, code, windowsVirtualKeyCode: KEYS[key], modifiers });
@@ -264,6 +264,163 @@ const reset = (extra = '') => ev(`document.querySelectorAll('dialog[open]').forE
   await sleep(800);
   await reload();
   await check('autosave: macros survive a reload', `book.macros.map(m => m.name)`, names);
+
+  // ======== files: Desk macros in .xlsx/.xlsm/.grid.json, Excel VBA kept and never run ========
+  const BAR = 'This workbook contains macros from Excel. Desk keeps them when you save as .xlsm, but never runs them.';
+  const ASK = "This workbook has macros from Excel. An .xlsx file can't keep them. Save as .xlsm instead?";
+  const XLSM_MIME = 'application/vnd.ms-excel.sheet.macroEnabled.12';
+  // Page helpers: capture downloads, count runMacro calls, read a zip into { part: text | base64 }, and list
+  // structural problems (a part without a content type, an Override without a part, a relationship to nothing).
+  await ev(`(() => {
+    window.__reset = () => { document.querySelectorAll('dialog[open]').forEach(d => d.close()); if (recording) stopRecording(); undoStack.length = 0; redoStack.length = 0; book = blankBook(); useSheet(0); changed(); };
+    window.__dl = []; window.download = (n, c, t) => __dl.push({ n, c, t });
+    window.__runs = 0; const real = runMacro; window.runMacro = (...a) => (__runs++, real(...a));
+    window.__buf = c => typeof c === 'string' ? new TextEncoder().encode(c).buffer : c.buffer.slice(c.byteOffset, c.byteOffset + c.byteLength);
+    window.__zip = async c => { await loadScript('vendor/jszip.min.js'); const z = await JSZip.loadAsync(c), o = {}; for (const n in z.files) if (!z.files[n].dir) o[n] = await z.file(n).async(n.endsWith('.bin') ? 'base64' : 'string'); return o; };
+    window.__problems = f => {
+      const ct = f['[Content_Types].xml'], defs = [...ct.matchAll(/<Default Extension="([^"]+)"/g)].map(m => m[1].toLowerCase()), ovs = [...ct.matchAll(/<Override PartName="\\/([^"]+)"/g)].map(m => m[1]), out = [];
+      for (const n in f) if (n !== '[Content_Types].xml' && !ovs.includes(n) && !defs.includes(n.split('.').pop().toLowerCase())) out.push('no content type: ' + n);
+      for (const o of ovs) if (!(o in f)) out.push('override without part: ' + o);
+      for (const n in f) if (n.endsWith('.rels')) { const dir = n.replace(/_rels\\/[^/]*$/, ''); for (const [r] of f[n].matchAll(/<Relationship [^>]*>/g)) { if (/TargetMode="External"/.test(r)) continue; const t = r.match(/Target="([^"]+)"/)[1]; if (!(new URL(t, 'http://x/' + dir).pathname.slice(1) in f)) out.push('dangling: ' + n + ' -> ' + t); } }
+      return out;
+    };
+    window.__rand = n => { const b = new Uint8Array(n); for (let i = 0; i < n; i += 65536) crypto.getRandomValues(b.subarray(i, i + 65536)); return b; };
+    window.__b64 = b => { let s = ''; for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode(...b.subarray(i, i + 32768)); return btoa(s); };
+    // An .xlsm the way Excel lays it out, built from a Grid-saved .xlsx: VBA part, optional signature, code names.
+    window.__xlsm = async (vba, sig) => {
+      await loadScript('vendor/jszip.min.js');
+      book = blankBook(); book.sheets = [{ ...blankSheet('Data'), cells: { A1: '7' } }, blankSheet('Extra')]; useSheet(0);
+      const z = await JSZip.loadAsync(await xlsxBytes()), edit = async (p, fn) => z.file(p, fn(await z.file(p).async('string')));
+      let ov = '<Override PartName="/xl/vbaProject.bin" ContentType="application/vnd.ms-office.vbaProject"/>';
+      z.file('xl/vbaProject.bin', vba);
+      if (sig) {
+        z.file('xl/vbaProjectSignature.bin', sig);
+        z.file('xl/_rels/vbaProject.bin.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.microsoft.com/office/2006/relationships/vbaProjectSignature" Target="vbaProjectSignature.bin"/></Relationships>');
+        ov += '<Override PartName="/xl/vbaProjectSignature.bin" ContentType="application/vnd.ms-office.vbaProjectSignature"/>';
+      }
+      await edit('[Content_Types].xml', x => x.replace('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml', 'application/vnd.ms-excel.sheet.macroEnabled.main+xml').replace('</Types>', ov + '</Types>'));
+      await edit('xl/_rels/workbook.xml.rels', x => x.replace('</Relationships>', '<Relationship Id="rIdVba" Type="http://schemas.microsoft.com/office/2006/relationships/vbaProject" Target="vbaProject.bin"/></Relationships>'));
+      await edit('xl/workbook.xml', x => x.includes('codeName="ThisWorkbook"') ? x : x.replace('<workbookPr', '<workbookPr codeName="ThisWorkbook"'));
+      await edit('xl/worksheets/sheet1.xml', x => x.replace('<dimension', '<sheetPr codeName="Sheet1"/><dimension'));
+      return z.generateAsync({ type: 'arraybuffer' });
+    };
+    return 0;
+  })()`);
+  const dlgButtons = `[...document.querySelectorAll('dialog[open] button')].map(b => b.textContent)`;
+  const clickDlg = label => ev(`[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent === ${JSON.stringify(label)}).click()`);
+
+  // ---- VBA round trip ----
+  await reset();
+  await ev(`(async () => { window.__vba = __rand(3072); window.__sig = __rand(700); const buf = await __xlsm(__vba, __sig); __reset(); __runs = 0; await openBuffer('Macro.xlsm', buf); return 0; })()`);
+  await check('xlsm open: nothing ran, VBA and signature kept as base64', `[__runs, book.vba === __b64(__vba), book.vbaSig === __b64(__sig)]`, [0, true, true]);
+  await check('xlsm open: code names', `book.codeNames`, { workbook: 'ThisWorkbook', sheets: { Data: 'Sheet1' } });
+  await check('xlsm open: the bar shows, verbatim', `[document.querySelector('#vbaBar').hidden, document.querySelector('#vbaBar').textContent]`, [false, BAR]);
+  await check('xlsm: undo snapshots leave the VBA out', `(snapshot(), setCell('B1', 'x'), changed(), [undoStack.at(-1).includes(book.vba.slice(0, 40)), undoStack.at(-1).includes('"vbaSig"')])`, [false, false]);
+  await press('z', 2);
+  await check('xlsm: undo keeps the VBA', `[S().cells.B1 ?? null, book.vba === __b64(__vba), book.vbaSig === __b64(__sig)]`, [null, true, true]);
+  await ev(`applyRename(0, 'Main'); 0`);
+  await check('rename sheet: code name follows, undo brings it back', `(() => { const a = JSON.stringify(book.codeNames.sheets); restore(undoStack, redoStack); return [a, JSON.stringify(book.codeNames.sheets), S().name]; })()`, ['{"Main":"Sheet1"}', '{"Data":"Sheet1"}', 'Data']);
+  await ev(`__dl.length = 0; 0`);
+  await click(`document.querySelector('#qaSave')`);
+  await waitFor(`__dl.length === 1`);
+  await check('Save with VBA: .xlsm, no prompt', `[__dl[0].n, __dl[0].t, !!document.querySelector('dialog[open]')]`, ['Macro.xlsm', XLSM_MIME, false]);
+  await check('xlsm save: bytes, types, rels, code names', `__zip(__dl[0].c).then(f => ({
+    vba: f['xl/vbaProject.bin'] === __b64(__vba), sig: f['xl/vbaProjectSignature.bin'] === __b64(__sig),
+    main: f['[Content_Types].xml'].includes('<Override PartName="/xl/workbook.xml" ContentType="application/vnd.ms-excel.sheet.macroEnabled.main+xml"/>'),
+    vbaType: f['[Content_Types].xml'].includes('<Override PartName="/xl/vbaProject.bin" ContentType="application/vnd.ms-office.vbaProject"/>'),
+    sigType: f['[Content_Types].xml'].includes('<Override PartName="/xl/vbaProjectSignature.bin" ContentType="application/vnd.ms-office.vbaProjectSignature"/>'),
+    vbaRel: /Type="http:\\/\\/schemas.microsoft.com\\/office\\/2006\\/relationships\\/vbaProject" Target="vbaProject.bin"/.test(f['xl/_rels/workbook.xml.rels']),
+    sigRel: /Type="http:\\/\\/schemas.microsoft.com\\/office\\/2006\\/relationships\\/vbaProjectSignature" Target="vbaProjectSignature.bin"/.test(f['xl/_rels/vbaProject.bin.rels'] || ''),
+    codeNames: [f['xl/workbook.xml'].match(/<workbookPr[^>]*codeName="([^"]*)"/)?.[1], f['xl/worksheets/sheet1.xml'].match(/<sheetPr[^>]*codeName="([^"]*)"/)?.[1] ?? null, f['xl/worksheets/sheet2.xml'].match(/<sheetPr[^>]*codeName="([^"]*)"/)?.[1] ?? null],
+    problems: __problems(f) }))`, { vba: true, sig: true, main: true, vbaType: true, sigType: true, vbaRel: true, sigRel: true, codeNames: ['ThisWorkbook', 'Sheet1', null], problems: [] });
+  await check('xlsm save → reopen: same VBA, signature and code names', `(async () => { const c = __dl[0].c; __reset(); await openBuffer('Again.xlsm', __buf(c)); return [__runs, book.vba === __b64(__vba), book.vbaSig === __b64(__sig), book.codeNames]; })()`, [0, true, true, { workbook: 'ThisWorkbook', sheets: { Data: 'Sheet1' } }]);
+
+  // ---- saving as .xlsx while the book holds VBA asks first ----
+  const askXlsx = async label => { await ev(`__dl.length = 0; window.__p = save('xlsx'); 0`); await waitFor(`!!document.querySelector('dialog[open]')`); const seen = await ev(`[${dlgMsg}, ${dlgButtons}]`); await clickDlg(label); await ev(`__p`); return seen; };
+  eq('Save as .xlsx with VBA: the prompt, verbatim', await askXlsx('Cancel'), [ASK, ['Cancel', 'Save as .xlsx without macros', 'Save as .xlsm']]);
+  await check('…Cancel downloads nothing', `__dl.length`, 0);
+  await askXlsx('Save as .xlsx without macros');
+  await check('…without macros: an .xlsx with no VBA, VBA still in the book', `__zip(__dl[0].c).then(f => [__dl[0].n, 'xl/vbaProject.bin' in f, /vba/i.test(f['[Content_Types].xml'] + f['xl/_rels/workbook.xml.rels']), f['[Content_Types].xml'].includes('spreadsheetml.sheet.main+xml'), __problems(f), !!book.vba])`, ['Again.xlsx', false, false, true, [], true]);
+  await askXlsx('Save as .xlsm');
+  await check('…Save as .xlsm: an .xlsm', `[__dl.length, __dl[0].n, __dl[0].t]`, [1, 'Again.xlsm', XLSM_MIME]);
+  await ev(`__dl.length = 0; wrap.focus(); 0`);
+  await press('s', 2);
+  await waitFor(`__dl.length === 1`);
+  await check('Ctrl+S with VBA: .xlsm, no prompt', `[__dl[0].n, !!document.querySelector('dialog[open]')]`, ['Again.xlsm', false]);
+
+  // ---- .grid.json carries the VBA, and checks it ----
+  await check('.grid.json round trip keeps VBA and code names', `(async () => { __dl.length = 0; await save('json'); const c = __dl[0].c; __reset(); await openBuffer('J.grid.json', __buf(c)); return [__runs, book.vba === __b64(__vba), book.vbaSig === __b64(__sig), book.codeNames, document.querySelector('#vbaBar').hidden]; })()`, [0, true, true, { workbook: 'ThisWorkbook', sheets: { Data: 'Sheet1' } }, false]);
+  await check('.grid.json: VBA that is not base64 and bad code names are left out', `(async () => { __reset(); await openBuffer('B.grid.json', __buf(JSON.stringify({ sheets: [{ name: 'S' }], vba: 'not base64!', codeNames: { workbook: 'a"b' } }))); return [book.vba ?? null, document.querySelector('#vbaBar').hidden]; })()`, [null, true]);
+  await closeDialogs();
+  await check('.grid.json: bad code names are left out, good ones kept', `(async () => { __reset(); await openBuffer('C.grid.json', __buf(JSON.stringify({ sheets: [{ name: 'S' }], vba: 'AAAA', codeNames: { workbook: '<x>', sheets: { S: 'Лист1', T: 'a b', __proto__: 'X', constructor: 'Y' } } }))); return [book.vba, JSON.stringify(book.codeNames)]; })()`, ['AAAA', '{"workbook":null,"sheets":{"S":"Лист1","constructor":"Y"}}']);
+  await closeDialogs();
+
+  // ---- Desk macros round trip through .xlsx and .grid.json ----
+  const two = `book.macros = [{ name: 'Bold', relative: false, origin: 'A1', steps: [{ op: 'select', ref: 'C3' }, { op: 'fmt', key: 'b', val: true }] }, { name: 'Hi', relative: true, origin: 'A1', steps: [{ op: 'type', raw: 'hi' }] }];`;
+  for (const kind of ['xlsx', 'json']) {
+    await reset(two);
+    await check(`Desk macros via ${kind}: saved, reopened, nothing ran, runnable`, `(async () => {
+      __dl.length = 0; await save(${kind === 'json' ? "'json'" : ''});
+      const { n, c } = __dl[0]; __reset(); __runs = 0; await openBuffer(n, __buf(c));
+      const opened = [n.split('.').pop(), __runs, book.macros.map(m => m.name), book.vba ?? null];
+      selectRange('B2'); const r2 = await runMacro('Hi'), r1 = await runMacro('Bold');
+      return [...opened, r1, r2, !!S().fmt.C3?.b, S().cells.B2];
+    })()`, [kind, 0, ['Bold', 'Hi'], null, { ok: true }, { ok: true }, true, 'hi']);
+  }
+  await reset(two);
+  await check('Desk macros in .xlsx: one customXml part, typed and related', `(async () => { __dl.length = 0; await save(); const f = await __zip(__dl[0].c), items = Object.keys(f).filter(n => n.startsWith('customXml/')).sort();
+    return [items, f['customXml/item1.xml'].startsWith('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><deskMacros xmlns="urn:desk:macros:1">'),
+      f['[Content_Types].xml'].includes('<Override PartName="/customXml/itemProps1.xml" ContentType="application/vnd.openxmlformats-officedocument.customXmlProperties+xml"/>'),
+      /Type="http:\\/\\/schemas.openxmlformats.org\\/officeDocument\\/2006\\/relationships\\/customXml" Target="..\\/customXml\\/item1.xml"/.test(f['xl/_rels/workbook.xml.rels']), __problems(f)]; })()`,
+    [['customXml/_rels/item1.xml.rels', 'customXml/item1.xml', 'customXml/itemProps1.xml'], true, true, true, []]);
+
+  // ---- a hostile macros part: the file opens, bad macros are left out with the notice, nothing renders as markup ----
+  await reset();
+  await check('hostile part: opens with 2 of 5 macros, notice, nothing ran, no markup', `(async () => {
+    book.macros = JSON.parse('[{"name":"Proto","__proto__":{"polluted":true},"relative":false,"origin":"A1","steps":[{"op":"select","ref":"A1"},{"op":"type","raw":"p","__proto__":{"x":1}}]}]');
+    book.macros.unshift(
+      { name: 'Huge', relative: false, origin: 'A1', steps: [{ op: 'type', raw: 'x'.repeat(10 * 1024 * 1024) }] },
+      { name: 'Unknown', relative: false, origin: 'A1', steps: [{ op: 'eval', code: 'alert(1)' }] },
+      { name: 'N'.repeat(65), relative: false, origin: 'A1', steps: [{ op: 'select', ref: 'A1' }] },
+      { name: ${JSON.stringify(evil)}, relative: false, origin: 'A1', steps: [{ op: 'select', ref: 'B2' }] });
+    __dl.length = 0; await save('xlsx'); const c = __dl[0].c; __reset();
+    const imgs = document.querySelectorAll('img').length; __runs = 0;
+    await openBuffer('Hostile.xlsx', __buf(c));
+    const m = book.macros;
+    return [${dlgMsg}, m.map(x => x.name), Object.hasOwn(m[1], '__proto__'), Object.getPrototypeOf(m[1]) === Object.prototype, Object.hasOwn(m[1].steps[1], '__proto__'), ({}).polluted === undefined, document.querySelectorAll('img').length === imgs, __runs, S().cells.A1 ?? null];
+  })()`, ['3 macro(s) in this file could not be read and were left out.', [evil, 'Proto'], false, true, false, true, true, 0, null]);
+  await closeDialogs();
+  await check('a workbook with another customXml item opens without a notice', `(async () => {
+    __reset(); __dl.length = 0; await save('xlsx'); const z = await JSZip.loadAsync(__dl[0].c);
+    z.file('customXml/item1.xml', '<?xml version="1.0"?><b:Sources xmlns:b="http://schemas.openxmlformats.org/officeDocument/2006/bibliography"/>');
+    await openBuffer('Other.xlsx', await z.generateAsync({ type: 'arraybuffer' })); return [!!document.querySelector('dialog[open]'), book.macros.length];
+  })()`, [false, 0]);
+
+  // ---- large VBA: 8 MB; edits and undos stay quick, snapshots never copy it, autosave failure adds the bar note ----
+  await reset();
+  await ev(`(async () => { window.__vba = __rand(8 * 1024 * 1024); const buf = await __xlsm(__vba); __reset(); await openBuffer('Big.xlsm', buf); return 0; })()`);
+  await check('8 MB VBA: opened', `[book.vba.length > 11e6, document.querySelector('#vbaBar').hidden]`, [true, false]);
+  const ms = await ev(`(() => { const t = performance.now(); for (let i = 1; i <= 20; i++) { snapshot(); setCell('B' + i, String(i)); changed(); } for (let i = 0; i < 20; i++) restore(undoStack, redoStack); return performance.now() - t; })()`);
+  eq(`8 MB VBA: 20 edits + 20 undos under 3 s (${Math.round(ms)} ms)`, ms < 3000, true);
+  await check('8 MB VBA: undo entries are small, VBA intact', `[undoStack.concat(redoStack).every(u => u.length < 1e6), book.vba === __b64(__vba), S().cells.B1 ?? null]`, [true, true, null]);
+  // Electron's storage quota may hold 8 MB, so the failure is forced: setItem throws as it does when storage is full.
+  await ev(`window.__setItem = Storage.prototype.setItem; Storage.prototype.setItem = () => { throw new DOMException('full', 'QuotaExceededError'); }; changed(); 0`);
+  await waitFor(`document.querySelector('#saved').textContent.startsWith('Too large')`);
+  await ev(`Storage.prototype.setItem = __setItem; 0`);
+  await check('VBA book: autosave failure adds the bar note', `document.querySelector('#vbaBar').textContent`, BAR + ' They are too large to keep in autosave; save to a file.');
+  await ev(`changed(); 0`);
+  await waitFor(`document.querySelector('#saved').textContent === 'Saved on this computer'`);
+  await check('…and the next autosave that works takes it away', `document.querySelector('#vbaBar').textContent`, BAR);
+
+  // ---- no regressions: a plain book saves as before ----
+  await reset(`book.sheets[0].cells = { A1: '1', B2: '=A1*2' };`);
+  await check('plain book: Save gives an .xlsx with no macro parts', `(async () => { __dl.length = 0; await save(); const f = await __zip(__dl[0].c); return [__dl[0].n.split('.').pop(), Object.keys(f).filter(n => /customXml|vba/i.test(n)), /macroEnabled\\.main\\+xml|vbaProject|customXml/.test(f['[Content_Types].xml']), document.querySelector('#vbaBar').hidden, __problems(f)]; })()`, ['xlsx', [], false, true, []]);
+  await check('plain book: no prompt', `!!document.querySelector('dialog[open]')`, false);
+
+  // Leave a small book that autosaves, and a page without the stubs.
+  await reset();
+  await sleep(800);
+  await reload();
 
   console.log(fails ? `\n${fails} FAILED` : '\nall grid macro checks OK');
   process.exit(fails ? 1 : 0);

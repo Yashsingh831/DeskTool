@@ -10,6 +10,7 @@
   .fbar { display: flex; align-items: center; gap: 6px; padding: 4px 8px; background: #fff; border-bottom: 1px solid #d0d7de; }
   .fbar #addr { width: 90px; text-align: center; font-weight: 600; border: 1px solid #d0d7de; padding: 3px; border-radius: 3px; }
   .fbar #fxBtn { border: none; background: none; cursor: pointer; font-style: italic; font-weight: 600; color: #57606a; }
+  .vbabar { padding: 5px 10px; background: #fff8c5; border-bottom: 1px solid #d4a72c; color: #3b2300; font-size: 12px; }
   .fbar #fx { flex: 1; font: 13px Consolas, ui-monospace, monospace; border: 1px solid #d0d7de; padding: 4px 6px; border-radius: 3px; }
   #wrap { flex: 1; overflow: auto; background: #fff; outline: none; position: relative; }
   #area { position: relative; width: max-content; }
@@ -73,6 +74,7 @@
   <button id="fxBtn" title="Insert function">fx</button>
   <input id="fx" aria-label="Formula bar" spellcheck="false">
 </div>
+<div id="vbaBar" class="vbabar" role="status" hidden></div>
 <div id="wrap" tabindex="0">
   <div id="area">
     <table id="grid"></table>
@@ -303,19 +305,32 @@ function selectRange(ref) { const [c1, r1, c2, r2] = rangeBounds(ref); anchor = 
 let saveTimer;
 // Macros and VBA sit outside undo: snapshots leave them out and restore() keeps the current ones.
 // A whole-book replacement (New, Open) takes a full snapshot, which carries them, so undo and redo bring them back.
-const bookJson = () => JSON.stringify({ ...book, macros: undefined, vba: undefined });
-function swapBook(next) { const { macros, vba } = book; book = next; if (Object.hasOwn(next, 'macros')) return; book.macros = macros; if (vba !== undefined) book.vba = vba; }
+// codeNames is small and stays in snapshots, so a sheet rename and its undo keep it matched.
+const bookJson = () => JSON.stringify({ ...book, macros: undefined, vba: undefined, vbaSig: undefined });
+function swapBook(next) { const old = book; book = next; if (Object.hasOwn(next, 'macros')) return; for (const k of ['macros', 'vba', 'vbaSig']) if (old[k] !== undefined) book[k] = old[k]; }
 function snapshot(full) { if (running) return; undoStack.push(full ? JSON.stringify(book) : bookJson()); if (undoStack.length > 100) undoStack.shift(); redoStack.length = 0; }
 function restore(from, to) { finishAway(); if (!from.length) return; if (recording) note(UNDO_NOTE); const next = JSON.parse(from.pop()); to.push(Object.hasOwn(next, 'macros') ? JSON.stringify(book) : bookJson()); swapBook(next); const sel = [anchor, cur]; useSheet(Math.min(book.active, book.sheets.length - 1)); [anchor, cur] = sel; docname.value = book.name; changed(); }
 function changed() {
   if (running) return engine.reset(); // a macro run renders once, at its end
   book.name = docname.value;
   render();
+  $('vbaBar').hidden = !book.vba;
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
-    try { localStorage.setItem(KEY, JSON.stringify(book)); $('saved').textContent = 'Saved on this computer'; }
-    catch { $('saved').textContent = 'Too large to autosave — use File › Save'; }
+    try { localStorage.setItem(KEY, JSON.stringify(book)); $('saved').textContent = 'Saved on this computer'; showVbaBar(false); }
+    catch { $('saved').textContent = 'Too large to autosave — use File › Save'; showVbaBar(true); }
   }, 500);
+}
+const VBA_BAR = 'This workbook contains macros from Excel. Desk keeps them when you save as .xlsm, but never runs them.';
+function showVbaBar(tooBig) { $('vbaBar').hidden = !book.vba; $('vbaBar').textContent = VBA_BAR + (tooBig ? ' They are too large to keep in autosave; save to a file.' : ''); }
+// Excel VBA is kept as base64 and only ever written back into a file, never run. Code names become XML
+// attributes, so only identifiers pass. Used for every source: an opened file, .grid.json and autosave.
+const B64 = v => typeof v === 'string' && v.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(v) ? v : null;
+const CODE_NAME = v => typeof v === 'string' && /^\p{L}[\p{L}\p{N}_]{0,30}$/u.test(v) ? v : null;
+function vbaOf(o) {
+  const vba = B64(o?.vba), sh = o?.codeNames?.sheets;
+  if (!vba) return { vba: null, vbaSig: null, codeNames: null };
+  return { vba, vbaSig: B64(o.vbaSig), codeNames: { workbook: CODE_NAME(o.codeNames?.workbook), sheets: Object.fromEntries(Object.entries(sh && typeof sh === 'object' ? sh : {}).filter(([, v]) => CODE_NAME(v))) } };
 }
 function useSheet(i) {
   book.active = i;
@@ -527,7 +542,7 @@ wrap.addEventListener('keydown', e => {
   if (ctrl && k === ' ') { e.preventDefault(); anchor = [cur[0], 1]; cur = [cur[0], ROWS]; return renderSelection(); }
   if (e.altKey && k === '=') { e.preventDefault(); return autoSum('SUM'); }
   if (ctrl) {
-    const map = { z: () => restore(undoStack, redoStack), y: () => restore(redoStack, undoStack), b: () => toggleFmt('b'), i: () => toggleFmt('i'), u: () => toggleFmt('u'), a: () => { anchor = [1, 1]; cur = [COLS, ROWS]; renderSelection(); }, d: () => fillDir('down'), r: () => fillDir('right'), f: () => findReplace(false), h: () => findReplace(true), s: () => save('xlsx'), p: printSheet, o: openBook, 1: formatCellsDialog, ';': () => { const v = Formula.fmtDate(Math.floor(Formula.toSerial(new Date()))); rec({ op: 'type', raw: v }); snapshot(); setCell(id(...cur), v); changed(); }, '5': () => toggleFmt('s') };
+    const map = { z: () => restore(undoStack, redoStack), y: () => restore(redoStack, undoStack), b: () => toggleFmt('b'), i: () => toggleFmt('i'), u: () => toggleFmt('u'), a: () => { anchor = [1, 1]; cur = [COLS, ROWS]; renderSelection(); }, d: () => fillDir('down'), r: () => fillDir('right'), f: () => findReplace(false), h: () => findReplace(true), s: () => save(), p: printSheet, o: openBook, 1: formatCellsDialog, ';': () => { const v = Formula.fmtDate(Math.floor(Formula.toSerial(new Date()))); rec({ op: 'type', raw: v }); snapshot(); setCell(id(...cur), v); changed(); }, '5': () => toggleFmt('s') };
     const fn = map[k.toLowerCase()];
     if (fn) { e.preventDefault(); fn(); }
     return;
@@ -1052,6 +1067,8 @@ function applyRename(i, raw) {
   noRec('Renaming a sheet'); snapshot();
   const old = book.sheets[i].name;
   for (const s of book.sheets) for (const k in s.cells) if (s.cells[k].startsWith('=')) s.cells[k] = Formula.renameSheetRefs(s.cells[k], old, name);
+  const cn = book.codeNames?.sheets;
+  if (cn && Object.hasOwn(cn, old)) { cn[name] = cn[old]; delete cn[old]; }
   book.sheets[i].name = name; renderTabs(); changed();
   return null;
 }
@@ -1075,7 +1092,8 @@ $('tabs').addEventListener('contextmenu', e => {
 const SHEETJS = 'vendor/xlsx.full.min.js', JSZIPLIB = 'vendor/jszip.min.js';
 function usedRange(sh) { let mr = 0, mc = 0; for (const k of Object.keys(sh.cells)) { const [c, r] = splitId(k); mr = Math.max(mr, r); mc = Math.max(mc, c); } return [mc, mr]; }
 const XLSXFMT = f => { if (!f?.n) return f?.dec != null ? (f.dec ? '0.' + '0'.repeat(f.dec) : '0') : undefined; const d = f.dec ?? 2; const dp = d ? '.' + '0'.repeat(d) : ''; return { number: (f.comma === false ? '0' : '#,##0') + dp, currency: `"${f.cur || '$'}"#,##0${dp}`, accounting: `"${f.cur || '$'}"#,##0${dp};("${f.cur || '$'}"#,##0${dp})`, pct: '0' + (f.dec ? '.' + '0'.repeat(f.dec) : '') + '%', sci: '0.00E+00', date: 'yyyy-mm-dd', longdate: 'd mmmm yyyy', time: 'hh:mm', datetime: 'yyyy-mm-dd hh:mm', text: '@' }[f.n]; };
-async function save(kind) {
+// Save (no kind) keeps Excel macros: .xlsm when the book has VBA, else .xlsx.
+async function save(kind = book.vba ? 'xlsm' : 'xlsx') {
   const name = docname.value || 'Book';
   if (kind === 'pdf') return printSheet();
   if (kind === 'json') return download(name + '.grid.json', JSON.stringify(book), 'application/json');
@@ -1084,8 +1102,14 @@ async function save(kind) {
     const lines = []; for (let r = 1; r <= mr; r++) lines.push(Array.from({ length: mc }, (_, c) => csv(S().cells[id(c + 1, r)] ? formatValue(engine.display(id(c + 1, r)), S().fmt[id(c + 1, r)]) : '')).join(','));
     return download(name + '.csv', '\ufeff' + lines.join('\r\n'), 'text/csv');
   }
-  if (kind === 'xlsx') {
-    try { download(name + '.xlsx', await xlsxBytes(), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'); } catch (err) { return say('Save', err.message + '\nYou can still save as .csv or as a Grid file.'); }
+  if (kind === 'xlsx' && book.vba) {
+    const r = await ask('Save', [], { message: "This workbook has macros from Excel. An .xlsx file can't keep them. Save as .xlsm instead?", ok: 'Save as .xlsm', other: 'Save as .xlsx without macros' });
+    if (!r) return;
+    if (!r.other) kind = 'xlsm';
+  }
+  if (kind === 'xlsx' || kind === 'xlsm') {
+    const type = kind === 'xlsm' ? 'application/vnd.ms-excel.sheet.macroEnabled.12' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    try { download(name + '.' + kind, await xlsxBytes(kind), type); } catch (err) { return say('Save', err.message + '\nYou can still save as .csv or as a Grid file.'); }
     $('saved').textContent = 'Saved to Downloads';
   }
 }
@@ -1101,8 +1125,8 @@ function chartOrigin() {
   const rowH = d > 0 && n ? d / n : 21; // 21: the CSS row height
   return { x0: B.offsetLeft - (S().colW[1] || DEFW), y0: B.offsetTop - rowH * (1 + rowsShown(2, r)), rowH };
 }
-// The whole .xlsx save: SheetJS writes cells, XlsxCharts adds the charts.
-async function xlsxBytes() {
+// The whole .xlsx/.xlsm save: SheetJS writes cells (and the VBA for .xlsm), XlsxCharts adds the charts, deskParts the rest.
+async function xlsxBytes(kind = 'xlsx') {
   await loadScript(SHEETJS); await loadScript(JSZIPLIB);
   const wb = XLSX.utils.book_new();
   book.sheets.forEach(s => {
@@ -1122,12 +1146,56 @@ async function xlsxBytes() {
     if (s.filter) ws['!autofilter'] = { ref: s.filter.range };
     XLSX.utils.book_append_sheet(wb, ws, s.name.slice(0, 31));
   });
+  const vba = kind === 'xlsm' && book.vba;
+  if (vba) { wb.vbaraw = Uint8Array.from(atob(book.vba), c => c.charCodeAt(0)); if (book.codeNames?.workbook) wb.Workbook = { ...wb.Workbook, WBProps: { ...wb.Workbook?.WBProps, CodeName: book.codeNames.workbook } }; }
   const { x0, y0, rowH } = chartOrigin();
   const sheets = book.sheets.map(s => {
     const eng = bookEngine.forSheet(() => s.name);
     return { name: s.name.slice(0, 31), charts: s.charts.map(ch => { const { cats, series, refs } = chartData(ch, eng); return { ch: { ...ch, x: ch.x - x0, y: ch.y - y0 }, data: { cats, series: series.map(x => ({ name: x.name, values: x.vals })) }, refs }; }) };
   });
-  return XlsxCharts.write(new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' })), sheets, { colW: (i, c) => book.sheets[i].colW[c] || DEFW, rowH });
+  return deskParts(await XlsxCharts.write(new Uint8Array(XLSX.write(wb, { type: 'array', bookType: kind })), sheets, { colW: (i, c) => book.sheets[i].colW[c] || DEFW, rowH }), !!vba);
+}
+const OREL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships', MSREL = 'http://schemas.microsoft.com/office/2006/relationships';
+const relsXml = list => `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${list}</Relationships>`;
+// What SheetJS doesn't write: sheet code names (it falls back to the sheet name and garbles non-ASCII ones),
+// the VBA signature, and Desk macros as a customXml part (as write.html's citeZip adds b:Sources).
+async function deskParts(bytes, vba) {
+  if (!vba && !book.macros.length) return bytes; // nothing to add: the file as it was
+  const zip = await JSZip.loadAsync(bytes), ct = '[Content_Types].xml', wbRels = 'xl/_rels/workbook.xml.rels', types = [];
+  const edit = async (p, fn) => zip.file(p, fn(await zip.file(p).async('string')));
+  if (vba) {
+    const cn = book.codeNames?.sheets || {};
+    for (const [i, s] of book.sheets.entries()) { const c = Object.hasOwn(cn, s.name) && CODE_NAME(cn[s.name]); await edit(`xl/worksheets/sheet${i + 1}.xml`, x => x.replace(/(<sheetPr\b[^>]*?)\s+codeName="[^"]*"/, c ? `$1 codeName="${c}"` : '$1')); }
+    if (book.vbaSig) {
+      zip.file('xl/vbaProjectSignature.bin', book.vbaSig, { base64: true });
+      zip.file('xl/_rels/vbaProject.bin.rels', relsXml(`<Relationship Id="rId1" Type="${MSREL}/vbaProjectSignature" Target="vbaProjectSignature.bin"/>`));
+      types.push('<Override PartName="/xl/vbaProjectSignature.bin" ContentType="application/vnd.ms-office.vbaProjectSignature"/>');
+    }
+  }
+  if (book.macros.length) {
+    let n = 1; while (zip.file(`customXml/item${n}.xml`)) n++;
+    zip.file(`customXml/item${n}.xml`, Macros.toXml(book.macros));
+    zip.file(`customXml/itemProps${n}.xml`, `<?xml version="1.0" encoding="UTF-8" standalone="no"?>\n<ds:datastoreItem ds:itemID="{${crypto.randomUUID().toUpperCase()}}" xmlns:ds="http://schemas.openxmlformats.org/officeDocument/2006/customXml"><ds:schemaRefs><ds:schemaRef ds:uri="urn:desk:macros:1"/></ds:schemaRefs></ds:datastoreItem>`);
+    zip.file(`customXml/_rels/item${n}.xml.rels`, relsXml(`<Relationship Id="rId1" Type="${OREL}/customXmlProps" Target="itemProps${n}.xml"/>`));
+    types.push(`<Override PartName="/customXml/itemProps${n}.xml" ContentType="application/vnd.openxmlformats-officedocument.customXmlProperties+xml"/>`);
+    await edit(wbRels, x => x.replace('</Relationships>', `<Relationship Id="rIdDeskMacros${n}" Type="${OREL}/customXml" Target="../customXml/item${n}.xml"/></Relationships>`));
+  }
+  if (types.length) await edit(ct, x => x.replace('</Types>', types.join('') + '</Types>'));
+  return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+}
+// VBA, its signature and code names (Excel's names for the workbook and sheets), and Desk macros, from an
+// .xlsx/.xlsm. The VBA is read as raw zip parts so its bytes stay exact; nothing here is ever run.
+async function macroPartsOf(bytes, wb) {
+  const zip = await JSZip.loadAsync(bytes), part = p => zip.file(p)?.async('base64');
+  const out = vbaOf({ vba: await part('xl/vbaProject.bin'), vbaSig: await part('xl/vbaProjectSignature.bin'), codeNames: { workbook: wb.Workbook?.WBProps?.CodeName, sheets: Object.fromEntries(wb.SheetNames.map((n, i) => [n, wb.Workbook?.Sheets?.[i]?.CodeName])) } });
+  out.macros = []; out.dropped = 0;
+  for (const p of Object.keys(zip.files).filter(p => /^customXml\/item\d+\.xml$/.test(p))) {
+    const x = await zip.file(p).async('string');
+    if (!/^\s*(<\?xml[^>]*\?>\s*)?<deskMacros[\s>/]/.test(x)) continue; // another app's customXml item
+    ({ macros: out.macros, dropped: out.dropped } = Macros.fromXml(x));
+    break;
+  }
+  return out;
 }
 function parseCsv(text) {
   const rows = [[]]; let f = '', q = false;
@@ -1150,8 +1218,12 @@ async function openBook() {
 async function openBuffer(name, buffer) {
   const f = { name, buffer };
   try {
-    let sheets;
-    if (/\.json$/i.test(f.name)) { const nb = JSON.parse(new TextDecoder().decode(f.buffer)); if (!Array.isArray(nb.sheets)) throw new Error('This is not a Grid file.'); sheets = nb.sheets.map(s => ({ ...blankSheet(String(s.name || 'Sheet')), ...s, charts: Array.isArray(s.charts) ? s.charts : [] })); }
+    let sheets, extra = { macros: [], dropped: 0 };
+    if (/\.json$/i.test(f.name)) {
+      const nb = JSON.parse(new TextDecoder().decode(f.buffer)); if (!Array.isArray(nb.sheets)) throw new Error('This is not a Grid file.'); sheets = nb.sheets.map(s => ({ ...blankSheet(String(s.name || 'Sheet')), ...s, charts: Array.isArray(s.charts) ? s.charts : [] }));
+      extra = { ...vbaOf(nb), ...Macros.validateBook(nb.macros ?? []) };
+      if (nb.vba != null && !extra.vba) say('Open', 'The macros from Excel in this file could not be read and were left out.');
+    }
     else if (/\.csv$/i.test(f.name)) {
       const s = blankSheet(baseName(f.name).slice(0, 31));
       parseCsv(new TextDecoder().decode(f.buffer).replace(/^\ufeff/, '')).slice(0, ROWS).forEach((row, r) => row.slice(0, COLS).forEach((v, c) => { if (v !== '') s.cells[id(c + 1, r + 1)] = v; }));
@@ -1191,10 +1263,14 @@ async function openBuffer(name, buffer) {
         r.bySheet.forEach((cs, i) => { if (sheets[i]) sheets[i].charts = cs.map(ch => ({ ...ch, x: ch.x + o.x0, y: ch.y + o.y0 })); });
         const n = r.skipped.length;
         if (n) say('Open', `${n} chart${n > 1 ? 's were' : ' was'} not opened: ${[...new Set(r.skipped)].join('; ')}.`);
+        try { extra = await macroPartsOf(new Uint8Array(f.buffer), wb); }
+        catch { say('Open', 'The macros in this file could not be read. The cells were opened without them.'); }
       }
     }
+    if (extra.dropped) say('Macros', `${extra.dropped} macro(s) in this file could not be read and were left out.`);
+    const { macros, vba = null, vbaSig = null, codeNames = null } = extra;
     noRec('Opening a file'); snapshot(true);
-    book = { ...blankBook(), name: baseName(f.name), sheets };
+    book = { ...blankBook(), name: baseName(f.name), sheets, macros, vba, vbaSig, codeNames };
     docname.value = book.name; selChart = null; useSheet(0); changed();
   } catch (err) { say('Open', 'Could not open the file: ' + err.message); }
 }
@@ -1390,8 +1466,8 @@ const ribbon = buildRibbon($('ribbon'), [
     { name: 'Workbook', items: [
       { label: 'New', icon: '📄', big: true, on: newBook },
       { label: 'Open', icon: '📂', big: true, title: 'Open .xlsx, .xls, .ods, .csv (Ctrl+O)', on: openBook },
-      { label: 'Save', icon: '💾', big: true, title: 'Save as Excel workbook .xlsx (Ctrl+S)', on: () => save('xlsx') },
-      { t: 'menu', label: 'Save as', icon: '📑', big: true, items: [['Excel workbook (.xlsx)', () => save('xlsx')], ['CSV, this sheet (.csv)', () => save('csv')], ['PDF (print to PDF)', () => save('pdf')], ['Grid file, keeps charts & formatting (.grid.json)', () => save('json')]] },
+      { label: 'Save', icon: '💾', big: true, title: 'Save as Excel workbook: .xlsx, or .xlsm when it has macros from Excel (Ctrl+S)', on: () => save() },
+      { t: 'menu', label: 'Save as', icon: '📑', big: true, items: [['Excel workbook (.xlsx)', () => save('xlsx')], ['Macro-enabled workbook (.xlsm)', () => save('xlsm')], ['CSV, this sheet (.csv)', () => save('csv')], ['PDF (print to PDF)', () => save('pdf')], ['Grid file, keeps charts & formatting (.grid.json)', () => save('json')]] },
       { label: 'Print', icon: '🖨', big: true, title: 'Prints the selection, or the used area of this sheet (Ctrl+P)', on: printSheet },
     ] },
     { name: 'Apps', items: [{ label: 'All apps', icon: '◧', big: true, on: () => (location.href = 'index.html') }] },
@@ -1518,7 +1594,7 @@ function syncRibbon() {
 $('ribbon').addEventListener('tabchange', () => syncRibbon());
 
 /* ---------- start ---------- */
-$('qaSave').onclick = () => save('xlsx');
+$('qaSave').onclick = () => save();
 $('qaUndo').onclick = () => restore(undoStack, redoStack);
 $('qaRedo').onclick = () => restore(redoStack, undoStack);
 $('recStop').onmousedown = e => e.preventDefault(); // keep the cell editor's focus: stopRecording commits it once
@@ -1529,6 +1605,8 @@ docname.addEventListener('input', () => { book.name = docname.value; changed(); 
 try { book = JSON.parse(localStorage.getItem(KEY)); } catch {}
 if (!book?.sheets?.length) book = blankBook();
 { const m = Macros.validateBook(book.macros ?? []); book.macros = m.macros; if (m.dropped) say('Macros', `${m.dropped} macro(s) in this file could not be read and were left out.`); }
+Object.assign(book, vbaOf(book));
+showVbaBar(false);
 book.view = { grid: true, heads: true, zoom: 100, formulas: false, ...(book.view || {}) };
 docname.value = book.name;
 useSheet(Math.min(book.active || 0, book.sheets.length - 1));
