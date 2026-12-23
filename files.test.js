@@ -143,6 +143,16 @@ const tmpLeft = () => fs.readdirSync(dir).filter(n => n.includes('.desk-tmp-'));
   assert.ok(!fs.existsSync(p('l.xlsx')));
   assert.deepStrictEqual(tmpLeft(), []);
 
+  // openRecent: a missing file is reported as gone and dropped from the list
+  const lr = new F.Recent(p('live.json'));
+  fs.writeFileSync(p('lr.xlsx'), 'x');
+  const lk = lr.add(p('lr.xlsx'), 'grid');
+  assert.strictEqual((await F.liveRecent(lr, lk)).path, p('lr.xlsx'));
+  assert.strictEqual(await F.liveRecent(lr, 'nope'), null);
+  fs.unlinkSync(p('lr.xlsx'));
+  assert.strictEqual(await F.liveRecent(lr, lk), 'gone');
+  assert.deepStrictEqual(lr.list(), []);
+
   fs.rmSync(dir, { recursive: true, force: true });
   console.log('files tests passed');
 })().catch(e => { console.error(e); process.exit(1); });

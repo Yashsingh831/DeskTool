@@ -14,19 +14,57 @@
   a.app:hover, a.app:focus-visible { transform: translateY(-2px); box-shadow: 0 6px 18px rgba(0,0,0,.08); }
   a.app b { display: block; font-size: 20px; color: var(--c); }
   a.app span { font-size: 14px; color: #57606a; }
+  h2 { font-size: 18px; margin: 28px 0 8px; }
+  #recent button { display: flex; gap: 10px; align-items: baseline; width: 100%; padding: 8px 12px; margin-bottom: 4px; font: inherit; text-align: left; color: inherit; background: #fff; border: 1px solid #d0d7de; border-radius: 8px; cursor: pointer; }
+  #recent button:hover, #recent button:focus-visible { box-shadow: 0 2px 8px rgba(0,0,0,.08); }
+  #recent small { color: #57606a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #recent .app { margin-left: auto; font-size: 13px; color: #57606a; }
+  #recentMsg { color: #b42318; font-size: 14px; min-height: 1.4em; }
   footer { margin-top: 28px; font-size: 13px; color: #57606a; }
 </style>
 </head>
 <body>
 <main>
   <h1>Desk</h1>
-  <p class="lead">A free office suite that runs in your browser. Your work autosaves on this computer.</p>
+  <p class="lead">A free office suite that runs in your browser. Your work autosaves on this computer, and files save to your Documents folder.</p>
   <div class="apps">
     <a class="app" href="write.html" style="--c:#2b6cb0"><b>Write</b><span>Documents with styles, tables, pictures, headers &amp; footers, comments, table of contents. Opens and saves .docx; exports PDF.</span></a>
     <a class="app" href="grid.html" style="--c:#2f855a"><b>Grid</b><span>Spreadsheets with 130+ functions, charts, conditional formatting, sort &amp; filter, fill handle, merged cells. Opens and saves .xlsx and .csv.</span></a>
     <a class="app" href="show.html" style="--c:#c05621"><b>Show</b><span>Presentations with movable text boxes, shapes, pictures, themes, transitions and animations. Opens and saves .pptx.</span></a>
   </div>
-  <footer>Opening and saving Office files (.docx, .xlsx, .pptx) needs an internet connection the first time in each session.</footer>
+  <section id="recent" hidden>
+    <h2>Recent</h2>
+    <div id="recentMsg" role="status"></div>
+    <div id="recentList"></div>
+  </section>
+  <footer>Files you save go to your Documents folder unless you pick another place. Opening and saving Office files (.docx, .xlsx, .pptx) needs an internet connection the first time in each session.</footer>
 </main>
+<script>
+// Names come from the file system: only textContent, never innerHTML.
+const APP_NAME = { write: 'Write', grid: 'Grid', show: 'Show' };
+async function showRecent() {
+  if (!window.deskFiles) return;
+  const items = await window.deskFiles.recent();
+  const box = document.getElementById('recentList');
+  box.replaceChildren();
+  if (!Array.isArray(items) || !items.length) { document.getElementById('recent').hidden = true; return; }
+  for (const it of items) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    const name = document.createElement('b'), folder = document.createElement('small'), app = document.createElement('span');
+    name.textContent = it.name; folder.textContent = it.folder; app.textContent = APP_NAME[it.app] || it.app; app.className = 'app';
+    b.title = it.folder;
+    b.append(name, folder, app);
+    b.onclick = async () => {
+      const r = await window.deskFiles.openRecent(it.key);
+      if (r && r.error === 'gone') { document.getElementById('recentMsg').textContent = 'This file is no longer there.'; b.remove(); if (!box.children.length) document.getElementById('recent').hidden = true; }
+      else if (r && r.error) document.getElementById('recentMsg').textContent = r.error;
+    };
+    box.append(b);
+  }
+  document.getElementById('recent').hidden = false;
+}
+showRecent();
+</script>
 </body>
 </html>

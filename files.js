@@ -115,6 +115,14 @@ class Recent {
   remove(key) { this.items = this.items.filter(e => e.key !== key); this.save(); }
 }
 
+// The entry for a recent key, or null; an entry whose file is gone is dropped from the list.
+async function liveRecent(recent, key) {
+  const entry = typeof key === 'string' && recent.entry(key);
+  if (!entry) return null;
+  if (!(await stamp(entry.path))) { recent.remove(key); return 'gone'; }
+  return entry;
+}
+
 /* ---- IPC ---- */
 function register({ openWindow }) {
   const { ipcMain, dialog, app, BrowserWindow } = require('electron');
@@ -233,8 +241,9 @@ function register({ openWindow }) {
 
   ipcMain.handle('files:recent', () => recent.list());
 
-  ipcMain.handle('files:openRecent', guard(async (_e, key) => {
-    const entry = typeof key === 'string' && recent.entry(key);
+  ipcMain.handle('files:openRecent', guard(async (e, key) => {
+    const entry = await liveRecent(recent, key);
+    if (entry === 'gone') return { error: 'gone' };
     if (!entry || !LINKABLE[entry.app]) return { error: 'This file is no longer in the recent list.' };
     let win = BrowserWindow.getAllWindows().find(w => w.deskApp === entry.app);
     const fresh = !win;
@@ -245,6 +254,8 @@ function register({ openWindow }) {
     };
     if (fresh || win.webContents.isLoading()) win.webContents.once('did-finish-load', send);
     else { win.show(); win.focus(); await send(); }
+    const home = winOf(e);
+    if (home?.deskApp === 'home') home.close(); // the launcher steps aside, as it does for an app card
     return { ok: true };
   }));
 
@@ -254,4 +265,4 @@ function register({ openWindow }) {
   if (process.env.DESK_TEST === '1') ipcMain.handle('files:testNextDialog', (_e, p) => { nextDialog = p == null ? null : String(p); return true; });
 }
 
-module.exports = { linkable, stamp, writeAtomic, copyName, findConflictCopy, saveLinked, saveAsPath, Recent, register };
+module.exports = { linkable, stamp, writeAtomic, copyName, findConflictCopy, saveLinked, saveAsPath, Recent, liveRecent, register };

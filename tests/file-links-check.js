@@ -3,12 +3,13 @@
 // DESTRUCTIVE: replaces the open document, reloads the page, writes files into a temp folder.
 // Only run it against a dev app started with DESK_TEST=1 and a throwaway profile, never the installed Desk:
 //   DESK_TEST=1 electron . --open=grid --remote-debugging-port=9223 --user-data-dir=<scratch dir>
-//   DESK_TEST=1 node tests/file-links-check.js grid|write|show      (FL_DIR=<folder> picks where the files go)
+//   DESK_TEST=1 node tests/file-links-check.js grid|write|show|home      (FL_DIR=<folder> picks where the files go)
+// `home` starts from a Grid window and opens the home page itself: set DESK_EXE (electron.exe) and DESK_PROFILE (the --user-data-dir above).
 if (process.env.DESK_TEST !== '1') { console.error('Refusing to run: set DESK_TEST=1 and point CDP_PORT at a dev app started with DESK_TEST=1 and a scratch --user-data-dir (see header).'); process.exit(2); }
 const fs = require('fs'), os = require('os'), path = require('path');
 const XLSX = require('../vendor/xlsx.full.min.js'), JSZip = require('../vendor/jszip.min.js');
 const APP = process.argv[2] || 'grid';
-if (!['grid', 'write', 'show'].includes(APP)) { console.error('Usage: file-links-check.js grid|write|show'); process.exit(2); }
+if (!['grid', 'write', 'show', 'home'].includes(APP)) { console.error('Usage: file-links-check.js grid|write|show|home'); process.exit(2); }
 const PORT = process.env.CDP_PORT || 9223;
 const DIR = fs.mkdtempSync(path.join(process.env.FL_DIR || os.tmpdir(), 'desk-links-'));
 const P = n => path.join(DIR, n);
@@ -57,16 +58,20 @@ const zipReplace = async (p, part, from, to) => {
   fs.writeFileSync(p, await z.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }));
 };
 
-(async () => {
+async function connect(app) {
   const tabs = await (await fetch(`http://127.0.0.1:${PORT}/json`)).json();
-  const page = tabs.find(t => t.type === 'page' && t.url.endsWith(APP + '.html'));
-  if (!page) throw new Error(`no ${APP}.html window found`);
+  const page = tabs.find(t => t.type === 'page' && t.url.endsWith(app + '.html'));
+  if (!page) throw new Error(`no ${app}.html window found`);
   ws = new WebSocket(page.webSocketDebuggerUrl);
   await new Promise(r => (ws.onopen = r));
   ws.onmessage = e => { const m = JSON.parse(e.data); pend.get(m.id)?.(m); };
   await cdp('Emulation.setFocusEmulationEnabled', { enabled: true });
   await cdp('Page.enable');
-  await ({ grid, write, show })[APP]();
+}
+
+(async () => {
+  await connect(APP === 'home' ? 'grid' : APP);
+  await ({ grid, write, show, home })[APP]();
   fs.rmSync(DIR, { recursive: true, force: true });
   console.log(fails ? `\n${fails} FAILED` : '\nall file link checks OK');
   process.exit(fails ? 1 : 0);
@@ -563,4 +568,42 @@ async function show() {
 
   await sleep(800);
   await reload();
+}
+
+async function home() {
+  const reload = reloader(`typeof link === 'object' && Array.isArray(book?.sheets)`);
+  await ev(`localStorage.removeItem('desk.grid.link'); localStorage.removeItem('desk.grid'); 0`);
+  await reload();
+  // Two recent files: t.xlsx saved from Grid, u.xlsx opened.
+  await edit('A1', 'one');
+  await dialog(P('t.xlsx'));
+  await ctrlS();
+  await waitFor(`document.title === 't.xlsx — Desk Grid'`);
+  writeXlsx(P('u.xlsx'), 'other');
+  await dialog(P('u.xlsx'));
+  await ev(`deskFiles.open('grid').then(() => 0)`);
+  const grid = ws;
+  const exe = process.env.DESK_EXE || path.join(__dirname, '..', 'node_modules', 'electron', 'dist', 'electron.exe');
+  if (!process.env.DESK_PROFILE) throw new Error('set DESK_PROFILE to the dev app\'s --user-data-dir');
+  require('child_process').spawn(exe, [path.join(__dirname, '..'), '--open=home', '--user-data-dir=' + process.env.DESK_PROFILE], { detached: true, stdio: 'ignore' }).unref();
+  let ok = false;
+  for (let i = 0; i < 100 && !ok; i++) { try { await connect('index'); ok = true; } catch { await sleep(100); } }
+  if (!ok) throw new Error('no home window');
+  const home = ws;
+  const rows = `[...document.querySelectorAll('#recentList button')].map(b => [b.querySelector('b').textContent, b.querySelector('small').textContent, b.querySelector('.app').textContent])`;
+  await waitFor(`document.querySelectorAll('#recentList button').length >= 2`);
+  await check('home: Recent is shown, newest first', `[document.getElementById('recent').hidden, ${rows}.slice(0, 2)]`, [false, [['u.xlsx', DIR, 'Grid'], ['t.xlsx', DIR, 'Grid']]]);
+  await check('home: entries are keyboard reachable buttons', `[...document.querySelectorAll('#recentList button')].every(b => b.tagName === 'BUTTON' && b.tabIndex === 0)`, true);
+  fs.unlinkSync(P('u.xlsx'));
+  await ev(`document.querySelector('#recentList button').click(); 0`);
+  await waitFor(`document.getElementById('recentMsg').textContent !== ''`);
+  await check('home: a deleted file says so and drops out', `[document.getElementById('recentMsg').textContent, ${rows}.some(r => r[0] === 'u.xlsx' && r[1] === ${JSON.stringify(DIR)})]`, ['This file is no longer there.', false]);
+  await ev(`document.querySelector('#recentList button').click(); 0`);
+  // The launcher steps aside and Grid opens t.xlsx linked.
+  let homeGone = false;
+  for (let i = 0; i < 100 && !homeGone; i++) { homeGone = !(await (await fetch(`http://127.0.0.1:${PORT}/json`)).json()).some(t => t.url.endsWith('index.html')); if (!homeGone) await sleep(100); }
+  eq('home: closed after opening a file', homeGone, true);
+  ws = grid;
+  await waitFor(`document.title === 't.xlsx — Desk Grid'`);
+  await check('home: Grid has t.xlsx linked', `[link.linked(), document.title]`, [true, 't.xlsx — Desk Grid']);
 }
