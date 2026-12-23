@@ -56,9 +56,17 @@ async function showRecent() {
     b.title = it.folder;
     b.append(name, folder, app);
     b.onclick = async () => {
+      const msg = document.getElementById('recentMsg');
+      msg.textContent = '';
+      b.disabled = true; // a second click while it opens would open it twice
       const r = await window.deskFiles.openRecent(it.key);
-      if (r && r.error === 'gone') { document.getElementById('recentMsg').textContent = 'This file is no longer there.'; b.remove(); if (!box.children.length) document.getElementById('recent').hidden = true; }
-      else if (r && r.error) document.getElementById('recentMsg').textContent = r.error;
+      b.disabled = false;
+      if (r && r.error === 'gone') {
+        msg.textContent = 'This file is no longer there.';
+        const next = b.nextElementSibling || b.previousElementSibling; b.remove();
+        if (next) next.focus(); else document.getElementById('recent').hidden = true;
+      }
+      else if (r && r.error) msg.textContent = r.error;
     };
     box.append(b);
   }

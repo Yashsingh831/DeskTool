@@ -236,7 +236,7 @@ function FileLink({ app, key, docname, load, bytes, defaultExt, accept, onSave, 
   }
   function linkTo(r, e, k) { id = r.id; name = r.name; ext = e; rkey = k; stamp = { size: r.size, mtimeMs: r.mtimeMs }; }
   function settled() { ident++; unsaved = false; keepMine = false; showBar('same'); dropRecord(); title(); }
-  function unlink() { ident++; id = rkey = null; ext = ''; keepMine = false; lossy = false; showBar('same'); dropRecord(); title(); }
+  function unlink() { ident++; unsaved = false; id = rkey = null; ext = ''; keepMine = false; lossy = false; showBar('same'); dropRecord(); title(); }
   const exclusive = fn => async (...a) => {
     if (busy) return false;
     busy = true; ops++; bar.querySelectorAll('button').forEach(b => (b.disabled = true));

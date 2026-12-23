@@ -1320,7 +1320,7 @@ async function openBuffer(name, buffer) {
 async function newBook() {
   finishAway();
   if (book.sheets.some(s => Object.keys(s.cells).length) && !(await confirmBox('New workbook', 'Start a new workbook? Anything you have not saved to a file will be replaced (you can still undo).', 'New workbook'))) return;
-  noRec('New workbook'); snapshot(true); book = blankBook(); docname.value = book.name; selChart = null; link.unlink(); useSheet(0); changed();
+  noRec('New workbook'); snapshot(true); book = blankBook(); docname.value = book.name; selChart = null; useSheet(0); changed(); link.unlink(); // last: a new book is not unsaved
 }
 function printSheet() {
   const sh = S(), [mc, mr] = usedRange(sh);
@@ -1509,7 +1509,7 @@ const ribbon = buildRibbon($('ribbon'), [
     { name: 'Workbook', items: [
       { label: 'New', icon: '📄', big: true, on: newBook },
       { label: 'Open', icon: '📂', big: true, title: 'Open .xlsx, .xls, .ods, .csv (Ctrl+O)', on: openBook },
-      { label: 'Save', icon: '💾', big: true, title: 'Save as Excel workbook: .xlsx, or .xlsm when it has macros from Excel (Ctrl+S)', on: () => save() },
+      { label: 'Save', icon: '💾', big: true, title: 'Save (Ctrl+S). A new document is saved as .xlsx, or .xlsm when it has macros', on: () => save() },
       { t: 'menu', label: 'Save as', icon: '📑', big: true, items: [['Excel workbook (.xlsx)', () => save('xlsx')], ['Macro-enabled workbook (.xlsm)', () => save('xlsm')], ['CSV, this sheet (.csv)', () => save('csv')], ['PDF (print to PDF)', () => save('pdf')], ['Grid file, keeps charts & formatting (.grid.json)', () => save('json')]] },
       { label: 'Print', icon: '🖨', big: true, title: 'Prints the selection, or the used area of this sheet (Ctrl+P)', on: printSheet },
     ] },

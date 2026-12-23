@@ -165,6 +165,13 @@ const tmpLeft = () => fs.readdirSync(dir).filter(n => n.includes('.desk-tmp-'));
   fs.unlinkSync(p('lr.xlsx'));
   assert.strictEqual(await F.liveRecent(lr, lk), 'gone');
   assert.deepStrictEqual(lr.list(), []);
+  // a file on a drive that is not there: an error to show, and the entry stays (the drive may come back)
+  const free = 'ZYXWVUTSRQPONMLKJIHGFED'.split('').find(c => !fs.existsSync(c + ':\\'));
+  if (free) {
+    const away = new F.Recent(p('away.json')), ak = away.add(free + ':\\docs\\a.xlsx', 'grid');
+    assert.deepStrictEqual(await F.liveRecent(away, ak), { error: "The drive this file is on isn't available." });
+    assert.strictEqual(away.list().length, 1);
+  }
 
   fs.rmSync(dir, { recursive: true, force: true });
   console.log('files tests passed');

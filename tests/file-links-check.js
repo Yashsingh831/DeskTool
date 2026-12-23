@@ -349,7 +349,8 @@ async function grid() {
   await ev(`window.fileBytes = __fb; 0`);
   await sleep(300);
   eq('save during New: no dialog, s.xlsx untouched', [fs.existsSync(P('sentinel3.xlsx')), Buffer.compare(fs.readFileSync(P('s.xlsx')), sBytes)], [false, 0]);
-  await check('save during New: the new book is unlinked', `[link.linked(), document.title]`, [false, 'Book1 • — Desk Grid']);
+  await check('Save tooltip', `(ribbon.show('File'), [...document.querySelectorAll('[title]')].some(b => b.title.startsWith('Save (Ctrl+S). A new document is saved as .xlsx, or .xlsm')))`, true);
+  await check('save during New: the new book is unlinked', `[link.linked(), document.title]`, [false, 'Book1 — Desk Grid']);
 
   // ---- a Recent click asks before replacing unsaved work ----
   await edit('A1', 'dirty');
@@ -607,6 +608,8 @@ async function write() {
   // ---- New document clears the link ----
   await confirmNew('newDoc');
   await check('New: unlinked', `[link.linked(), localStorage.getItem('desk.write.link')]`, [false, null]);
+  await check('New: no unsaved dot', `[link.isDirty(), document.title]`, [false, `Document1 — ${W}`]);
+  await check('Save tooltip', `(ribbon.show('File'), [...document.querySelectorAll('[title]')].some(b => b.title.startsWith('Save (Ctrl+S). A new document is saved as .docx')))`, true);
 
   // ---- parts Write's import drops: named on open; a plain file with headings and bold opens quietly ----
   fs.copyFileSync(P('as.docx'), P('plain.docx'));
@@ -790,6 +793,8 @@ async function show() {
   // ---- New presentation clears the link ----
   await confirmNew('newDeck');
   await check('New: unlinked', `[link.linked(), localStorage.getItem('desk.show.link')]`, [false, null]);
+  await check('New: no unsaved dot', `[link.isDirty(), document.title]`, [false, `Presentation1 — ${SH}`]);
+  await check('Save tooltip', `(ribbon.show('File'), [...document.querySelectorAll('[title]')].some(b => b.title.startsWith('Save (Ctrl+S). A new document is saved as .pptx')))`, true);
   await check('New: undo past it keeps the link cleared', `(restore(undoStack, redoStack), [link.linked(), ${title0}])`, [false, 'again']);
 
   // ---- a .pptx dropped (or opened with Desk): asks over the unsaved deck, then linked ----
@@ -846,7 +851,8 @@ async function home() {
   await ev(`document.querySelector('#recentList button').click(); 0`);
   await waitFor(`document.getElementById('recentMsg').textContent !== ''`);
   await check('home: a deleted file says so and drops out', `[document.getElementById('recentMsg').textContent, ${rows}.some(r => r[0] === 'u.xlsx' && r[1] === ${JSON.stringify(DIR)})]`, ['This file is no longer there.', false]);
-  await ev(`document.querySelector('#recentList button').click(); 0`);
+  await check('home: after a gone entry, focus is on the next entry', `document.activeElement === document.querySelector('#recentList button')`, true);
+  await check('home: a click disables its button while it runs and clears the message', `(() => { const b = document.querySelector('#recentList button'); b.click(); return [b.disabled, document.getElementById('recentMsg').textContent]; })()`, [true, '']);
   // The launcher steps aside and Grid opens t.xlsx linked.
   let homeGone = false;
   for (let i = 0; i < 100 && !homeGone; i++) { homeGone = !(await (await fetch(`http://127.0.0.1:${PORT}/json`)).json()).some(t => t.url.endsWith('index.html')); if (!homeGone) await sleep(100); }

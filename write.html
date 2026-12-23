@@ -1311,7 +1311,7 @@ function citeMarkers(d, nonce) {
 async function newDoc() {
   if (mergeBusy()) return;
   if (page.innerText.trim() && !(await confirmBox('New document', 'Start a new document? Anything you have not saved to a file will be replaced.', 'New document'))) return;
-  load({}); link.unlink();
+  load({}); link.unlink(); // after load: it leaves the page dirty
 }
 
 // Builds a real .docx from the page with the "docx" library.
@@ -1610,7 +1610,7 @@ const ribbon = buildRibbon(document.getElementById('ribbon'), [
     { name: 'Document', items: [
       { label: 'New', icon: '📄', big: true, title: 'New document (Ctrl+N)', on: newDoc },
       { label: 'Open', icon: '📂', big: true, title: 'Open .docx, .html, .txt (Ctrl+O)', on: openDoc },
-      { label: 'Save', icon: '💾', big: true, title: 'Save as Word document .docx (Ctrl+S)', on: () => save() },
+      { label: 'Save', icon: '💾', big: true, title: 'Save (Ctrl+S). A new document is saved as .docx', on: () => save() },
       { t: 'menu', label: 'Save as', icon: '📑', big: true, items: [['Word document (.docx)', () => save('docx')], ['Word 97–2003 (.doc)', () => save('doc')], ['PDF (print to PDF)', () => save('pdf')], ['Web page (.html)', () => save('html')], ['Plain text (.txt)', () => save('txt')]] },
       { label: 'Print', icon: '🖨', big: true, title: 'Ctrl+P', on: () => window.print() },
     ] },

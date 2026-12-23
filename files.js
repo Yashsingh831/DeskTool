@@ -125,6 +125,7 @@ class Recent {
 async function liveRecent(recent, key) {
   const entry = typeof key === 'string' && recent.entry(key);
   if (!entry) return null;
+  if (!fs.existsSync(path.parse(entry.path).root)) return { error: "The drive this file is on isn't available." }; // unplugged or unmapped: the file may be back later
   if (!(await stamp(entry.path))) { recent.remove(key); return 'gone'; }
   return entry;
 }
@@ -269,7 +270,7 @@ function register({ openWindow }) {
 
   ipcMain.handle('files:openRecent', guard(async (e, key) => {
     const entry = await liveRecent(recent, key);
-    if (entry === 'gone') return { error: 'gone' };
+    if (entry === 'gone' || entry?.error) return entry === 'gone' ? { error: 'gone' } : entry;
     if (!entry || !LINKABLE[entry.app]) return { error: 'This file is no longer in the recent list.' };
     const r = await openPathInApp(entry.path);
     if (r.error) return r;

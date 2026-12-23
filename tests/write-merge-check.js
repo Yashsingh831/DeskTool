@@ -168,6 +168,7 @@ window.T = {
     await check('preview next', `(() => { ribbon.el('mnext').click(); return [page.querySelector('.mf').textContent, ribbon.el('mpos').textContent]; })()`, ['Bob', '2 of 3']);
     await check('preview previous', `(() => { ribbon.el('mprev').click(); ribbon.el('mprev').click(); return [page.querySelector('.mf').textContent, ribbon.el('mpos').textContent]; })()`, ['Ann', '1 of 3']);
     await check('preview off', `(() => { ribbon.el('mpreview').click(); return [T.chips(), ribbon.el('mpos').textContent, ribbon.el('mpreview').classList.contains('on')]; })()`, [[['First name', '«First name»', 'false']], '', false]);
+    await check('preview steps leave a clean document clean', `(async () => { link.unlink(); const t = document.title; setPreview(true, 1); setPreview(true, 0); setPreview(false); await T.settle(); return [link.isDirty(), document.title === t]; })()`, [false, true]);
     await check('a field not in the list previews empty', `T.open('<p>«Nope»</p>').then(() => { setPreview(true, 0); const t = page.querySelector('.mf').textContent; setPreview(false); return [t, page.querySelector('.mf').textContent]; })`, ['', '«Nope»']);
   });
 
