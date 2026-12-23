@@ -14,7 +14,7 @@ function one(style, s, cite = {}) {
 
 // ---- styles list ----
 assert.deepStrictEqual(C.STYLES.map(s => s.id), ['apa', 'mla', 'chicago', 'turabian', 'ieee', 'iso690-date', 'iso690-num', 'gost-name', 'gost-title', 'gb7714', 'harvard', 'sist02']);
-assert.ok(C.STYLES.every(s => s.ready));
+assert.ok(C.STYLES.every(s => !('ready' in s))); // every style formats: no availability flag
 const ALL = C.STYLES.map(s => s.id), AUTHOR = C.STYLES.filter(s => s.kind !== 'numbered').map(s => s.id);
 const byId = Object.fromEntries(C.STYLES.map(s => [s.id, s]));
 assert.strictEqual(byId['iso690-date'].name, 'ISO 690 – First Element and Date');
@@ -105,14 +105,14 @@ const bolUrl = 'https://www.huffpost.com/entry/anxiety-love-watching-horror-movi
 const gradyT = 'Emotions in storybooks: A comparison of storybooks that represent ethnic and racial groups in the United States';
 assert.deepStrictEqual(one('iso690-date', walker), ['(Walker 2017)', 'Walker, Matthew. 2017. *Why We Sleep*. New York: Scribner.']);
 assert.strictEqual(one('iso690-date', walker, { pages: '23' })[0], '(Walker 2017, p. 23)');
-assert.deepStrictEqual(one('iso690-date', grady), ['(Grady et al. 2019)', 'Grady, J. S. et al. 2019. ' + gradyT + '. *Psychology of Popular Media Culture*, vol. 8, no. 3, pp. 207–217. Available from: https://doi.org/10.1037/ppm0000185']);
-assert.deepStrictEqual(one('iso690-date', bologna2), ['(Bologna 2019)', 'Bologna, C. 2019. *Why some people with anxiety love watching horror movies* [online]. HuffPost. [viewed 1 May 2020]. Available from: ' + bolUrl]);
+assert.deepStrictEqual(one('iso690-date', grady), ['(Grady et al. 2019)', 'Grady, J. S. et al. 2019. ' + gradyT + '. *Psychology of Popular Media Culture*. vol. 8, no. 3, pp. 207–217. Available from: https://doi.org/10.1037/ppm0000185']);
+assert.deepStrictEqual(one('iso690-date', bologna2), ['(Bologna 2019)', 'Bologna, C. 2019. *Why some people with anxiety love watching horror movies* [online]. HuffPost [viewed 1 May 2020]. Available from: ' + bolUrl]);
 assert.deepStrictEqual(one('iso690-date', many(3)), ['(Last1, Last2 and Last3 2020)', 'Last1, First, Last2, First and Last3, First. 2020. *Big*. Pub.']);
 assert.deepStrictEqual(one('iso690-date', many(4)), ['(Last1 et al. 2020)', 'Last1, First et al. 2020. *Big*. Pub.']); // more than three: the first, et al.
 assert.deepStrictEqual(one('iso690-num', walker), ['(1)', '(1) Walker, Matthew. *Why We Sleep*. New York: Scribner, 2017.']);
 assert.strictEqual(one('iso690-num', walker, { pages: '23' })[0], '(1, p. 23)');
-assert.strictEqual(one('iso690-num', grady)[1], '(1) Grady, J. S. et al. ' + gradyT + '. *Psychology of Popular Media Culture*, 2019, vol. 8, no. 3, pp. 207–217. Available from: https://doi.org/10.1037/ppm0000185');
-assert.strictEqual(one('iso690-num', bologna2)[1], '(1) Bologna, C. *Why some people with anxiety love watching horror movies* [online]. HuffPost, 31 October 2019. [viewed 1 May 2020]. Available from: ' + bolUrl);
+assert.strictEqual(one('iso690-num', grady)[1], '(1) Grady, J. S. et al. ' + gradyT + '. *Psychology of Popular Media Culture*. 2019, vol. 8, no. 3, pp. 207–217. Available from: https://doi.org/10.1037/ppm0000185');
+assert.strictEqual(one('iso690-num', bologna2)[1], '(1) Bologna, C. *Why some people with anxiety love watching horror movies* [online]. HuffPost, 31 October 2019 [viewed 1 May 2020]. Available from: ' + bolUrl);
 assert.strictEqual(one('iso690-num', many(4))[1], '(1) Last1, First et al. *Big*. Pub, 2020.');
 
 // GOST: the standards' text could not be reached; areas and separators (". – ", " / ", " // ", "City : Publisher") follow
@@ -131,13 +131,22 @@ for (const st of ['gost-name', 'gost-title']) {
 const gA = src('Book', [P('Adams', 'Ann')], { Title: 'Zeta', Year: '2001' }), gB = src('Book', [P('Brown', 'Bob')], { Title: 'Alpha', Year: '2002' });
 assert.deepStrictEqual(C.format('gost-name', [gB, gA], []).bib.entries.map(e => j(e).slice(4, 9)), ['Adams', 'Brown']);
 assert.deepStrictEqual(C.format('gost-title', [gA, gB], []).bib.entries.map(e => j(e).slice(4, 9)), ['Brown', 'Adams']);
-assert.deepStrictEqual(C.format('gost-title', [gA, gB], [{ tags: [gA.tag] }]).bib.entries.map(e => j(e).slice(0, 9)), ['[1] Adams', '[2] Brown']);
+// GOST sorts the whole list, cited sources included, and numbers follow that order (other numbered styles: first citation).
+let gr = C.format('gost-title', [gA, gB], [{ tags: [gA.tag] }]);
+assert.deepStrictEqual([gr.bib.entries.map(e => j(e).slice(0, 9)), gr.cites.map(j)], [['[1] Brown', '[2] Adams'], ['[2]']]);
+gr = C.format('gost-name', [gA, gB], [{ tags: [gB.tag] }, { tags: [gA.tag] }]);
+assert.deepStrictEqual([gr.bib.entries.map(e => j(e).slice(0, 9)), gr.cites.map(j)], [['[1] Adams', '[2] Brown'], ['[2]', '[1]']]);
+gr = C.format('gb7714', [gA, gB], [{ tags: [gB.tag] }]);
+assert.deepStrictEqual([gr.bib.entries.map(e => j(e).slice(0, 9)), gr.cites.map(j)], [['[1] Brown', '[2] Adams'], ['[1]']]);
 
 // GB/T 7714-2005: the [J] example (Kanamori) as quoted in a search summary of a Fudan University guide to the standard
 // (the PDF itself could not be read); the [EB/OL] example is the standard's own (萧钰), recalled, not re-read.
 assert.deepStrictEqual(one('gb7714', walker), ['[1]', '[1] Walker M. Why We Sleep[M]. New York: Scribner, 2017.']);
 const kanamori = src('JournalArticle', [P('Kanamori', 'H.')], { Title: 'Shaking without quaking', JournalName: 'Science', Year: '1998', Volume: '279', Issue: '5359', Pages: '2063-2064' });
 assert.strictEqual(one('gb7714', kanamori)[1], '[1] Kanamori H. Shaking without quaking[J]. Science, 1998, 279(5359): 2063-2064.');
+// An online journal keeps its access date after the pages, as GB/T 7714 [J/OL] entries do.
+const kanOl = { ...kanamori, fields: { ...kanamori.fields, URL: 'https://doi.org/x', YearAccessed: '2020', MonthAccessed: 'May', DayAccessed: '1' } };
+assert.strictEqual(one('gb7714', kanOl)[1], '[1] Kanamori H. Shaking without quaking[J/OL]. Science, 1998, 279(5359): 2063-2064[2020-05-01]. https://doi.org/x');
 const xiao = src('InternetSite', [P('萧', '钰')], { Title: '出版业信息化迈入快车道', Year: '2001', Month: '12', Day: '19', YearAccessed: '2002', MonthAccessed: '4', DayAccessed: '15', URL: 'http://www.creader.com/news/20011219/200112190019.html' });
 assert.strictEqual(one('gb7714', xiao)[1], '[1] 萧钰. 出版业信息化迈入快车道[EB/OL]. (2001-12-19)[2002-04-15]. http://www.creader.com/news/20011219/200112190019.html');
 assert.strictEqual(one('gb7714', many(3))[1], '[1] Last1 F, Last2 F, Last3 F. Big[M]. Pub, 2020.');
@@ -167,6 +176,15 @@ assert.strictEqual(one('sist02', ziman)[1], '[1] Ziman, J. M. Information, commu
 assert.strictEqual(one('sist02', bologna2)[1], '[1] Bologna, C. "Why some people with anxiety love watching horror movies". HuffPost. 2019-10-31. ' + bolUrl + ', (accessed 2020-05-01).');
 assert.strictEqual(one('sist02', many(3))[1], '[1] Last1, First; Last2, First; Last3, First. Big. Pub, 2020.');
 assert.strictEqual(one('sist02', many(4))[1], '[1] Last1, First, et al. Big. Pub, 2020.');
+
+// Fix round 1: journal with pages only; no "In:" without a host title; no stray space before [online].
+const pagesOnly = src('JournalArticle', [P('Ng', 'Al')], { Title: 'T', JournalName: 'Nature', Year: '2001', Pages: '10' });
+for (const st of ['chicago', 'turabian']) assert.strictEqual(one(st, pagesOnly)[1], 'Ng, Al. 2001. “T.” *Nature*: 10.', st);
+const noHost = t => src(t, [P('Ng', 'Al')], { Title: 'T', Year: '2001', City: 'Boston', Publisher: 'Pub', Pages: '1-2' });
+for (const st of ['iso690-date', 'iso690-num', 'harvard']) for (const t of ['BookSection', 'ConferenceProceedings']) assert.ok(!one(st, noHost(t))[1].includes('In:'), st + ' ' + t + ': ' + one(st, noHost(t))[1]);
+const noTitleWeb = src('InternetSite', [P('Ng', 'Al')], { InternetSiteTitle: 'Sleep Org', Year: '2019', Month: 'October', Day: '31', URL: 'https://x.org', YearAccessed: '2020', MonthAccessed: 'May', DayAccessed: '1' });
+assert.strictEqual(one('iso690-num', noTitleWeb)[1], '(1) Ng, Al. [online]. Sleep Org, 31 October 2019 [viewed 1 May 2020]. Available from: https://x.org');
+assert.strictEqual(one('iso690-date', noTitleWeb)[1], 'Ng, Al. 2019. [online]. Sleep Org [viewed 1 May 2020]. Available from: https://x.org');
 
 // Headings and kinds of all 12; same author same year in every author-date style.
 assert.deepStrictEqual(C.STYLES.map(s => C.format(s.id, [], []).bib.heading), ['References', 'Works Cited', 'Bibliography', 'Bibliography', 'Bibliography', 'Bibliography', 'Bibliography', 'Bibliography', 'Bibliography', 'Bibliography', 'References', 'Bibliography']);

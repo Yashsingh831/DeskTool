@@ -896,7 +896,7 @@ function setCiteData(sources, style) {
     seen.add(s.tag); out.push(s);
   }
   citeSources = out;
-  citeStyle = Cite.STYLES.some(x => x.id === style && x.ready) ? style : 'apa';
+  citeStyle = Cite.STYLES.some(x => x.id === style) ? style : 'apa';
   page.dataset.cstyle = citeStyle;
   refreshCitations(); updateState();
   if (dropped) say('Sources', `A document can have up to ${Cite.MAX_SOURCES.toLocaleString('en')} sources: ${dropped} more were left out.`);
@@ -978,7 +978,7 @@ async function editCitation(c) {
 page.addEventListener('click', e => { const c = e.target.closest?.(CITE); if (c && page.isContentEditable) editCitation(c); });
 // A style change rewrites every citation and the bibliography as one undo step; never tracked.
 function setCiteStyle(id) {
-  if (id === citeStyle || !Cite.STYLES.some(x => x.id === id && x.ready)) return updateState();
+  if (id === citeStyle || !Cite.STYLES.some(x => x.id === id)) return updateState();
   citeWordKeep = null; // the user's pick from now on, not the opened file's own style
   ownEdit(() => { citeStyle = page.dataset.cstyle = id; refreshCitations(); });
   updateState();
@@ -1110,9 +1110,9 @@ async function openDoc() {
       await loadScript(MAMMOTH);
       const tc = await docxRevisions(f.buffer);
       const r = await mammoth.convertToHtml({ arrayBuffer: tc.buffer }, { styleMap: tc.styleMap, convertImage: mammoth.images.imgElement(img => img.read('base64').then(d => ({ src: `data:${img.contentType};base64,${d}` }))) });
-      // The file's style: Desk's edition of its family; one Desk can't format yet opens in APA and is written back as it was.
-      const c = tc.cite, id = c && Cite.styleFromWord(c.word.selected, c.word.name), ok = !!id && !!Cite.STYLES.find(s => s.id === id)?.ready;
-      load({ name, html: tc.mark(cleanHtml(r.value)), sources: c?.sources, citeStyle: ok ? id : 'apa', wordStyle: c && !ok ? c.word : null });
+      // The file's style: Desk's edition of its family; an unknown style opens in APA and is written back as it was.
+      const c = tc.cite, id = c && Cite.styleFromWord(c.word.selected, c.word.name);
+      load({ name, html: tc.mark(cleanHtml(r.value)), sources: c?.sources, citeStyle: id || 'apa', wordStyle: c && !id ? c.word : null });
       if (c?.dropped) say('Sources', `A document can have up to ${Cite.MAX_SOURCES.toLocaleString('en')} sources: ${c.dropped} more were left out.`);
       if (tc.other) say('Open', 'This file has tracked changes Write cannot show as changes, such as formatting changes, moved text, or added or removed paragraph breaks and table rows. They appear without change marks, and saving does not keep them as tracked changes.');
       return;
@@ -1745,7 +1745,6 @@ function updateState() {
   ribbon.el('track')?.classList.toggle('on', trackOn);
   const cs = ribbon.el('cstyle');
   if (cs && document.body.contains(cs)) {
-    for (const o of cs.options) o.disabled = !Cite.STYLES.find(s => s.id === o.value).ready; // shortcut: styles the engine can't format yet are listed disabled until it can
     cs.value = citeStyle;
     ribbon.el('cinsert').disabled = ribbon.el('cbib').disabled = lastEditable !== page;
   }

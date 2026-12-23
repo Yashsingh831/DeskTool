@@ -10,18 +10,18 @@
   const own = (o, k) => !!o && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, k);
 
   const STYLES = [
-    { id: 'apa', name: 'APA (7th)', kind: 'author-date', heading: 'References', ready: true },
-    { id: 'mla', name: 'MLA (9th)', kind: 'author-page', heading: 'Works Cited', ready: true },
-    { id: 'chicago', name: 'Chicago (17th)', kind: 'author-date', heading: 'Bibliography', ready: true },
-    { id: 'turabian', name: 'Turabian (9th)', kind: 'author-date', heading: 'Bibliography', ready: true },
-    { id: 'ieee', name: 'IEEE', kind: 'numbered', bracket: '[]', heading: 'Bibliography', ready: true },
-    { id: 'iso690-date', name: 'ISO 690 – First Element and Date', kind: 'author-date', heading: 'Bibliography', ready: true },
-    { id: 'iso690-num', name: 'ISO 690 – Numerical Reference', kind: 'numbered', bracket: '()', heading: 'Bibliography', ready: true },
-    { id: 'gost-name', name: 'GOST – Name Sort', kind: 'numbered', bracket: '[]', heading: 'Bibliography', ready: true },
-    { id: 'gost-title', name: 'GOST – Title Sort', kind: 'numbered', bracket: '[]', heading: 'Bibliography', ready: true },
-    { id: 'gb7714', name: 'GB7714 2005', kind: 'numbered', bracket: '[]', heading: 'Bibliography', ready: true },
-    { id: 'harvard', name: 'Harvard – Anglia 2008', kind: 'author-date', heading: 'References', ready: true },
-    { id: 'sist02', name: 'SIST02', kind: 'numbered', bracket: '[]', heading: 'Bibliography', ready: true },
+    { id: 'apa', name: 'APA (7th)', kind: 'author-date', heading: 'References' },
+    { id: 'mla', name: 'MLA (9th)', kind: 'author-page', heading: 'Works Cited' },
+    { id: 'chicago', name: 'Chicago (17th)', kind: 'author-date', heading: 'Bibliography' },
+    { id: 'turabian', name: 'Turabian (9th)', kind: 'author-date', heading: 'Bibliography' },
+    { id: 'ieee', name: 'IEEE', kind: 'numbered', bracket: '[]', heading: 'Bibliography' },
+    { id: 'iso690-date', name: 'ISO 690 – First Element and Date', kind: 'author-date', heading: 'Bibliography' },
+    { id: 'iso690-num', name: 'ISO 690 – Numerical Reference', kind: 'numbered', bracket: '()', heading: 'Bibliography' },
+    { id: 'gost-name', name: 'GOST – Name Sort', kind: 'numbered', bracket: '[]', heading: 'Bibliography' },
+    { id: 'gost-title', name: 'GOST – Title Sort', kind: 'numbered', bracket: '[]', heading: 'Bibliography' },
+    { id: 'gb7714', name: 'GB7714 2005', kind: 'numbered', bracket: '[]', heading: 'Bibliography' },
+    { id: 'harvard', name: 'Harvard – Anglia 2008', kind: 'author-date', heading: 'References' },
+    { id: 'sist02', name: 'SIST02', kind: 'numbered', bracket: '[]', heading: 'Bibliography' },
   ];
 
   // Word's b:SourceType set. roles[0] is the role that stands in the author position.
@@ -299,7 +299,7 @@
         }
         case 'JournalArticle': {
           const tail = [vol, fv(s, 'Issue') && 'no. ' + fv(s, 'Issue')].filter(Boolean).join(', ') + (m ? ' (' + mon(m) + ')' : '') + (pages ? ': ' + pages : '');
-          rest = [cat(I(fv(s, 'JournalName')), tail.trim() ? ' ' + tail.trim() : '')]; break;
+          rest = [cat(I(fv(s, 'JournalName')), tail.trim() && (tail.startsWith(': ') ? tail : ' ' + tail.trim()))]; break;
         }
         case 'ArticleInAPeriodical': rest = [[I(fv(s, 'PeriodicalTitle')), mdy(m, d, y), pages]]; break;
         case 'ConferenceProceedings': rest = [[cat('In ', I(fv(s, 'ConferenceName'))), pages], where(pub)]; break;
@@ -362,25 +362,27 @@
     const pub = fv(s, 'Publisher'), vol = fv(s, 'Volume'), iss = fv(s, 'Issue'), pages = fv(s, 'Pages') && pp(fv(s, 'Pages'));
     const t = fv(s, 'Title'), ed = fv(s, 'Edition') && fv(s, 'Edition') + ' ed.';
     const viewed = ay ? '[viewed ' + dmyFull(am, ad, ay) + ']' : '', tail = url && 'Available from: ' + url;
+    const front = title => num ? (au ? [au, title] : [title]) : (au ? [au, x.year, title] : [title, x.year]);
     let title = I(t), rest;
     switch (s.type) {
       case 'Book': rest = [ed, vol && 'Vol. ' + vol, [where(pub), yr]]; break;
       case 'BookSection': {
         const e = contrib(s, 'Editor'), en = e && (e.corp || joinList(e.people.map(inv), 'and', false, false));
-        title = t; rest = [cat('In: ', en ? en + ', ed. ' : '', I(fv(s, 'BookTitle'))), ed, [where(pub), yr, pages]]; break;
+        title = t; rest = [fv(s, 'BookTitle') && cat('In: ', en ? en + ', ed. ' : '', I(fv(s, 'BookTitle'))), ed, [where(pub), yr, pages]]; break;
       }
       case 'JournalArticle': case 'ArticleInAPeriodical':
-        title = t; rest = [[I(fv(s, s.type === 'JournalArticle' ? 'JournalName' : 'PeriodicalTitle')), yr, vol && 'vol. ' + vol, iss && 'no. ' + iss, pages]]; break;
-      case 'ConferenceProceedings': title = t; rest = [cat('In: ', I(fv(s, 'ConferenceName'))), [where(pub), yr, pages]]; break;
+        title = t; rest = [I(fv(s, s.type === 'JournalArticle' ? 'JournalName' : 'PeriodicalTitle')), [yr, vol && 'vol. ' + vol, iss && 'no. ' + iss, pages]]; break;
+      case 'ConferenceProceedings': title = t; rest = [fv(s, 'ConferenceName') && cat('In: ', I(fv(s, 'ConferenceName'))), [where(pub), yr, pages]]; break;
       case 'Report': rest = [fv(s, 'ReportType'), [where(pub || fv(s, 'Institution')), yr]]; break;
       case 'InternetSite': case 'DocumentFromInternetSite':
-        title = cat(I(t), ' [online]'); rest = [[fv(s, 'InternetSiteTitle') || fv(s, 'ProductionCompany'), num ? dmyFull(m, d, y) : '']]; break;
+        // the viewed date belongs to the date element: "Site, 31 October 2019 [viewed 1 May 2020]."
+        title = t ? cat(I(t), ' [online]') : '[online]';
+        return build([...front(title), [[fv(s, 'InternetSiteTitle') || fv(s, 'ProductionCompany'), num ? dmyFull(m, d, y) : ''].filter(Boolean).join(', '), viewed].filter(Boolean).join(' ')], tail);
       case 'Patent': rest = [[[fv(s, 'Country'), fv(s, 'PatentNumber') && 'Patent ' + fv(s, 'PatentNumber')].filter(Boolean).join(' '), num ? dmyFull(m, d, y) : '']]; break;
       case 'Case': return build([caseLine(s, y), viewed], tail);
       default: title = cat(I(t), fv(s, 'Medium') ? ' [' + fv(s, 'Medium') + ']' : ''); rest = [[where(fv(s, 'ProductionCompany') || pub || fv(s, 'Institution')), yr]];
     }
-    const front = num ? (au ? [au, title] : [title]) : (au ? [au, x.year, title] : [title, x.year]);
-    return build([...front, ...rest, viewed], tail);
+    return build([...front(title), ...rest, viewed], tail);
   }
   RULES['iso690-date'] = {
     sort: ['name', 'year', 'title'], nd: true,
@@ -419,8 +421,9 @@
     for (const a of areas.filter(Boolean)) { if (o.s.length) o.punct('. – '); o.add(a); }
     return o.punct('.');
   }
-  RULES['gost-name'] = { sort: ['name', 'title'], entry: gostEntry };
-  RULES['gost-title'] = { sort: ['title', 'name'], entry: gostEntry };
+  // GOST numbers its whole list in sort order, cited sources included (Name Sort / Title Sort).
+  RULES['gost-name'] = { sort: ['name', 'title'], sortAll: true, entry: gostEntry };
+  RULES['gost-title'] = { sort: ['title', 'name'], sortAll: true, entry: gostEntry };
 
   // GB/T 7714-2005: "Surname I" without points (CJK names whole), up to three then ", et al.", a type code after the title.
   const CJK = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/;
@@ -449,6 +452,8 @@
         case 'Case': sent = [code('Z'), [fv(s, 'Court'), fv(s, 'AbbreviatedCaseNumber') || fv(s, 'CaseNumber'), y].filter(Boolean).join(', ')]; break;
         default: sent = [code('Z'), yp(fv(s, 'ProductionCompany') || pub || fv(s, 'Institution'))];
       }
+      const accessed = ay && ol && !WEBT.has(s.type) ? '[' + numDate(am, ad, ay) + ']' : ''; // [J/OL] ... : 10-20[2020-05-01]
+      if (accessed) sent[sent.length - 1] = (sent[sent.length - 1] || '') + accessed;
       return build([au, ...sent], url);
     },
   };
@@ -471,11 +476,11 @@
         case 'Book': rest = [ed, vol && 'Vol. ' + vol, where(pub)]; break;
         case 'BookSection': {
           const e = contrib(s, 'Editor'), en = e && (e.corp || joinList(e.people.map(normI), 'and', false, false) + (many(e.people.length) ? ', eds. ' : ', ed. '));
-          title = t; rest = [cat('In: ', en || '', I(fv(s, 'BookTitle'))), [where(pub), pages]]; break;
+          title = t; rest = [fv(s, 'BookTitle') && cat('In: ', en || '', I(fv(s, 'BookTitle'))), [where(pub), pages]]; break;
         }
         case 'JournalArticle': title = t; rest = [[I(fv(s, 'JournalName')), vi, pages]]; break;
         case 'ArticleInAPeriodical': title = t; rest = [[I(fv(s, 'PeriodicalTitle')), [fv(s, 'Month') && fv(s, 'Day'), fv(s, 'Month') && mon(fv(s, 'Month'))].filter(Boolean).join(' '), vi, pages]]; break;
-        case 'ConferenceProceedings': title = t; rest = [cat('In: ', I(fv(s, 'ConferenceName'))), [where(pub), pages]]; break;
+        case 'ConferenceProceedings': title = t; rest = [fv(s, 'ConferenceName') && cat('In: ', I(fv(s, 'ConferenceName'))), [where(pub), pages]]; break;
         case 'Report': rest = [fv(s, 'ReportType'), where(pub || fv(s, 'Institution'))]; break;
         case 'InternetSite': case 'DocumentFromInternetSite': rest = [fv(s, 'InternetSiteTitle') || fv(s, 'ProductionCompany')]; break;
         case 'Patent': rest = [[fv(s, 'Country'), fv(s, 'PatentNumber') && 'Pat. ' + fv(s, 'PatentNumber')].filter(Boolean).join(' ')]; break;
@@ -537,7 +542,6 @@
   function format(styleId, sources, cites) {
     const st = STYLES.find(x => x.id === styleId);
     if (!st) throw new Error('Unknown citation style: ' + styleId);
-    if (!st.ready) throw new Error('Citation style not available yet: ' + st.name);
     const R = RULES[st.id];
     const byTag = new Map();
     for (const s of sources || []) if (s && typeof s.tag === 'string' && !byTag.has(s.tag)) byTag.set(s.tag, s);
@@ -550,7 +554,7 @@
       const cited = new Set();
       for (const c of cites) for (const t of c.tags) { const s = byTag.get(t); if (s && info.has(s)) cited.add(s); }
       const rest = real.filter(s => !cited.has(s));
-      order = [...cited, ...(R.sort ? sortBy(rest, R.sort) : rest)];
+      order = R.sortAll ? sortBy(real, R.sort) : [...cited, ...(R.sort ? sortBy(rest, R.sort) : rest)];
       order.forEach((s, k) => { info.get(s).n = k + 1; });
     } else {
       order = sortBy(real, R.sort);

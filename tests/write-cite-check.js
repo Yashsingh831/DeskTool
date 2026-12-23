@@ -437,6 +437,10 @@ window.T = {
     await ev(openX(P(WCITE(' CITATION Wal17 \\l 1033 ', 'x')), { 'customXml/item1.xml': SRC(BOOK('Wal17', 'Walker', 'Matthew', 'Why we sleep', '2017'), style('\\TURABIAN.XSL', 'Turabian')) }));
     await check('a Turabian file opens as Turabian', `[citeStyle, T.cites()]`, ['turabian', ['(Walker 2017)']]);
     await check('and is saved as Turabian', styleOf, ['\\TURABIAN.XSL', 'Turabian', '6']);
+    for (const [id, sel, name, cite] of [['gost-name', '\\GostName.XSL', 'GOST - Name Sort', '[1]'], ['gb7714', '\\GB.XSL', 'GB7714', '[1]'], ['iso690-num', '\\ISO690Nmerical.XSL', 'ISO 690 - Numerical Reference', '(1)']]) {
+      await ev(openX(P(WCITE(' CITATION Wal17 \\l 1033 ', 'x')), { 'customXml/item1.xml': SRC(BOOK('Wal17', 'Walker', 'Matthew', 'Why we sleep', '2017'), style(sel, name)) }));
+      await check(`a ${name} file opens as ${id}`, `[citeStyle, T.cites()]`, [id, [cite]]);
+    }
     await ev(`setCiteStyle('mla'); T.settle()`);
     await check('a style picked is saved', styleOf, ['\\MLASeventhEditionOfficeOnline.xsl', 'MLA', '7']);
     await ev(`setCiteStyle('apa'); T.settle()`);
