@@ -286,18 +286,19 @@ const reset = (extra = '') => ev(`document.querySelectorAll('dialog[open]').forE
     };
     window.__rand = n => { const b = new Uint8Array(n); for (let i = 0; i < n; i += 65536) crypto.getRandomValues(b.subarray(i, i + 65536)); return b; };
     window.__b64 = b => { let s = ''; for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode(...b.subarray(i, i + 32768)); return btoa(s); };
-    // An .xlsm the way Excel lays it out, built from a Grid-saved .xlsx: VBA part, optional signature, code names.
-    window.__xlsm = async (vba, sig) => {
+    // An .xlsm the way Excel lays it out, built from a Grid-saved .xlsx: VBA part, optional signatures
+    // (legacy, Agile, V3), code names.
+    window.__xlsm = async (vba, sig, agile, v3) => {
       await loadScript('vendor/jszip.min.js');
       book = blankBook(); book.sheets = [{ ...blankSheet('Data'), cells: { A1: '7' } }, blankSheet('Extra')]; useSheet(0);
       const z = await JSZip.loadAsync(await xlsxBytes()), edit = async (p, fn) => z.file(p, fn(await z.file(p).async('string')));
       let ov = '<Override PartName="/xl/vbaProject.bin" ContentType="application/vnd.ms-office.vbaProject"/>';
       z.file('xl/vbaProject.bin', vba);
-      if (sig) {
-        z.file('xl/vbaProjectSignature.bin', sig);
-        z.file('xl/_rels/vbaProject.bin.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.microsoft.com/office/2006/relationships/vbaProjectSignature" Target="vbaProjectSignature.bin"/></Relationships>');
-        ov += '<Override PartName="/xl/vbaProjectSignature.bin" ContentType="application/vnd.ms-office.vbaProjectSignature"/>';
-      }
+      const sigs = [[sig, 'vbaProjectSignature.bin', 'http://schemas.microsoft.com/office/2006/relationships/vbaProjectSignature', 'application/vnd.ms-office.vbaProjectSignature'],
+        [agile, 'vbaProjectSignatureAgile.bin', 'http://schemas.microsoft.com/office/2014/relationships/vbaProjectSignatureAgile', 'application/vnd.ms-office.vbaProjectSignatureAgile'],
+        [v3, 'vbaProjectSignatureV3.bin', 'http://schemas.microsoft.com/office/2020/07/relationships/vbaProjectSignatureV3', 'application/vnd.ms-office.vbaProjectSignatureV3']].filter(x => x[0]);
+      sigs.forEach(([b, file, , type]) => { z.file('xl/' + file, b); ov += '<Override PartName="/xl/' + file + '" ContentType="' + type + '"/>'; });
+      if (sigs.length) z.file('xl/_rels/vbaProject.bin.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + sigs.map(([, file, rel], i) => '<Relationship Id="rId' + (i + 1) + '" Type="' + rel + '" Target="' + file + '"/>').join('') + '</Relationships>');
       await edit('[Content_Types].xml', x => x.replace('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml', 'application/vnd.ms-excel.sheet.macroEnabled.main+xml').replace('</Types>', ov + '</Types>'));
       await edit('xl/_rels/workbook.xml.rels', x => x.replace('</Relationships>', '<Relationship Id="rIdVba" Type="http://schemas.microsoft.com/office/2006/relationships/vbaProject" Target="vbaProject.bin"/></Relationships>'));
       await edit('xl/workbook.xml', x => x.includes('codeName="ThisWorkbook"') ? x : x.replace('<workbookPr', '<workbookPr codeName="ThisWorkbook"'));
@@ -362,6 +363,52 @@ const reset = (extra = '') => ev(`document.querySelectorAll('dialog[open]').forE
   await closeDialogs();
   await check('.grid.json: bad code names are left out, good ones kept', `(async () => { __reset(); await openBuffer('C.grid.json', __buf(JSON.stringify({ sheets: [{ name: 'S' }], vba: 'AAAA', codeNames: { workbook: '<x>', sheets: { S: 'Лист1', T: 'a b', __proto__: 'X', constructor: 'Y' } } }))); return [book.vba, JSON.stringify(book.codeNames)]; })()`, ['AAAA', '{"workbook":null,"sheets":{"S":"Лист1","constructor":"Y"}}']);
   await closeDialogs();
+
+  // ---- newer VBA signatures (Agile, V3) are kept next to the legacy one ----
+  await reset();
+  await check('three signatures: open, undo, .grid.json and .xlsm keep all three byte for byte', `(async () => {
+    const s = [__rand(700), __rand(900), __rand(1100)], want = s.map(__b64), got = () => [book.vbaSig, book.vbaSigAgile, book.vbaSigV3];
+    const buf = await __xlsm(__rand(3000), ...s); __reset(); await openBuffer('Sigs.xlsm', buf);
+    const opened = JSON.stringify(got()) === JSON.stringify(want);
+    snapshot(); setCell('B1', 'x'); changed(); const small = !/vbaSig/.test(undoStack.at(-1)); restore(undoStack, redoStack);
+    const undone = JSON.stringify(got()) === JSON.stringify(want);
+    __dl.length = 0; await save('json'); const j = __dl[0].c; __reset(); await openBuffer('Sigs.grid.json', __buf(j));
+    const viaJson = JSON.stringify(got()) === JSON.stringify(want);
+    __dl.length = 0; await save(); const f = await __zip(__dl[0].c), ct = f['[Content_Types].xml'], rels = f['xl/_rels/vbaProject.bin.rels'] || '';
+    return [opened, small, undone, viaJson, [f['xl/vbaProjectSignature.bin'], f['xl/vbaProjectSignatureAgile.bin'], f['xl/vbaProjectSignatureV3.bin']].every((b, i) => b === want[i]),
+      ct.includes('<Override PartName="/xl/vbaProjectSignatureAgile.bin" ContentType="application/vnd.ms-office.vbaProjectSignatureAgile"/>'),
+      ct.includes('<Override PartName="/xl/vbaProjectSignatureV3.bin" ContentType="application/vnd.ms-office.vbaProjectSignatureV3"/>'),
+      rels.includes('Type="http://schemas.microsoft.com/office/2014/relationships/vbaProjectSignatureAgile" Target="vbaProjectSignatureAgile.bin"'),
+      rels.includes('Type="http://schemas.microsoft.com/office/2020/07/relationships/vbaProjectSignatureV3" Target="vbaProjectSignatureV3.bin"'), __problems(f)];
+  })()`, [true, true, true, true, true, true, true, true, true, []]);
+  await check('.grid.json: a signature that is not base64 is left out', `(async () => { __reset(); await openBuffer('S.grid.json', __buf(JSON.stringify({ sheets: [{ name: 'S' }], vba: 'AAAA', vbaSigAgile: 'no!', vbaSigV3: 'AAAA' }))); return [book.vbaSigAgile, book.vbaSigV3]; })()`, [null, 'AAAA']);
+
+  // ---- code names: one sheet per code name; a deleted sheet's code name goes with it ----
+  await reset();
+  await check('duplicate code names: only the first sheet keeps it, the .xlsm has it once', `(async () => {
+    __reset(); await openBuffer('D.grid.json', __buf(JSON.stringify({ sheets: [{ name: 'Data' }, { name: 'Two' }], vba: 'AAAA', codeNames: { workbook: 'ThisWorkbook', sheets: { Data: 'Sheet1', Two: 'Sheet1' } } })));
+    __dl.length = 0; await save(); const f = await __zip(__dl[0].c);
+    return [JSON.stringify(book.codeNames.sheets), Object.keys(f).filter(n => /^xl\\/worksheets\\/sheet\\d+\\.xml$/.test(n)).reduce((n, k) => n + (f[k].match(/codeName="Sheet1"/g) || []).length, 0)];
+  })()`, ['{"Data":"Sheet1"}', 1]);
+  await check('delete a sheet: its code name goes, undo brings it back, a new sheet of that name gets none', `(async () => {
+    const buf = await __xlsm(__rand(3000)); __reset(); await openBuffer('Del.xlsm', buf);
+    deleteSheetAt(0); const gone = JSON.stringify(book.codeNames.sheets);
+    restore(undoStack, redoStack); const back = JSON.stringify(book.codeNames.sheets);
+    deleteSheetAt(0); applyRename(0, 'Data');
+    __dl.length = 0; await save(); const f = await __zip(__dl[0].c);
+    return [gone, back, S().name, f['xl/worksheets/sheet1.xml'].match(/<sheetPr[^>]*codeName="([^"]*)"/)?.[1] ?? null];
+  })()`, ['{}', '{"Data":"Sheet1"}', 'Data', null]);
+
+  // ---- the bar (role=status) is only rewritten when its text changes ----
+  await check('bar: autosaves that change nothing leave its text alone', `(async () => {
+    const buf = await __xlsm(__rand(3000)); __reset(); await openBuffer('Bar.xlsm', buf);
+    await new Promise(r => setTimeout(r, 700)); let n = 0;
+    // Count writes, not DOM mutations: Chromium skips the mutation for an equal text, a screen reader may not.
+    const el = document.querySelector('#vbaBar'), d = Object.getOwnPropertyDescriptor(Node.prototype, 'textContent');
+    Object.defineProperty(el, 'textContent', { configurable: true, get() { return d.get.call(this); }, set(v) { n++; d.set.call(this, v); } });
+    changed(); await new Promise(r => setTimeout(r, 700)); changed(); await new Promise(r => setTimeout(r, 700));
+    delete el.textContent; return [n, el.textContent];
+  })()`, [0, BAR]);
 
   // ---- Desk macros round trip through .xlsx and .grid.json ----
   const two = `book.macros = [{ name: 'Bold', relative: false, origin: 'A1', steps: [{ op: 'select', ref: 'C3' }, { op: 'fmt', key: 'b', val: true }] }, { name: 'Hi', relative: true, origin: 'A1', steps: [{ op: 'type', raw: 'hi' }] }];`;

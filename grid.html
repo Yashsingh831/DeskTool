@@ -306,8 +306,8 @@ let saveTimer;
 // Macros and VBA sit outside undo: snapshots leave them out and restore() keeps the current ones.
 // A whole-book replacement (New, Open) takes a full snapshot, which carries them, so undo and redo bring them back.
 // codeNames is small and stays in snapshots, so a sheet rename and its undo keep it matched.
-const bookJson = () => JSON.stringify({ ...book, macros: undefined, vba: undefined, vbaSig: undefined });
-function swapBook(next) { const old = book; book = next; if (Object.hasOwn(next, 'macros')) return; for (const k of ['macros', 'vba', 'vbaSig']) if (old[k] !== undefined) book[k] = old[k]; }
+const bookJson = () => JSON.stringify({ ...book, macros: undefined, ...Object.fromEntries(VBA_KEYS.map(k => [k, undefined])) });
+function swapBook(next) { const old = book; book = next; if (Object.hasOwn(next, 'macros')) return; for (const k of ['macros', ...VBA_KEYS]) if (old[k] !== undefined) book[k] = old[k]; }
 function snapshot(full) { if (running) return; undoStack.push(full ? JSON.stringify(book) : bookJson()); if (undoStack.length > 100) undoStack.shift(); redoStack.length = 0; }
 function restore(from, to) { finishAway(); if (!from.length) return; if (recording) note(UNDO_NOTE); const next = JSON.parse(from.pop()); to.push(Object.hasOwn(next, 'macros') ? JSON.stringify(book) : bookJson()); swapBook(next); const sel = [anchor, cur]; useSheet(Math.min(book.active, book.sheets.length - 1)); [anchor, cur] = sel; docname.value = book.name; changed(); }
 function changed() {
@@ -322,15 +322,29 @@ function changed() {
   }, 500);
 }
 const VBA_BAR = 'This workbook contains macros from Excel. Desk keeps them when you save as .xlsm, but never runs them.';
-function showVbaBar(tooBig) { $('vbaBar').hidden = !book.vba; $('vbaBar').textContent = VBA_BAR + (tooBig ? ' They are too large to keep in autosave; save to a file.' : ''); }
+function showVbaBar(tooBig) {
+  const b = $('vbaBar'), t = VBA_BAR + (tooBig ? ' They are too large to keep in autosave; save to a file.' : '');
+  b.hidden = !book.vba;
+  if (b.textContent !== t) b.textContent = t; // role=status: rewriting the same text could be announced again
+}
 // Excel VBA is kept as base64 and only ever written back into a file, never run. Code names become XML
 // attributes, so only identifiers pass. Used for every source: an opened file, .grid.json and autosave.
 const B64 = v => typeof v === 'string' && v.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(v) ? v : null;
 const CODE_NAME = v => typeof v === 'string' && /^\p{L}[\p{L}\p{N}_]{0,30}$/u.test(v) ? v : null;
+// Book field, part in xl/, relationship from vbaProject.bin, content type: the legacy, Agile and V3 signatures.
+const VBA_SIGS = [
+  ['vbaSig', 'vbaProjectSignature.bin', 'http://schemas.microsoft.com/office/2006/relationships/vbaProjectSignature', 'application/vnd.ms-office.vbaProjectSignature'],
+  ['vbaSigAgile', 'vbaProjectSignatureAgile.bin', 'http://schemas.microsoft.com/office/2014/relationships/vbaProjectSignatureAgile', 'application/vnd.ms-office.vbaProjectSignatureAgile'],
+  ['vbaSigV3', 'vbaProjectSignatureV3.bin', 'http://schemas.microsoft.com/office/2020/07/relationships/vbaProjectSignatureV3', 'application/vnd.ms-office.vbaProjectSignatureV3'],
+];
+const VBA_KEYS = ['vba', ...VBA_SIGS.map(([k]) => k)]; // the big base64 fields, kept out of undo snapshots
 function vbaOf(o) {
-  const vba = B64(o?.vba), sh = o?.codeNames?.sheets;
-  if (!vba) return { vba: null, vbaSig: null, codeNames: null };
-  return { vba, vbaSig: B64(o.vbaSig), codeNames: { workbook: CODE_NAME(o.codeNames?.workbook), sheets: Object.fromEntries(Object.entries(sh && typeof sh === 'object' ? sh : {}).filter(([, v]) => CODE_NAME(v))) } };
+  const vba = B64(o?.vba), sh = o?.codeNames?.sheets, seen = new Set();
+  const out = { vba, ...Object.fromEntries(VBA_SIGS.map(([k]) => [k, vba && B64(o[k])])), codeNames: null };
+  if (!vba) return out;
+  // One sheet per code name (VBA names ignore case): the first keeps it.
+  out.codeNames = { workbook: CODE_NAME(o.codeNames?.workbook), sheets: Object.fromEntries(Object.entries(sh && typeof sh === 'object' ? sh : {}).filter(([, v]) => CODE_NAME(v) && !seen.has(v.toLowerCase()) && seen.add(v.toLowerCase()))) };
+  return out;
 }
 function useSheet(i) {
   book.active = i;
@@ -1074,7 +1088,8 @@ function applyRename(i, raw) {
 }
 function deleteSheetAt(i) {
   noRec('Deleting a sheet'); snapshot();
-  const [gone] = book.sheets.splice(i, 1);
+  const [gone] = book.sheets.splice(i, 1), cn = book.codeNames?.sheets;
+  if (cn && Object.hasOwn(cn, gone.name)) delete cn[gone.name]; // a later sheet of that name must not take its code name
   for (const s of book.sheets) for (const k in s.cells) if (s.cells[k].startsWith('=')) s.cells[k] = Formula.deleteSheetRefs(s.cells[k], gone.name);
   useSheet(Math.min(i, book.sheets.length - 1)); changed();
 }
@@ -1155,10 +1170,10 @@ async function xlsxBytes(kind = 'xlsx') {
   });
   return deskParts(await XlsxCharts.write(new Uint8Array(XLSX.write(wb, { type: 'array', bookType: kind })), sheets, { colW: (i, c) => book.sheets[i].colW[c] || DEFW, rowH }), !!vba);
 }
-const OREL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships', MSREL = 'http://schemas.microsoft.com/office/2006/relationships';
+const OREL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const relsXml = list => `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${list}</Relationships>`;
 // What SheetJS doesn't write: sheet code names (it falls back to the sheet name and garbles non-ASCII ones),
-// the VBA signature, and Desk macros as a customXml part (as write.html's citeZip adds b:Sources).
+// the VBA signatures, and Desk macros as a customXml part (as write.html's citeZip adds b:Sources).
 async function deskParts(bytes, vba) {
   if (!vba && !book.macros.length) return bytes; // nothing to add: the file as it was
   const zip = await JSZip.loadAsync(bytes), ct = '[Content_Types].xml', wbRels = 'xl/_rels/workbook.xml.rels', types = [];
@@ -1166,11 +1181,9 @@ async function deskParts(bytes, vba) {
   if (vba) {
     const cn = book.codeNames?.sheets || {};
     for (const [i, s] of book.sheets.entries()) { const c = Object.hasOwn(cn, s.name) && CODE_NAME(cn[s.name]); await edit(`xl/worksheets/sheet${i + 1}.xml`, x => x.replace(/(<sheetPr\b[^>]*?)\s+codeName="[^"]*"/, c ? `$1 codeName="${c}"` : '$1')); }
-    if (book.vbaSig) {
-      zip.file('xl/vbaProjectSignature.bin', book.vbaSig, { base64: true });
-      zip.file('xl/_rels/vbaProject.bin.rels', relsXml(`<Relationship Id="rId1" Type="${MSREL}/vbaProjectSignature" Target="vbaProjectSignature.bin"/>`));
-      types.push('<Override PartName="/xl/vbaProjectSignature.bin" ContentType="application/vnd.ms-office.vbaProjectSignature"/>');
-    }
+    const sigs = VBA_SIGS.filter(([k]) => book[k]);
+    sigs.forEach(([k, file, , type]) => { zip.file('xl/' + file, book[k], { base64: true }); types.push(`<Override PartName="/xl/${file}" ContentType="${type}"/>`); });
+    if (sigs.length) zip.file('xl/_rels/vbaProject.bin.rels', relsXml(sigs.map(([, file, rel], i) => `<Relationship Id="rId${i + 1}" Type="${rel}" Target="${file}"/>`).join('')));
   }
   if (book.macros.length) {
     let n = 1; while (zip.file(`customXml/item${n}.xml`)) n++;
@@ -1183,11 +1196,12 @@ async function deskParts(bytes, vba) {
   if (types.length) await edit(ct, x => x.replace('</Types>', types.join('') + '</Types>'));
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
 }
-// VBA, its signature and code names (Excel's names for the workbook and sheets), and Desk macros, from an
+// VBA, its signatures and code names (Excel's names for the workbook and sheets), and Desk macros, from an
 // .xlsx/.xlsm. The VBA is read as raw zip parts so its bytes stay exact; nothing here is ever run.
 async function macroPartsOf(bytes, wb) {
   const zip = await JSZip.loadAsync(bytes), part = p => zip.file(p)?.async('base64');
-  const out = vbaOf({ vba: await part('xl/vbaProject.bin'), vbaSig: await part('xl/vbaProjectSignature.bin'), codeNames: { workbook: wb.Workbook?.WBProps?.CodeName, sheets: Object.fromEntries(wb.SheetNames.map((n, i) => [n, wb.Workbook?.Sheets?.[i]?.CodeName])) } });
+  const sigs = Object.fromEntries(await Promise.all(VBA_SIGS.map(async ([k, file]) => [k, await part('xl/' + file)])));
+  const out = vbaOf({ vba: await part('xl/vbaProject.bin'), ...sigs, codeNames: { workbook: wb.Workbook?.WBProps?.CodeName, sheets: Object.fromEntries(wb.SheetNames.map((n, i) => [n, wb.Workbook?.Sheets?.[i]?.CodeName])) } });
   out.macros = []; out.dropped = 0;
   for (const p of Object.keys(zip.files).filter(p => /^customXml\/item\d+\.xml$/.test(p))) {
     const x = await zip.file(p).async('string');
@@ -1268,9 +1282,8 @@ async function openBuffer(name, buffer) {
       }
     }
     if (extra.dropped) say('Macros', `${extra.dropped} macro(s) in this file could not be read and were left out.`);
-    const { macros, vba = null, vbaSig = null, codeNames = null } = extra;
     noRec('Opening a file'); snapshot(true);
-    book = { ...blankBook(), name: baseName(f.name), sheets, macros, ...(vba ? { vba, vbaSig, codeNames } : {}) }; // plain books stay as before
+    book = { ...blankBook(), name: baseName(f.name), sheets, macros: extra.macros, ...(extra.vba ? Object.fromEntries(['codeNames', ...VBA_KEYS].map(k => [k, extra[k]])) : {}) }; // plain books stay as before
     docname.value = book.name; selChart = null; useSheet(0); changed();
   } catch (err) { say('Open', 'Could not open the file: ' + err.message); }
 }
@@ -1605,7 +1618,7 @@ docname.addEventListener('input', () => { book.name = docname.value; changed(); 
 try { book = JSON.parse(localStorage.getItem(KEY)); } catch {}
 if (!book?.sheets?.length) book = blankBook();
 { const m = Macros.validateBook(book.macros ?? []); book.macros = m.macros; if (m.dropped) say('Macros', `${m.dropped} macro(s) in this file could not be read and were left out.`); }
-{ const v = vbaOf(book); delete book.vba; delete book.vbaSig; delete book.codeNames; if (v.vba) Object.assign(book, v); }
+{ const v = vbaOf(book); for (const k of ['codeNames', ...VBA_KEYS]) delete book[k]; if (v.vba) Object.assign(book, v); }
 showVbaBar(false);
 book.view = { grid: true, heads: true, zoom: 100, formulas: false, ...(book.view || {}) };
 docname.value = book.name;
