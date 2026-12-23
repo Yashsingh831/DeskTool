@@ -1210,11 +1210,10 @@ async function docxSources(zip) {
   return null;
 }
 // CITATION and BIBLIOGRAPHY fields, simple or complex (split over runs), in a content control or not, become marker runs
-// mammoth keeps: U+E000 nonce JSON U+E001 (after U+E000/U+E001 are taken out of the text). A field that doesn't parse,
+// mammoth keeps: U+E000 nonce JSON U+E001 (document text keeps its own U+E000/U+E001: it cannot hold the nonce). A field that doesn't parse,
 // or isn't where Word puts it, stays as it is: mammoth shows its text. How many changes were made.
 function citeFields(x, nonce, cite) {
   let n = 0;
-  for (const t of [...x.getElementsByTagNameNS(W_NS, '*')].filter(e => /^(t|delText|instrText)$/.test(e.localName))) if (/[\uE000\uE001]/.test(t.textContent)) { t.textContent = t.textContent.replace(/[\uE000\uE001]/g, ''); n++; }
   const fields = [], stack = [];
   for (const el of x.getElementsByTagNameNS(W_NS, '*')) {
     const k = el.localName;
@@ -1236,7 +1235,7 @@ function citeFields(x, nonce, cite) {
     if (s.parentNode !== e.parentNode || (para && !isW(s.parentNode, 'body'))) return;
     const r = x.createRange(); r.setStartBefore(s); r.setEndAfter(e); r.deleteContents();
     const w = k => x.createElementNS(W_NS, 'w:' + k), run = w('r'), t = run.appendChild(w('t'));
-    t.textContent = '\uE000' + nonce + JSON.stringify(data).replace(/[\uE000\uE001]/g, c => '\\u' + c.charCodeAt(0).toString(16)) + '\uE001'; // data may hold them (an instr attribute is not stripped)
+    t.textContent = '\uE000' + nonce + JSON.stringify(data).replace(/[\uE000\uE001]/g, c => '\\u' + c.charCodeAt(0).toString(16)) + '\uE001'; // data may hold them (from an instr attribute)
     let m = run; if (para) { m = w('p'); m.append(run); }
     r.insertNode(m); n++;
   };
@@ -1267,7 +1266,7 @@ function citeMarkers(d, nonce) {
     const out = [];
     let bib = false;
     for (const part of t.data.split(/(\uE000[^\uE000\uE001]*\uE001)/)) {
-      if (!part.startsWith('\uE000' + nonce)) { const p = part.replace(/[\uE000\uE001]/g, ''); if (p) out.push(p); continue; } // not ours (a footnote's text): text
+      if (!part.startsWith('\uE000' + nonce)) { const p = part; if (p) out.push(p); continue; } // not ours (a footnote's text): text
       let v; try { v = JSON.parse(part.slice(1 + nonce.length, -1)); } catch { v = null; }
       if (v?.b) bib = true;
       else if (Array.isArray(v?.t)) out.push(citeEl(v.t.map(String), String(v.p || ''), String(v.h || '')));
@@ -1360,7 +1359,7 @@ function docxKit(rec, imgs, cites) {
       let j = i;
       while (j < kids.length && inline(kids[j])) j++;
       const g = kids.slice(i, j);
-      if (g.filter(n => n.nodeType !== 3 || n.nodeValue.trim()).length > 1) { out.push(new D.Paragraph({ children: runs({ childNodes: g }) })); i = j - 1; continue; }
+      if (g.filter(n => n.nodeType !== 3 || n.nodeValue.trim()).length > 1) { out.push(new D.Paragraph({ children: runs({ childNodes: g }), alignment: align(root) })); i = j - 1; continue; }
       one(kids[i]);
     }
     return out;
@@ -1383,9 +1382,9 @@ function docxKit(rec, imgs, cites) {
         const ps = el.querySelectorAll(':scope > p'), h = el.querySelector(':scope > h1');
         if (h && ps.length) cites.bib = { h, first: ps[0], last: ps[ps.length - 1] };
       }
-      if (tag === 'DIV' && el.querySelector('p,h1,h2,h3,h4,table,ul,ol,div')) return out.push(...blocks(el, level, listType));
+      if ((tag === 'DIV' || el.querySelector('table,ul,ol')) && el.querySelector('p,h1,h2,h3,h4,table,ul,ol,div')) return out.push(...blocks(el, level, listType));
       const cs = getComputedStyle(el), ml = parseFloat(cs.marginLeft) || 0;
-      out.push(new D.Paragraph({ children: el.matches(CITE) ? runs({ childNodes: [el] }) : runs(el), heading: el.classList.contains('title') ? D.HeadingLevel.TITLE : H[tag], alignment: align(el), indent: tag === 'BLOCKQUOTE' || ml > 0 ? { left: Math.round(ml * 15) || 720 } : undefined, spacing: { line: Math.round((parseFloat(cs.lineHeight) / parseFloat(cs.fontSize) || 1.15) * 240), after: Math.round((parseFloat(cs.marginBottom) || 0) * 15) } }));
+      out.push(new D.Paragraph({ children: el.matches(CITE + ',img') ? runs({ childNodes: [el] }) : runs(el), heading: el.classList.contains('title') ? D.HeadingLevel.TITLE : H[tag], alignment: align(el), indent: tag === 'BLOCKQUOTE' || ml > 0 ? { left: Math.round(ml * 15) || 720 } : undefined, spacing: { line: Math.round((parseFloat(cs.lineHeight) / parseFloat(cs.fontSize) || 1.15) * 240), after: Math.round((parseFloat(cs.marginBottom) || 0) * 15) } }));
     }
   }
   // Header/footer: one paragraph per line (each block, and the text between blocks), with its own alignment.

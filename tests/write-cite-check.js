@@ -411,7 +411,7 @@ window.T = {
     const parts = { 'customXml/item1.xml': '<b:Sources xmlns:b="nope"><b:Source>', 'customXml/item2.xml': SRC(BOOK('Wal17', 'Walker', 'Matthew', 'Why we sleep', '2017') + BOOK('Bad Tag', 'Bad', 'B', 'Badly tagged', '2001')) };
     await ev(openX(body, parts));
     await check('hostile: good fields live, the rest text', `[[...page.querySelectorAll('span.cite')].map(c => [c.dataset.tags, c.dataset.pages || '', c.dataset.hide || '']), [...page.querySelectorAll('p')].map(p => p.textContent), citeSources.map(s => s.tag), T.dialogs()]`,
-      [[['Wal17', '5 - 6', ''], ['Smi20', '', 'a'], ['BadTag Gho1', '', '']], ['A (Walker, 2017, pp. 5 - 6) B (Smi20) C (Bad, 2001; Gho1) D', 'E split', 'across F', 'G no tag', 'H ' + J({ t: ['Wal17'] }) + ' I', 'J never ended'], ['Wal17', 'BadTag'], []]);
+      [[['Wal17', '5 - 6', ''], ['Smi20', '', 'a'], ['BadTag Gho1', '', '']], ['A (Walker, 2017, pp. 5 - 6) B (Smi20) C (Bad, 2001; Gho1) D', 'E split', 'across F', 'G no tag', 'H \uE000' + J({ t: ['Wal17'] }) + '\uE001 I', 'J never ended'], ['Wal17', 'BadTag'], []]);
     await ev(openX(P(R('A '), WCITE(' CITATION Wal17 \\l 1033 ', '(Walker)')), { 'customXml/item1.xml': '<<<not xml' }));
     await check('hostile: malformed sources part', `[T.cites(), citeSources.length, T.dialogs()]`, [['(Wal17)'], 0, []]);
     await ev(openX(P(R('x'))));
@@ -493,7 +493,7 @@ window.T = {
     const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
     const fn = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:footnotes ${W}><w:footnote w:type="separator" w:id="-1"><w:p/></w:footnote><w:footnote w:type="continuationSeparator" w:id="0"><w:p/></w:footnote><w:footnote w:id="1"><w:p>${R('note \uE000keep me\uE001 end')}</w:p></w:footnote></w:footnotes>`;
     await ev(`T.docx(${J(P(R('See'), '<w:r><w:footnoteReference w:id="1"/></w:r>', R(' and '), WCITE(' CITATION Wal17 \\l 1033 ', 'x')))}, { 'word/footnotes.xml': ${J(fn)}, 'word/_rels/document.xml.rels': ${J(fnRels)} }).then(T.openDocx)`);
-    await check('private-use text outside the body is kept', `[page.textContent.includes('note keep me end'), T.cites(), T.dialogs()]`, [true, ['(Wal17)'], []]);
+    await check('private-use text outside the body is kept', `[page.textContent.includes('note \uE000keep me\uE001 end'), T.cites(), T.dialogs()]`, [true, ['(Wal17)'], []]);
   });
 
   await step('unknown Word style survives autosave', async () => {
@@ -523,6 +523,30 @@ window.T = {
       await check(`${name} table in a cell survives save and reopen`, `__z.file('word/document.xml').async('string').then(x => { const d = T.xml(x), tcs = [...d.getElementsByTagName('w:tc')];
         return [x.includes('INNER'), tcs.every(tc => [...tc.children].at(-1).nodeName === 'w:p'), page.textContent.includes('INNER'), page.textContent.includes('Label'), T.dialogs()]; })`, [true, true, true, true, []]);
     }
+  });
+
+  // Fix round 3.
+  await step('private-use characters are kept on open', async () => {
+    await ev(openX(P(R('A\uE000B\uE001C'))));
+    await check('U+E000/U+E001 in text, no citations', `[page.textContent, T.dialogs()]`, ['A\uE000B\uE001C', []]);
+    await ev(openX(P(R('x\uE000'), WCITE(' CITATION Wal17 \\l 1033 ', '(W)'), R('\uE001y')), { 'customXml/item1.xml': SRC(BOOK('Wal17', 'Walker', 'Matthew', 'Why we sleep', '2017')) }));
+    await check('U+E000/U+E001 next to a citation', `[page.querySelector('p').textContent, T.cites(), page.querySelector('span.cite')?.dataset.tags, T.dialogs()]`, ['x\uE000(Walker, 2017)\uE001y', ['(Walker, 2017)'], 'Wal17', []]);
+  });
+
+  await step('cell alignment and blocks in inline wrappers', async () => {
+    await ev(`T.open('<table><tr><td style="text-align:center"><b>A</b> and <i>B</i></td></tr></table><p>after</p>')`);
+    await check('a centred cell of loose inline content saves centred', `T.saveBuf().then(T.zip).then(z => z.file('word/document.xml').async('string')).then(x => { const tc = T.xml(x).getElementsByTagName('w:tc')[0]; return [tc.getElementsByTagName('w:p').length, tc.getElementsByTagName('w:jc')[0]?.getAttribute('w:val'), tc.textContent]; })`, [1, 'center', 'A and B']);
+    for (const [name, html] of [['table in span', '<span><table><tr><td>INNER1</td></tr></table></span>'], ['list in blockquote', '<blockquote><ul><li>INNER2</li></ul></blockquote>'], ['list in h2', '<h2><ol><li>INNER3</li></ol></h2>'], ['table in a', '<a href="https://example.org"><table><tr><td>INNER4</td></tr></table></a>']]) {
+      await ev(`T.open(${J('<p>before</p>' + html + '<p>after</p>')})`);
+      await ev(reopen);
+      await check(`${name} survives save and reopen`, `__z.file('word/document.xml').async('string').then(x => [/INNER\\d/.exec(x)?.[0], /INNER\\d/.exec(page.textContent)?.[0], page.textContent.includes('after'), T.dialogs()])`, [html.match(/INNER\d/)[0], html.match(/INNER\d/)[0], true, []]);
+    }
+  });
+
+  await step('an image alone in a cell or the body', async () => {
+    const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    await ev(`T.open(${J('<table><tr><td><img src="' + png + '" width="10" height="10"></td></tr></table><img src="' + png + '" width="10" height="10"><p>after</p>')})`);
+    await check('an image alone saves with its media part and drawing', `T.saveBuf().then(T.zip).then(async z => { const x = await z.file('word/document.xml').async('string'), d = T.xml(x), tc = d.getElementsByTagName('w:tc')[0]; return [Object.keys(z.files).some(f => /^word\\/media\\//.test(f)), tc.getElementsByTagName('w:drawing').length, d.getElementsByTagName('w:drawing').length]; })`, [true, 1, 2]);
   });
 
   console.log(fails ? `\n${fails} FAILED` : '\nall citation checks OK');
