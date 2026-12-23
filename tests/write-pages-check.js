@@ -447,14 +447,14 @@ window.T = {
     } catch (e) { fails++; console.log(`FAIL undo groups typing — ${e.message.split('\n')[0]}`); }
   }
 
-  // Header, footer, watermark, border and page colour on every sheet; page numbers.
+  // Header, footer, watermark, border and page colour on every sheet; page numbers. The border is checked as present, not as 2px: Chrome snaps it to whole device pixels (1.6px at 125% scaling).
   await check('copies on every sheet', `(async () => {
     await T.open(T.bigDoc(12)); ftr.innerHTML = 'Confidential'; ftr.dispatchEvent(new Event('input'));
     setLayout('watermark', 'DRAFT'); setLayout('pageColor', '#fbf7ec'); setLayout('border', true); await T.settle();
     const sh = T.sheets();
     return [sh.length === pager.pages() && sh.length > 3, T.hfAll('f').every(t => t === 'Confidential'),
       sh.every(s => [...s.querySelectorAll('.wmc')].some(w => w.textContent === 'DRAFT' && w.checkVisibility())),
-      sh.every(s => getComputedStyle(s).backgroundColor === 'rgb(251, 247, 236)'), sh.every(s => getComputedStyle(s, '::after').borderTopWidth === '2px')];
+      sh.every(s => getComputedStyle(s).backgroundColor === 'rgb(251, 247, 236)'), sh.every(s => { const a = getComputedStyle(s, '::after'); return a.borderTopStyle === 'solid' && parseFloat(a.borderTopWidth) >= 1; })];
   })()`, [true, true, true, true, true]);
   await check('insert keeps text', `(async () => {
     insertPageNumber('bottom', 'right', 'pageof'); await T.settle(); const p = ftr.querySelector('.pnum');
