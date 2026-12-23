@@ -42,7 +42,7 @@ const Pager = {
       const w = document.createTreeWalker(b, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT), r = document.createRange();
       for (let nd = w.nextNode(); nd; nd = w.nextNode()) {
         if (nd.nodeType === 1) { if (nd.tagName === 'IMG' && top(nd) >= lineTop - 1) return [nd.parentNode, [...nd.parentNode.childNodes].indexOf(nd)]; continue; }
-        // Text in an inline non-editable element (a mail-merge field) is one piece: a gap goes before it, never inside.
+        // Text in an inline non-editable element (a mail-merge field, a citation) is one piece: a gap goes before it, never inside.
         const ne = nd.parentElement.closest('[contenteditable="false"]');
         if (ne && ne !== b && b.contains(ne)) { if (top(ne) >= lineTop - 1) return [ne.parentNode, [...ne.parentNode.childNodes].indexOf(ne)]; continue; }
         r.selectNodeContents(nd); if (y(r.getBoundingClientRect().bottom) <= lineTop + 1) continue;
@@ -93,6 +93,7 @@ const Pager = {
       if (/^(UL|OL|BLOCKQUOTE|DIV)$/.test(b.tagName) && b.children.length) {
         for (const c of b.children) if (!isGap(c) && y(c.getBoundingClientRect().bottom) > lim()) return breakBlock(c);
       }
+      if (b.parentElement?.classList.contains('bib')) return push(b); // a bibliography entry moves to the next sheet whole
       const ls = lines(b);
       let i = ls.findIndex(l => l.bottom > lim());
       if (i < 0) return false;                       // only padding/margin crosses

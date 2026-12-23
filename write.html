@@ -66,6 +66,15 @@
   :is(#page, #mergePrint) .footnotes { border-top: 1px solid #999; margin-top: 18pt; padding-top: 6pt; font-size: 9pt; }
   :is(#page, #mergePrint) .toc { border: 1px solid #d0d7de; padding: 8px 12px; margin: 8pt 0; }
   :is(#page, #mergePrint) .toc a { color: inherit; text-decoration: none; display: block; }
+  #page .cite { cursor: pointer; border-radius: 2px; } #page .cite:hover { background: #e3e7ed; } /* a citation: click to edit; page gaps go before it (pager posAt) */
+  :is(#page, #mergePrint) .bib { margin: 8pt 0; } :is(#page, #mergePrint) .bib > p { padding-left: 1.27cm; text-indent: -1.27cm; } /* entries move to the next sheet whole (pager) */
+  dialog.src form { max-height: 85vh; overflow: auto; width: 560px; }
+  dialog.src .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; }
+  dialog.src .role { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+  dialog.src .person { display: flex; gap: 4px; } dialog.src .person input { flex: 1; min-width: 0; }
+  dialog.src .role > button, dialog.src .person button { align-self: flex-start; border: 1px solid #d0d7de; background: #fff; border-radius: 4px; padding: 3px 8px; cursor: pointer; }
+  dialog.src .err { color: #cf222e; } dialog.src .note { color: #57606a; font-size: 12px; } dialog.src .prev { min-height: 3em; border: 1px solid #d0d7de; border-radius: 4px; padding: 6px 8px; font-size: 13px; }
+  dialog.src select.list { min-height: 12em; }
   /* Print merged: each recipient's copy, laid out by print CSS alone (no sheets, no live pagination). */
   #mergePrint { display: none; font: 11pt/1.15 var(--body, Calibri, Carlito, "Segoe UI", sans-serif); }
   .mcopy { display: flow-root; } .mcopy + .mcopy { break-before: page; } #mergePrint .pb { break-after: page; }
@@ -124,6 +133,7 @@
 
 <script src="common.js"></script>
 <script src="merge.js"></script>
+<script src="citations.js"></script>
 <script src="pager.js"></script>
 <script>
 const KEY = 'desk.write';
@@ -219,6 +229,8 @@ function changed() {
   if (!layout) return;
   wordsDirty = true; // counted once pagination is done, off the keystroke path
   paintChips(); // a field that came back by undo, redo or paste shows what preview shows
+  if (page.dataset.cstyle && page.dataset.cstyle !== citeStyle) { citeStyle = page.dataset.cstyle; updateState(); } // a style change undone or redone
+  if (citeKeyNow() !== citeKey) refreshCitations(); // a citation came or went (typing, undo, paste)
   repaginate();
   renderNav(); renderComments();
   autosave();
@@ -226,7 +238,7 @@ function changed() {
 function autosave() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
-    try { localStorage.setItem(KEY, JSON.stringify({ name: docname.value, html: templateHTML(page), header: hdr.innerHTML, footer: ftr.innerHTML, layout })); document.getElementById('saved').textContent = 'Saved on this computer'; }
+    try { localStorage.setItem(KEY, JSON.stringify({ name: docname.value, html: templateHTML(page), header: hdr.innerHTML, footer: ftr.innerHTML, layout, sources: citeSources, citeStyle })); document.getElementById('saved').textContent = 'Saved on this computer'; }
     catch { document.getElementById('saved').textContent = 'Too large to autosave — use File › Save'; }
   }, 600);
 }
@@ -390,8 +402,9 @@ function setLayout(k, v) { layout[k] = v; applyLayout(); }
 
 function load(d) {
   docname.value = d.name || 'Document1';
-  page.innerHTML = d.html || '<p><br></p>'; chipsFromText(page); pager.scrub(); ownUndo.length = ownRedo.length = 0;
+  page.innerHTML = d.html || '<p><br></p>'; chipsFromText(page); fixCites([page]); pager.scrub(); ownUndo.length = ownRedo.length = 0;
   hdr.innerHTML = d.header || ''; ftr.innerHTML = d.footer || '';
+  setCiteData(d.sources, d.citeStyle);
   layout = { ...defaultLayout(), ...(d.layout || {}) }; // older documents: new keys get their defaults
   applyLayout();
 }
@@ -553,7 +566,7 @@ const caret = () => { const s = getSelection(), r = s.rangeCount && s.getRangeAt
 function ownEdit(fn) {
   const sel = caret();
   recorder.observe(page, { subtree: true, childList: true, characterData: true, characterDataOldValue: true, attributes: true, attributeOldValue: true });
-  try { fn(); } finally {
+  try { fn(); if (citeKeyNow() !== citeKey) refreshCitations(); } finally { // a renumbering goes in the same step
     const steps = recorder.takeRecords().map(r => (r.type === 'childList' ? { t: r.target, add: [...r.addedNodes], rem: [...r.removedNodes], next: r.nextSibling } : { t: r.target, a: r.attributeName, v: r.oldValue }));
     recorder.disconnect();
     if (steps.length) { ownUndo.push({ steps, sel, after: caret(), sig: docSig() }); ownRedo.length = 0; nativeRedo = 0; }
@@ -595,7 +608,7 @@ function markDeleted(r, back) {
   sc.nodeType === 3 ? (so ? x.setStartAfter(sc) : x.setStartBefore(sc)) : x.setStart(sc, so);
   ec.nodeType === 3 ? (eo ? x.setEndAfter(ec) : x.setEndBefore(ec)) : x.setEnd(ec, eo);
   const root = x.commonAncestorContainer, w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), texts = [], ps = new Set();
-  for (let n = root.nodeType === 3 ? root : w.nextNode(); n; n = w.nextNode()) { const c = elAt(n).closest(CHIP); if ((n.length || c) && x.comparePoint(n, 0) >= 0 && x.comparePoint(n, n.length) <= 0 && texts.at(-1) !== (c || n)) texts.push(c || n); } // a field is marked whole (it may show nothing in preview)
+  for (let n = root.nodeType === 3 ? root : w.nextNode(); n; n = w.nextNode()) { const c = elAt(n).closest(CHIP + ',' + CITE); if ((n.length || c) && x.comparePoint(n, 0) >= 0 && x.comparePoint(n, n.length) <= 0 && texts.at(-1) !== (c || n)) texts.push(c || n); } // a field is marked whole (it may show nothing in preview)
   for (const t of texts) {
     if (inMark(t, 'del')) continue;
     const ins = inMark(t, 'ins');
@@ -693,12 +706,15 @@ const CHIP = 'span.mf[data-field]', SHEETJS = 'vendor/xlsx.full.min.js';
 let mergeData = null, mergeStatus = 'No recipients yet', previewOn = false, previewAt = 0;
 const fieldText = f => '«' + f + '»';
 function chipEl(f) { const c = document.createElement('span'); c.className = 'mf'; c.contentEditable = 'false'; c.dataset.field = f; c.textContent = fieldText(f); return c; }
-// pager.cleanHTML(root) with every field as «NAME»; plain: fields as bare text (.html/.doc saves).
-function templateHTML(root, plain = false) {
+// pager.cleanHTML(root) with every field as «NAME»; plain: fields as bare text, citations and the bibliography as plain
+// formatted text (.html/.doc saves); live (with plain, for the clipboard): citations and the bibliography kept, unlocked,
+// for a paste in Desk to make live again.
+function templateHTML(root, plain = false, live = false) {
   const h = pager.cleanHTML(root);
-  if (!root.querySelector(CHIP)) return h;
+  if (!root.querySelector(CHIP) && !(plain && root.querySelector(CITE + ',' + BIB))) return h;
   const t = document.createElement('template'); t.innerHTML = h; // inert: nothing in it loads or runs
   t.content.querySelectorAll(CHIP).forEach(c => (plain ? c.replaceWith(fieldText(c.dataset.field)) : (c.textContent = fieldText(c.dataset.field))));
+  if (plain) t.content.querySelectorAll(CITE + ',' + BIB).forEach(c => (live ? c.removeAttribute('contenteditable') : c.replaceWith(...c.childNodes)));
   return t.innerHTML;
 }
 // Shows each field as preview says; true when any changed.
@@ -753,7 +769,7 @@ function chipsFromText(root) {
 let pastedFrom = null; // the top-level block before a paste or drop, while it is under way
 const topOf = n => { while (n && n.parentNode !== page) n = n.parentNode; return n; };
 // Fields from «Name» text in the top-level blocks a through b.
-function chipsBetween(a, b) { for (let x = a; x; x = x.nextSibling) { if (x.nodeType === 1 && !pager.isGap(x)) chipsFromText(x); if (x === b) break; } }
+function chipsBetween(a, b) { const xs = []; for (let x = a; x; x = x.nextSibling) { if (x.nodeType === 1 && !pager.isGap(x)) xs.push(x); if (x === b) break; } xs.forEach(x => chipsFromText(x)); fixCites(xs); }
 function insertField(name) {
   if (mergeBusy()) return;
   if (!mergeData || lastEditable !== page || !savedRange) return; // no fields in the header or footer
@@ -789,6 +805,260 @@ async function selectRecipients() {
   const out = [rows && num(rows, 'row'), cols && num(cols, 'column')].filter(Boolean), max = [rows && Merge.MAX_RECORDS.toLocaleString('en') + ' rows', cols && Merge.MAX_FIELDS + ' columns'].filter(Boolean);
   mergeStatus = `${num(d.records.length, 'recipient')} from ${f.name}` + (out.length ? ` (${out.join(' and ')} left out — the limit is ${max.join(' and ')})` : '');
   setPreview(previewOn); // the new list's values, or preview off for an empty list
+}
+
+/* ---------- citations & bibliography ---------- */
+// A citation is <span class="cite" contenteditable="false" data-tags="Wal17 Smi20" data-pages="23" data-hide="ayt">, the
+// bibliography one locked <div class="bib"> (a heading, one <p> per entry). Both show what Cite.format makes of the
+// document's sources (citeSources, cleaned by Cite.cleanSource) in citeStyle, rendered as text, never as HTML.
+// refreshCitations() rewrites them: inside an ownEdit it is part of that undo step (ownEdit calls it when a citation came
+// or went); otherwise (typing, the browser's undo, source edits) it is no step and is not tracked. The style also sits on
+// #page (data-cstyle) so undoing a style change brings it back.
+const CITE = 'span.cite', BIB = 'div.bib';
+let citeSources = [], citeStyle = 'apa', citeKey = '';
+function citeEl(tags, pages, hide) {
+  const c = document.createElement('span'); c.className = 'cite'; c.contentEditable = 'false'; c.dataset.tags = tags.join(' ');
+  if (pages) c.dataset.pages = pages; if (hide) c.dataset.hide = hide;
+  return c;
+}
+function bibEl() { const b = document.createElement('div'); b.className = 'bib'; b.contentEditable = 'false'; return b; }
+const citeOf = c => ({ tags: (c.dataset.tags || '').split(/\s+/).filter(Boolean), pages: c.dataset.pages || '', hide: c.dataset.hide || '' });
+// What a render depends on in the page: every citation's data, in order, and whether there is a bibliography.
+const citeKeyNow = () => [...page.querySelectorAll(CITE)].map(c => [c.dataset.tags, c.dataset.pages, c.dataset.hide].join('/')).join('|') + (page.querySelector(BIB) ? '#' : '');
+// el's content as the segments {t, i?}; written only when it differs (so an undone step's text stays as it was). 1 if written.
+function setSegs(el, segs) {
+  const t = document.createElement('span');
+  for (const s of segs) t.append(s.i ? Object.assign(document.createElement('i'), { textContent: s.t }) : s.t);
+  if (t.innerHTML === el.innerHTML) return 0;
+  el.replaceChildren(...t.childNodes); return 1;
+}
+function refreshCitations() {
+  const cs = [...page.querySelectorAll(CITE)], r = Cite.format(citeStyle, citeSources, cs.map(citeOf)), bib = page.querySelector(BIB);
+  let n = 0;
+  cs.forEach((c, i) => (n += setSegs(c, r.cites[i])));
+  if (bib) {
+    // Anything but the heading, the entries and page gaps (between entries) goes; the heading keeps its id (contents links).
+    [...bib.childNodes].forEach(x => { if (!pager.isGap(x) && !(x.nodeType === 1 && /^(H1|P)$/.test(x.tagName))) { x.remove(); n++; } });
+    let h = bib.querySelector(':scope > h1');
+    if (!h) { h = bib.insertBefore(document.createElement('h1'), bib.firstChild); n++; }
+    bib.querySelectorAll(':scope > h1').forEach(x => { if (x !== h) { x.remove(); n++; } });
+    if (h.textContent !== r.bib.heading) { h.textContent = r.bib.heading; n++; }
+    const ps = [...bib.querySelectorAll(':scope > p')], es = r.bib.entries.length ? r.bib.entries : [[{ t: 'There are no sources in the document.' }]];
+    es.forEach((segs, i) => { const p = ps[i] || (n++, bib.appendChild(document.createElement('p'))); n += setSegs(p, segs); });
+    ps.slice(es.length).forEach(p => { p.remove(); n++; });
+  }
+  citeKey = citeKeyNow();
+  if (n) repaginate({ full: true }); // text changed anywhere, maybe before the edit
+}
+// Sources from a file or the autosave: cleaned, one per tag, at most Cite.MAX_SOURCES; a style Desk doesn't have yet is APA.
+function setCiteData(sources, style) {
+  const out = [], seen = new Set();
+  let dropped = 0;
+  for (const raw of Array.isArray(sources) ? sources : []) {
+    const s = Cite.cleanSource(raw);
+    if (!s || seen.has(s.tag)) continue;
+    if (out.length >= Cite.MAX_SOURCES) { dropped++; continue; }
+    seen.add(s.tag); out.push(s);
+  }
+  citeSources = out;
+  citeStyle = Cite.STYLES.some(x => x.id === style && x.ready) ? style : 'apa';
+  page.dataset.cstyle = citeStyle;
+  refreshCitations(); updateState();
+  if (dropped) say('Sources', `A document can have up to ${Cite.MAX_SOURCES.toLocaleString('en')} sources: ${dropped} more were left out.`);
+}
+// Citations and the bibliography as a file or a paste may have them: valid tags only, locked, one bibliography (one
+// already outside the pasted roots wins; a pasted one stays as plain text).
+function fixCites(roots) {
+  for (const r of roots) for (const c of r.querySelectorAll(CITE)) {
+    const tags = (c.dataset.tags || '').split(/\s+/).filter(t => Cite.TAG_RE.test(t));
+    if (!tags.length) { c.replaceWith(...c.childNodes); continue; }
+    c.dataset.tags = tags.join(' ');
+    const hide = (c.dataset.hide || '').replace(/[^ayt]/g, ''), pages = cleanCiteText(c.dataset.pages);
+    if (hide) c.dataset.hide = hide; else c.removeAttribute('data-hide');
+    if (pages) c.dataset.pages = pages; else c.removeAttribute('data-pages');
+    if (c.getAttribute('contenteditable') !== 'false') c.contentEditable = 'false';
+  }
+  const inside = b => roots.some(r => r.contains(b)), bibs = [...page.querySelectorAll(BIB)];
+  if (!bibs.some(inside)) return;
+  const keep = bibs.find(b => !inside(b)) || bibs[0];
+  bibs.forEach(b => { if (b !== keep) b.replaceWith(...b.childNodes); else if (b.getAttribute('contenteditable') !== 'false') b.contentEditable = 'false'; });
+}
+const cleanCiteText = v => String(v || '').replace(/[\x00-\x1F\uFFFE\uFFFF]/g, '').trim().slice(0, Cite.MAX_FIELD);
+const citedTags = () => new Set([...page.querySelectorAll(CITE)].flatMap(c => citeOf(c).tags));
+const missingTags = () => { const have = new Set(citeSources.map(s => s.tag)); return [...citedTags()].filter(t => !have.has(t)); };
+const srcType = s => Cite.SOURCE_TYPES.find(t => t.id === s.type) || Cite.SOURCE_TYPES.at(-1);
+const srcAuthor = s => { const r = s.roles[srcType(s).roles[0]]; return r?.corporate || (r?.people || []).map(p => [p.last, p.first].filter(Boolean).join(' ')).join(', '); };
+const srcLabel = s => (s.placeholder ? s.tag + ' (placeholder)' : [srcAuthor(s), s.fields.Year, s.fields.Title].filter(Boolean).join(', ') || s.tag);
+function sortSources(by) {
+  const k = s => (by === 'title' ? s.fields.Title : by === 'year' ? s.fields.Year : srcAuthor(s)) || '';
+  return citeSources.slice().sort((a, b) => k(a).localeCompare(k(b), undefined, { sensitivity: 'base', numeric: true }) || srcLabel(a).localeCompare(srcLabel(b)));
+}
+// Source edits are not undo steps (as in Word): the page follows them, and the autosave keeps them.
+function sourcesChanged() { refreshCitations(); changed(); }
+function addSource(s) {
+  if (citeSources.length >= Cite.MAX_SOURCES) { say('Sources', `A document can have up to ${Cite.MAX_SOURCES.toLocaleString('en')} sources.`); return false; }
+  citeSources.push(s); sourcesChanged(); return true;
+}
+
+function insertCitation(tags) {
+  if (lastEditable !== page || !savedRange) return say('Insert citation', 'Click in the document body where the citation should go.');
+  pager.stripAround(savedRange); restoreSel();
+  const r = getSelection().getRangeAt(0).cloneRange(), c = citeEl(tags);
+  if (trackOn) return trackEdit(r, c); // ownEdit renders it, in the same step
+  ownEdit(() => { r.deleteContents(); r.insertNode(c); r.setStartAfter(c); putCaret(r); });
+}
+const citeMenu = () => [
+  ...sortSources('author').map(s => { const l = srcLabel(s); return [escapeHtml(l.length > 90 ? l.slice(0, 89) + '…' : l), () => insertCitation([s.tag])]; }),
+  ...(citeSources.length ? ['-'] : []),
+  ['Add new source…', async () => { const missing = missingTags(), s = await sourceForm(null, missing); if (s && addSource(s) && !missing.includes(s.tag)) insertCitation([s.tag]); }], // a missing tag: reconnected, no new citation
+  ['Add new placeholder…', addPlaceholder],
+];
+async function addPlaceholder() {
+  const taken = new Set([...citeSources.map(s => s.tag), ...citedTags()]);
+  let n = 1; while (taken.has('Placeholder' + n)) n++;
+  const r = await ask('New placeholder', [{ name: 't', label: 'Placeholder name', value: 'Placeholder' + n }], { message: 'Cites as its name until you fill in its details (Manage sources › Edit).' });
+  if (!r) return;
+  const s = Cite.cleanSource({ tag: r.t.trim(), type: 'Misc', placeholder: true });
+  if (!s) return say('New placeholder', 'Use 1 to 40 letters, digits, dots, underscores or hyphens.');
+  if (citeSources.some(x => x.tag === s.tag)) return say('New placeholder', `"${s.tag}" is already a source in this document.`);
+  if (addSource(s)) insertCitation([s.tag]);
+}
+async function editCitation(c) {
+  const d = citeOf(c), others = sortSources('author').filter(s => !d.tags.includes(s.tag));
+  const r = await ask('Edit citation', [
+    { name: 'pages', label: 'Pages', value: d.pages },
+    { name: 'a', label: 'Hide author', type: 'checkbox', value: d.hide.includes('a') },
+    { name: 'y', label: 'Hide year', type: 'checkbox', value: d.hide.includes('y') },
+    { name: 't', label: 'Hide title', type: 'checkbox', value: d.hide.includes('t') },
+    ...(others.length ? [{ name: 'add', label: 'Add another source', type: 'select', options: [['', '(none)'], ...others.map(s => [s.tag, srcLabel(s).slice(0, 90)])] }] : []),
+  ], { message: c.textContent });
+  if (!r || !c.isConnected) return;
+  const hide = ['a', 'y', 't'].filter(k => r[k]).join(''), pages = cleanCiteText(r.pages);
+  ownEdit(() => { // ownEdit renders it: its data changed
+    if (pages) c.dataset.pages = pages; else c.removeAttribute('data-pages');
+    if (hide) c.dataset.hide = hide; else c.removeAttribute('data-hide');
+    if (r.add && citeSources.some(s => s.tag === r.add)) c.dataset.tags = [...d.tags, r.add].join(' ');
+  });
+}
+page.addEventListener('click', e => { const c = e.target.closest?.(CITE); if (c && page.isContentEditable) editCitation(c); });
+// A style change rewrites every citation and the bibliography as one undo step; never tracked.
+function setCiteStyle(id) {
+  if (id === citeStyle || !Cite.STYLES.some(x => x.id === id && x.ready)) return updateState();
+  ownEdit(() => { citeStyle = page.dataset.cstyle = id; refreshCitations(); });
+  updateState();
+}
+// The bibliography at the cursor, as a block; one per document, so an existing one moves here.
+function insertBibliography() {
+  if (lastEditable !== page || !savedRange) return say('Bibliography', 'Click in the document body where the bibliography should go.');
+  pager.lift(); restoreSel(); // no gaps go into the undo step with the old bibliography
+  const r = getSelection().getRangeAt(0).cloneRange();
+  ownEdit(() => {
+    page.querySelector(BIB)?.remove();
+    const b = bibEl(), top = topOf(r.startContainer);
+    if (!top || top === page) page.append(b);
+    else {
+      const part = (a, z) => { const x = document.createRange(); x.setStart(...a); x.setEnd(...z); return x.toString() || x.cloneContents().querySelector('img,' + CITE + ',' + CHIP); };
+      const at = [r.startContainer, r.startOffset];
+      if (!part([top, 0], at)) top.before(b); // at a block's start: before it
+      else if (!part(at, [top, top.childNodes.length])) top.after(b); // at its end: after it
+      else if (elAt(r.startContainer).closest('p,h1,h2,h3,h4,h5,h6,li,blockquote,pre') === top && splitBlock(r)) r.startContainer.before(b); // mid-paragraph: between its halves (in a list or table: after it)
+      else top.after(b);
+    }
+    if (!b.nextElementSibling) b.after(Object.assign(document.createElement('p'), { innerHTML: '<br>' })); // somewhere to type after it
+    refreshCitations();
+    const at = document.createRange(); at.setStart(b.nextElementSibling, 0); putCaret(at);
+  });
+}
+
+// The source form (New / Edit): type, people per role (or a corporate author), the type's fields, the tag. Resolves to a
+// cleaned source, or null. A new source's tag is made from it, or is one cited with no source (reconnecting it).
+const fieldLabel = k => (k === 'URL' ? 'URL' : k.replace(/(?!^)([A-Z])/g, ' $1').replace(/ [A-Z]/g, s => s.toLowerCase()));
+function sourceForm(old, missing = []) {
+  const taken = new Set(citeSources.map(s => s.tag)), fields = { ...(old?.fields || {}) }, roles = {};
+  let type = old?.type || 'Book';
+  const R = role => (roles[role] ||= { people: (old?.roles[role]?.people || []).map(p => ({ ...p })), corp: old?.roles[role]?.corporate || '' });
+  const T = () => Cite.SOURCE_TYPES.find(t => t.id === type);
+  const el = (tag, props = {}) => Object.assign(document.createElement(tag), props);
+  const d = el('dialog', { className: 'dlg src' }), f = el('form', { method: 'dialog' });
+  f.innerHTML = `<h3>${old ? 'Edit source' : 'Create source'}</h3><label>Type of source <select name="type"></select></label><div class="roles"></div><div class="grid2"></div><label>Tag</label><div class="err" role="alert"></div><div class="btns"><button type="button" data-c>Cancel</button><button value="ok" class="primary">OK</button></div>`;
+  d.append(f);
+  const typeSel = f.querySelector('[name=type]'), rolesBox = f.querySelector('.roles'), grid = f.querySelector('.grid2'), err = f.querySelector('.err');
+  typeSel.append(...Cite.SOURCE_TYPES.map(t => el('option', { value: t.id, textContent: t.label })));
+  typeSel.value = type;
+  const tagEl = old ? el('input', { name: 'tag', value: old.tag, readOnly: true }) : el('select', { name: 'tag' });
+  f.querySelector('.err').previousElementSibling.append(tagEl);
+  if (!old) tagEl.append(el('option', { value: '' }), ...missing.map(t => el('option', { value: t, textContent: t + ' (a citation with no source)' })));
+  // The source as the form has it; tag: the one it will get.
+  function current() {
+    const raw = { tag: old?.tag || 'x', type, fields: {}, roles: { ...(old?.roles || {}) } };
+    for (const [k, v] of Object.entries(fields)) if (v.trim()) raw.fields[k] = v.trim();
+    T().roles.forEach(role => {
+      const x = roles[role]; if (!x) return;
+      raw.roles[role] = x.corp.trim() ? { corporate: x.corp.trim() } : { people: x.people.map(p => ({ last: p.last.trim(), first: p.first.trim(), middle: p.middle.trim() })) };
+    });
+    if (!old) raw.tag = tagEl.value || Cite.makeTag(raw, taken);
+    return raw;
+  }
+  const showTag = () => { if (!old) tagEl.options[0].textContent = Cite.makeTag(current(), taken) + ' (new)'; };
+  const input = (name, value, on, attrs = {}) => { const i = el('input', { name, value, maxLength: Cite.MAX_FIELD, ...attrs }); i.oninput = () => { on(i.value); showTag(); err.textContent = ''; }; return i; };
+  function render() {
+    rolesBox.replaceChildren(...T().roles.map((role, ri) => {
+      const x = R(role), box = el('div', { className: 'role' }), word = role.toLowerCase();
+      if (!ri && !x.people.length) x.people.push({ last: '', first: '', middle: '' });
+      box.append(el('b', { textContent: role + 's' }));
+      x.people.forEach((p, i) => {
+        const row = el('div', { className: 'person' });
+        row.append(...['last', 'first', 'middle'].map(k => input(`${role}.${i}.${k}`, p[k], v => (p[k] = v), { placeholder: k[0].toUpperCase() + k.slice(1), ariaLabel: `${role} ${i + 1}: ${k} name` })),
+          el('button', { type: 'button', textContent: '✕', title: 'Remove', onclick: () => { x.people.splice(i, 1); render(); } }));
+        box.append(row);
+      });
+      box.append(el('button', { type: 'button', textContent: 'Add ' + word, onclick: () => { x.people.push({ last: '', first: '', middle: '' }); render(); } }));
+      if (!ri) { const l = el('label'); l.append('Corporate ' + word + ' (instead of people)', input(role + '.corp', x.corp, v => (x.corp = v))); box.append(l); }
+      return box;
+    }));
+    grid.replaceChildren(...T().fields.map(k => { const l = el('label'); l.append(fieldLabel(k), input(k, fields[k] || '', v => (fields[k] = v))); return l; }));
+    showTag();
+  }
+  typeSel.onchange = () => { type = typeSel.value; render(); };
+  tagEl.onchange = showTag;
+  render();
+  return new Promise(resolve => {
+    let result = null;
+    f.querySelector('[data-c]').onclick = () => d.close();
+    f.onsubmit = e => {
+      const s = Cite.cleanSource(current());
+      if (!s || (!s.fields.Title && !s.roles[srcType(s).roles[0]])) { e.preventDefault(); err.textContent = 'Add a title or an author.'; return; }
+      result = s;
+    };
+    d.onclose = () => { d.remove(); resolve(result); };
+    document.body.append(d); d.showModal(); typeSel.focus();
+  });
+}
+
+// Manage sources: the list (sorted by author, title or year), the selected one in the current style, New / Edit / Delete.
+function manageSources() {
+  const d = document.createElement('dialog'), f = document.createElement('form');
+  d.className = 'dlg src'; f.method = 'dialog'; d.append(f);
+  f.innerHTML = `<h3>Manage sources</h3><label>Sort by <select name="sort"><option value="author">Author</option><option value="title">Title</option><option value="year">Year</option></select></label><select class="list" size="10" aria-label="Sources"></select><div class="prev" aria-live="polite"></div><div class="note"></div><div class="btns"><button type="button" data-new>New…</button><button type="button" data-edit>Edit…</button><button type="button" data-del>Delete</button><button class="primary">Close</button></div>`;
+  const q = s => f.querySelector(s), sort = q('[name=sort]'), list = q('.list'), cur = () => citeSources.find(s => s.tag === list.value);
+  function show() {
+    const s = cur(), cited = !!s && citedTags().has(s.tag);
+    setSegs(q('.prev'), !s ? [] : s.placeholder ? [{ t: 'A placeholder: not in the bibliography until its details are filled in.' }] : Cite.format(citeStyle, [s], []).bib.entries[0]);
+    q('[data-edit]').disabled = !s; q('[data-del]').disabled = !s || cited;
+    q('.note').textContent = cited ? "Cited sources can't be deleted. Remove its citations first." : '';
+  }
+  function fill(keep) {
+    list.replaceChildren(...sortSources(sort.value).map(s => Object.assign(document.createElement('option'), { value: s.tag, textContent: srcLabel(s) })));
+    list.value = keep && citeSources.some(s => s.tag === keep) ? keep : list.options[0]?.value || '';
+    show();
+  }
+  sort.onchange = () => fill(list.value); list.onchange = show;
+  const edit = async () => { const s = cur(); if (!s) return; const n = await sourceForm(s); if (!n) return; citeSources[citeSources.indexOf(s)] = n; sourcesChanged(); fill(n.tag); };
+  list.ondblclick = edit; q('[data-edit]').onclick = edit;
+  q('[data-new]').onclick = async () => { const n = await sourceForm(null, missingTags()); if (n && addSource(n)) fill(n.tag); };
+  q('[data-del]').onclick = () => { const s = cur(); if (!s || citedTags().has(s.tag)) return; citeSources = citeSources.filter(x => x !== s); sourcesChanged(); fill(); };
+  d.onclose = () => d.remove();
+  document.body.append(d); fill(); d.showModal(); list.focus();
 }
 
 /* ---------- open / save ---------- */
@@ -1197,6 +1467,13 @@ const ribbon = buildRibbon(document.getElementById('ribbon'), [
   { name: 'References', groups: [
     { name: 'Table of contents', items: [{ label: 'Table of contents', icon: '📑', big: true, on: insertToc }, { label: 'Update table', icon: '⟳', big: true, on: insertToc }] },
     { name: 'Footnotes', items: [{ label: 'Insert footnote', icon: 'ab¹', big: true, on: insertFootnote }] },
+    { name: 'Citations & Bibliography', w: 250, items: [
+      { t: 'menu', label: 'Insert citation', icon: '❝', id: 'cinsert', title: 'Cite one of the document\'s sources at the cursor, or add a new one', items: citeMenu },
+      { label: 'Manage sources', icon: '📚', title: 'Add, edit and delete the document\'s sources', on: manageSources },
+      { t: 'br' },
+      { t: 'sel', id: 'cstyle', title: 'Citation style', width: 140, options: Cite.STYLES.map(s => [s.id, s.name]), value: 'apa', on: setCiteStyle },
+      { t: 'menu', label: 'Bibliography', icon: '☰', id: 'cbib', title: 'Insert the bibliography at the cursor (it updates itself; inserting it again moves it)', items: () => [[page.querySelector(BIB) ? 'Move bibliography here' : 'Insert bibliography', insertBibliography]] },
+    ] },
   ] },
   { name: 'Mailings', groups: [
     { name: 'Start', w: 260, items: [
@@ -1250,6 +1527,12 @@ const ribbon = buildRibbon(document.getElementById('ribbon'), [
 function updateState() {
   ['bold', 'italic', 'underline', 'strikeThrough', 'subscript', 'superscript', 'justifyLeft', 'justifyCenter', 'justifyRight', 'justifyFull'].forEach(c => ribbon.el(c)?.classList.toggle('on', document.queryCommandState(c)));
   ribbon.el('track')?.classList.toggle('on', trackOn);
+  const cs = ribbon.el('cstyle');
+  if (cs && document.body.contains(cs)) {
+    for (const o of cs.options) o.disabled = !Cite.STYLES.find(s => s.id === o.value).ready; // shortcut: styles the engine can't format yet are listed disabled until it can
+    cs.value = citeStyle;
+    ribbon.el('cinsert').disabled = ribbon.el('cbib').disabled = lastEditable !== page;
+  }
   if (ribbon.el('mfield')) {
     const n = mergeData?.records.length || 0, el = ribbon.el;
     el('mstatus').textContent = merging || mergeStatus;
@@ -1305,11 +1588,11 @@ page.addEventListener('mousedown', e => {
 // Copy and cut of a selection that holds a gap or a field put it on the clipboard without the gap, the field as «Name»; anything else is the browser's own copy.
 function clip(e) {
   const s = getSelection(); if (s.isCollapsed) return;
-  const r = s.getRangeAt(0); if (![...page.querySelectorAll('.pg, ' + CHIP)].some(g => r.intersectsNode(g))) return;
+  const r = s.getRangeAt(0); if (![...page.querySelectorAll(['.pg', CHIP, CITE, BIB].join())].some(g => r.intersectsNode(g))) return;
   const box = document.createElement('div'); let f = r.cloneContents();
   for (let a = elAt(r.commonAncestorContainer); a && a !== page; a = a.parentElement) { const w = a.cloneNode(false); w.append(f); f = w; } // keep tables, lists and paragraph styles around a partial selection
   box.append(f);
-  e.clipboardData.setData('text/html', templateHTML(box, true)); e.clipboardData.setData('text/plain', withNames(() => pager.cleanText(s)));
+  e.clipboardData.setData('text/html', templateHTML(box, true, true)); e.clipboardData.setData('text/plain', withNames(() => pager.cleanText(s)));
   e.preventDefault();
   if (e.type === 'cut') { keepSel(); exec('delete'); }
 }

@@ -414,6 +414,6 @@
     return { cites: citeOut, bib: { heading: st.heading, entries } };
   }
 
-  const api = { MAX_SOURCES, MAX_FIELD, STYLES, SOURCE_TYPES, cleanSource, makeTag, format };
+  const api = { MAX_SOURCES, MAX_FIELD, TAG_RE, STYLES, SOURCE_TYPES, cleanSource, makeTag, format };
   if (typeof module !== 'undefined') module.exports = api; else root.Cite = api;
 })(this);
