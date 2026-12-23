@@ -29,7 +29,7 @@ contextBridge.exposeInMainWorld('deskFiles', {
 addEventListener('dragover', e => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); });
 addEventListener('drop', e => {
   const f = e.dataTransfer?.files[0];
-  if (e.defaultPrevented || !f) return;
+  if (!e.isTrusted || e.defaultPrevented || !f) return; // only a real drop by the user
   let p = '';
   try { p = webUtils.getPathForFile(f); } catch {}
   if (!p) return; // a file with no place on disk (an image dragged inside the page)
