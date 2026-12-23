@@ -1194,7 +1194,7 @@ async function docxRevisions(buffer) {
 async function docxLost(zip) {
   const read = async p => (await zip.file(p)?.async('string')) || '';
   const doc = await read('word/document.xml'), rels = await read('word/_rels/document.xml.rels');
-  const hfText = async () => (await Promise.all(zip.file(/^word\/(header|footer)\d*\.xml$/).map(f => f.async('string')))).some(x => /<w:t\b[^>]*>[^<]/.test(x));
+  const hfText = async () => (await Promise.all(zip.file(/^word\/(header|footer)\d*\.xml$/).map(f => f.async('string')))).some(x => /<w:t\b[^>]*>[^<\s]|<w:(drawing|pict|tbl)\b/.test(x)); // text, a picture or a table
   const notes = async (p, tag) => new RegExp(`<w:${tag}\\b[^>]*w:id="[1-9]`).test(await read(p)); // ids -1 and 0: Word's separators
   return [
     [/\/chart"/.test(rels), 'charts'],

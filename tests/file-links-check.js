@@ -576,6 +576,18 @@ async function write() {
   await check('header: named on open', dlgMsg, KEEP_START + 'headers and footers. Saving over it will remove them.');
   await closeDialogs();
   await confirmNew('newDoc');
+  await sleep(800);
+  fs.copyFileSync(P('as.docx'), P('logo.docx'));
+  { const z = await JSZip.loadAsync(fs.readFileSync(P('logo.docx'))), rels = 'word/_rels/document.xml.rels';
+    z.file('word/header1.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:drawing/></w:r></w:p></w:hdr>');
+    z.file(rels, (await z.file(rels).async('string')).replace('</Relationships>', '<Relationship Id="rIdHdr" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/></Relationships>'));
+    fs.writeFileSync(P('logo.docx'), await z.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })); }
+  await dialog(P('logo.docx'));
+  await ev(`openDoc()`);
+  await waitFor(`${dlgMsg} !== ''`);
+  await check('picture-only header: named on open', dlgMsg, KEEP_START + 'headers and footers. Saving over it will remove them.');
+  await closeDialogs();
+  await confirmNew('newDoc');
 
   // ---- a draft restored after a restart (never saved, so not "unsaved"): a Recent click still asks ----
   await edit('draft');
