@@ -127,7 +127,7 @@ window.T = {
   await step('ribbon group', async () => {
     await check('ribbon group', `(() => { ribbon.show('References'); const g = [...document.querySelectorAll('.ribbon .group')].find(g => g.querySelector('.gname').textContent === 'Citations & Bibliography'); if (!g) return null;
       const s = g.querySelector('select'); return [[...g.querySelectorAll('button')].map(b => b.querySelector('span:not(.ic):not(.caret)').textContent), s.options.length, s.value, s.selectedOptions[0].textContent, [...s.options].filter(o => o.disabled).length, s.title]; })()`,
-      [['Insert citation', 'Manage sources', 'Bibliography'], 12, 'apa', 'APA (7th)', 8, 'Citation style']);
+      [['Insert citation', 'Manage sources', 'Bibliography'], 12, 'apa', 'APA (7th)', 0, 'Citation style']);
   });
 
   await step('new source and citation', async () => {
@@ -294,6 +294,16 @@ window.T = {
     await check('style undo: the autosave matches', `T.stored().then(s => { const h = JSON.parse(s).html; return [h.includes('[1]'), h.includes('(Walker'), h.includes('[2][2]')]; })`, [true, false, false]);
   });
 
+  await step('every style from the Style menu', async () => {
+    await ev(ieeeDoc);
+    const ids = await ev(`Cite.STYLES.map(s => s.id)`);
+    for (const id of ids) {
+      await ev(`(() => { ribbon.show('References'); const s = [...document.querySelectorAll('.ribbon select')].find(s => s.title === 'Citation style'); T.set(s, ${J(id)}); page.focus(); return T.settle(); })()`);
+      await check(`Style menu: ${id}`, `T.settle().then(() => { const r = Cite.format(citeStyle, citeSources, [...page.querySelectorAll('span.cite')].map(citeOf));
+        const j = s => s.map(x => x.t).join(''); return [citeStyle, T.cites().join('|') === r.cites.map(j).join('|'), JSON.stringify(T.bib()) === JSON.stringify([r.bib.heading, ...r.bib.entries.map(j)]), T.bib().length, [...document.querySelectorAll('.ribbon select')].find(s => s.title === 'Citation style').value]; })`, [id, true, true, 3, id]);
+    }
+  });
+
   await step('tracked paste of a citation', async () => {
     await ev(`T.open('<p>A .</p><p>B .</p><p>end</p>', ${J([WALKER, SMITH])}, 'ieee').then(async () => {
       await T.caretAt(page.querySelectorAll('p')[0].firstChild, 2); insertCitation(['Smi20']); await T.settle();
@@ -419,11 +429,14 @@ window.T = {
   await step('unknown Word style', async () => {
     const style = (sel, name) => `SelectedStyle="${sel}" StyleName="${name}" Version="3"`;
     const styleOf = `T.saveBuf().then(T.zip).then(z => z.file('customXml/item1.xml').async('string')).then(s => { const r = T.xml(s).documentElement; return [r.getAttribute('SelectedStyle'), r.getAttribute('StyleName'), r.getAttribute('Version')]; })`;
-    for (const [sel, name] of [['\\House.xsl', 'House Style'], ['\\TURABIAN.XSL', 'Turabian']]) {
+    for (const [sel, name] of [['\\House.xsl', 'House Style'], ['\\Vancouver.xsl', 'Vancouver']]) {
       await ev(openX(P(WCITE(' CITATION Wal17 \\l 1033 ', 'x')), { 'customXml/item1.xml': SRC(BOOK('Wal17', 'Walker', 'Matthew', 'Why we sleep', '2017'), style(sel, name)) }));
       await check(`unknown style ${name} opens as APA`, `[citeStyle, T.cites()]`, ['apa', ['(Walker, 2017)']]);
       await check(`unknown style ${name} saved unchanged`, styleOf, [sel, name, '3']);
     }
+    await ev(openX(P(WCITE(' CITATION Wal17 \\l 1033 ', 'x')), { 'customXml/item1.xml': SRC(BOOK('Wal17', 'Walker', 'Matthew', 'Why we sleep', '2017'), style('\\TURABIAN.XSL', 'Turabian')) }));
+    await check('a Turabian file opens as Turabian', `[citeStyle, T.cites()]`, ['turabian', ['(Walker 2017)']]);
+    await check('and is saved as Turabian', styleOf, ['\\TURABIAN.XSL', 'Turabian', '6']);
     await ev(`setCiteStyle('mla'); T.settle()`);
     await check('a style picked is saved', styleOf, ['\\MLASeventhEditionOfficeOnline.xsl', 'MLA', '7']);
     await ev(`setCiteStyle('apa'); T.settle()`);

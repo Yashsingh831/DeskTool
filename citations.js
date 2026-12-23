@@ -13,15 +13,15 @@
     { id: 'apa', name: 'APA (7th)', kind: 'author-date', heading: 'References', ready: true },
     { id: 'mla', name: 'MLA (9th)', kind: 'author-page', heading: 'Works Cited', ready: true },
     { id: 'chicago', name: 'Chicago (17th)', kind: 'author-date', heading: 'Bibliography', ready: true },
-    { id: 'turabian', name: 'Turabian (9th)', kind: 'author-date', heading: 'Bibliography' },
+    { id: 'turabian', name: 'Turabian (9th)', kind: 'author-date', heading: 'Bibliography', ready: true },
     { id: 'ieee', name: 'IEEE', kind: 'numbered', bracket: '[]', heading: 'Bibliography', ready: true },
-    { id: 'iso690-date', name: 'ISO 690 – First Element and Date', kind: 'author-date', heading: 'Bibliography' },
-    { id: 'iso690-num', name: 'ISO 690 – Numerical Reference', kind: 'numbered', bracket: '()', heading: 'Bibliography' },
-    { id: 'gost-name', name: 'GOST – Name Sort', kind: 'numbered', bracket: '[]', heading: 'Bibliography' },
-    { id: 'gost-title', name: 'GOST – Title Sort', kind: 'numbered', bracket: '[]', heading: 'Bibliography' },
-    { id: 'gb7714', name: 'GB7714 2005', kind: 'numbered', bracket: '[]', heading: 'Bibliography' },
-    { id: 'harvard', name: 'Harvard – Anglia 2008', kind: 'author-date', heading: 'References' },
-    { id: 'sist02', name: 'SIST02', kind: 'numbered', bracket: '[]', heading: 'Bibliography' },
+    { id: 'iso690-date', name: 'ISO 690 – First Element and Date', kind: 'author-date', heading: 'Bibliography', ready: true },
+    { id: 'iso690-num', name: 'ISO 690 – Numerical Reference', kind: 'numbered', bracket: '()', heading: 'Bibliography', ready: true },
+    { id: 'gost-name', name: 'GOST – Name Sort', kind: 'numbered', bracket: '[]', heading: 'Bibliography', ready: true },
+    { id: 'gost-title', name: 'GOST – Title Sort', kind: 'numbered', bracket: '[]', heading: 'Bibliography', ready: true },
+    { id: 'gb7714', name: 'GB7714 2005', kind: 'numbered', bracket: '[]', heading: 'Bibliography', ready: true },
+    { id: 'harvard', name: 'Harvard – Anglia 2008', kind: 'author-date', heading: 'References', ready: true },
+    { id: 'sist02', name: 'SIST02', kind: 'numbered', bracket: '[]', heading: 'Bibliography', ready: true },
   ];
 
   // Word's b:SourceType set. roles[0] is the role that stands in the author position.
@@ -109,12 +109,13 @@
   const norm = p => [given(p), p.last].filter(Boolean).join(' ');
   const normI = p => [initials(given(p)), p.last].filter(Boolean).join(' ');
   const surname = p => p.last || given(p);
-  function joinList(a, and, comma2) {
+  // serial: the comma before the last "and" in lists of three or more (APA, Chicago); ISO 690 and Harvard have none.
+  function joinList(a, and, comma2, serial = true) {
     if (a.length < 2) return a[0] || '';
     if (a.length === 2) return a[0] + (comma2 ? ', ' : ' ') + and + ' ' + a[1];
-    return a.slice(0, -1).join(', ') + ', ' + and + ' ' + a[a.length - 1];
+    return a.slice(0, -1).join(', ') + (serial ? ', ' : ' ') + and + ' ' + a[a.length - 1];
   }
-  const short = (l, and, max) => l.corp || (l.people.length > max ? surname(l.people[0]) + ' et al.' : joinList(l.people.map(surname), and, false));
+  const short = (l, and, max, serial) => l.corp || (l.people.length > max ? surname(l.people[0]) + ' et al.' : joinList(l.people.map(surname), and, false, serial));
 
   // ---- dates ----
   const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
@@ -127,6 +128,14 @@
   const mdy = (m, d, y, abbr) => { const md = [m && mon(m, abbr), m && d].filter(Boolean).join(' '); return d && m && y ? md + ', ' + y : [md, y].filter(Boolean).join(' '); };
   const dmy = (m, d, y) => [m && d, m && mon(m, true), y].filter(Boolean).join(' ');
   const acc = s => [fv(s, 'MonthAccessed'), fv(s, 'DayAccessed'), fv(s, 'YearAccessed')];
+  const dmyFull = (m, d, y) => [m && d, m && mon(m), y].filter(Boolean).join(' '); // 1 May 2020
+  // Numeric dates: ISO (2020-05-01) and GOST (01.05.2020); a month that is not a month keeps the date as typed.
+  function numDate(m, d, y, gost) {
+    const i = /^\d{1,2}$/.test(m) ? +m - 1 : MONTHS.indexOf(m.toLowerCase()), z = v => String(v).padStart(2, '0');
+    if (!y || (m && !(i >= 0 && i < 12)) || (d && !/^\d{1,2}$/.test(d))) return [d, m, y].filter(Boolean).join(' ');
+    const parts = [y, m && z(i + 1), m && d && z(d)].filter(Boolean);
+    return gost ? parts.reverse().join('.') : parts.join('-');
+  }
   const pp = p => (/[-–—,]/.test(p) ? 'pp. ' : 'p. ') + p;
 
   // ---- segments ----
@@ -338,6 +347,169 @@
         default: sent = [[au, I(t), fv(s, 'Medium')], [where(fv(s, 'ProductionCompany') || pub || fv(s, 'Institution')), date]];
       }
       return build(sent, online);
+    },
+  };
+
+  // Turabian 9th author-date follows Chicago 17th author-date (its quick guide shows the same entries and et al. rules).
+  RULES.turabian = RULES.chicago;
+
+  // ISO 690: one pattern for both systems; numbered moves the year from after the creator into the publication area.
+  const isoNames = l => l.corp || (l.people.length > 3 ? inv(l.people[0]) + ' et al.' : joinList(l.people.map(inv), 'and', false, false));
+  function isoEntry(s, x, num) {
+    const l = lead(s), au = l ? isoNames(l) : '';
+    const y = fv(s, 'Year'), m = fv(s, 'Month'), d = fv(s, 'Day'), yr = num ? y : '', url = fv(s, 'URL'), [am, ad, ay] = acc(s);
+    const where = (p) => [fv(s, 'City'), p].filter(Boolean).join(': ');
+    const pub = fv(s, 'Publisher'), vol = fv(s, 'Volume'), iss = fv(s, 'Issue'), pages = fv(s, 'Pages') && pp(fv(s, 'Pages'));
+    const t = fv(s, 'Title'), ed = fv(s, 'Edition') && fv(s, 'Edition') + ' ed.';
+    const viewed = ay ? '[viewed ' + dmyFull(am, ad, ay) + ']' : '', tail = url && 'Available from: ' + url;
+    let title = I(t), rest;
+    switch (s.type) {
+      case 'Book': rest = [ed, vol && 'Vol. ' + vol, [where(pub), yr]]; break;
+      case 'BookSection': {
+        const e = contrib(s, 'Editor'), en = e && (e.corp || joinList(e.people.map(inv), 'and', false, false));
+        title = t; rest = [cat('In: ', en ? en + ', ed. ' : '', I(fv(s, 'BookTitle'))), ed, [where(pub), yr, pages]]; break;
+      }
+      case 'JournalArticle': case 'ArticleInAPeriodical':
+        title = t; rest = [[I(fv(s, s.type === 'JournalArticle' ? 'JournalName' : 'PeriodicalTitle')), yr, vol && 'vol. ' + vol, iss && 'no. ' + iss, pages]]; break;
+      case 'ConferenceProceedings': title = t; rest = [cat('In: ', I(fv(s, 'ConferenceName'))), [where(pub), yr, pages]]; break;
+      case 'Report': rest = [fv(s, 'ReportType'), [where(pub || fv(s, 'Institution')), yr]]; break;
+      case 'InternetSite': case 'DocumentFromInternetSite':
+        title = cat(I(t), ' [online]'); rest = [[fv(s, 'InternetSiteTitle') || fv(s, 'ProductionCompany'), num ? dmyFull(m, d, y) : '']]; break;
+      case 'Patent': rest = [[[fv(s, 'Country'), fv(s, 'PatentNumber') && 'Patent ' + fv(s, 'PatentNumber')].filter(Boolean).join(' '), num ? dmyFull(m, d, y) : '']]; break;
+      case 'Case': return build([caseLine(s, y), viewed], tail);
+      default: title = cat(I(t), fv(s, 'Medium') ? ' [' + fv(s, 'Medium') + ']' : ''); rest = [[where(fv(s, 'ProductionCompany') || pub || fv(s, 'Institution')), yr]];
+    }
+    const front = num ? (au ? [au, title] : [title]) : (au ? [au, x.year, title] : [title, x.year]);
+    return build([...front, ...rest, viewed], tail);
+  }
+  RULES['iso690-date'] = {
+    sort: ['name', 'year', 'title'], nd: true,
+    cite: l => short(l, 'and', 3, false),
+    entry: (s, x) => isoEntry(s, x, false),
+    inCite(name, year, pages) { const a = new Out(); a.seq([name, year], ' '); const o = new Out(); o.seq([a.s, pages && pp(pages)], ', '); return o.s; },
+  };
+  RULES['iso690-num'] = { sort: null, entry: (s, x) => isoEntry(s, x, true) };
+
+  // GOST 7.1-2003 areas joined by ". – "; URL and access date as GOST R 7.0.5-2008. Labels in English.
+  // 1-3 authors: the first heads the entry; 4 or more: under the title; 5 or more: the first three [et al.].
+  function gostEntry(s) {
+    const l = lead(s), ps = l && l.people;
+    const head = ps && ps.length <= 3 ? invI(ps[0]) : '';
+    const resp = !l ? '' : l.corp || (ps.length > 4 ? ps.slice(0, 3).map(normI).join(', ') + ' [et al.]' : ps.map(normI).join(', '));
+    const y = fv(s, 'Year'), url = fv(s, 'URL'), [am, ad, ay] = acc(s), t = fv(s, 'Title');
+    const pub = fv(s, 'Publisher'), vol = fv(s, 'Volume'), pages = fv(s, 'Pages') && 'P. ' + fv(s, 'Pages'), ed = fv(s, 'Edition') && fv(s, 'Edition') + ' ed.';
+    const place = (p) => [[fv(s, 'City'), p].filter(Boolean).join(' : '), y].filter(Boolean).join(', ');
+    let title = t, host = '', areas;
+    switch (s.type) {
+      case 'Book': areas = [ed, vol && 'Vol. ' + vol, place(pub)]; break;
+      case 'BookSection': host = fv(s, 'BookTitle'); areas = [ed, place(pub), pages]; break;
+      case 'JournalArticle': case 'ArticleInAPeriodical':
+        host = fv(s, s.type === 'JournalArticle' ? 'JournalName' : 'PeriodicalTitle');
+        areas = [y, [vol && 'Vol. ' + vol, fv(s, 'Issue') && 'no. ' + fv(s, 'Issue')].filter(Boolean).join(', '), pages]; break;
+      case 'ConferenceProceedings': host = fv(s, 'ConferenceName'); areas = [place(pub), pages]; break;
+      case 'Report': title = [t, fv(s, 'ReportType')].filter(Boolean).join(' : '); areas = [place(pub || fv(s, 'Institution'))]; break;
+      case 'InternetSite': case 'DocumentFromInternetSite': title = t + ' [Electronic resource]'; host = fv(s, 'InternetSiteTitle') || fv(s, 'ProductionCompany'); areas = [y]; break;
+      case 'Patent': title = [t, [fv(s, 'PatentNumber') && 'Patent ' + fv(s, 'PatentNumber'), fv(s, 'Country')].filter(Boolean).join(' ')].filter(Boolean).join(' : '); areas = [numDate(fv(s, 'Month'), fv(s, 'Day'), y, true)]; break;
+      case 'Case': areas = [[fv(s, 'Court'), fv(s, 'AbbreviatedCaseNumber') || fv(s, 'CaseNumber')].filter(Boolean).join(', '), y]; break;
+      default: title = t + (fv(s, 'Medium') ? ' [' + fv(s, 'Medium') + ']' : ''); areas = [place(fv(s, 'ProductionCompany') || pub || fv(s, 'Institution'))];
+    }
+    if (url) areas.push('URL: ' + url + (ay ? ' (accessed: ' + numDate(am, ad, ay, true) + ')' : ''));
+    const o = new Out().add(head), body = title + (resp ? ' / ' + resp : '') + (host ? ' // ' + host : '');
+    if (body) { if (o.s.length) o.punct('. '); o.add(body); }
+    for (const a of areas.filter(Boolean)) { if (o.s.length) o.punct('. – '); o.add(a); }
+    return o.punct('.');
+  }
+  RULES['gost-name'] = { sort: ['name', 'title'], entry: gostEntry };
+  RULES['gost-title'] = { sort: ['title', 'name'], entry: gostEntry };
+
+  // GB/T 7714-2005: "Surname I" without points (CJK names whole), up to three then ", et al.", a type code after the title.
+  const CJK = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/;
+  const gbName = p => CJK.test(p.last + given(p)) ? p.last + given(p)
+    : [p.last, given(p).replace(/\./g, '').split(/\s+/).filter(Boolean).map(w => w.split('-').map(x => x[0] || '').join('-')).join(' ')].filter(Boolean).join(' ');
+  RULES.gb7714 = {
+    sort: null,
+    names(l) { if (l.corp) return l.corp; const a = l.people.map(gbName); return a.length > 3 ? a.slice(0, 3).join(', ') + ', et al.' : a.join(', '); },
+    entry(s) {
+      const l = lead(s), au = l ? this.names(l) : '';
+      const y = fv(s, 'Year'), m = fv(s, 'Month'), d = fv(s, 'Day'), url = fv(s, 'URL'), [am, ad, ay] = acc(s), t = fv(s, 'Title');
+      const pub = fv(s, 'Publisher'), pages = fv(s, 'Pages'), ol = url ? '/OL' : '', code = c => t + '[' + c + ol + ']';
+      const yp = (p, withPages) => [[fv(s, 'City'), p].filter(Boolean).join(': '), y].filter(Boolean).join(', ') + (withPages && pages ? ': ' + pages : '');
+      const vi = fv(s, 'Volume') + (fv(s, 'Issue') ? '(' + fv(s, 'Issue') + ')' : '');
+      let sent;
+      switch (s.type) {
+        case 'Book': sent = [code('M'), fv(s, 'Edition') && fv(s, 'Edition') + ' ed.', yp(pub)]; break;
+        case 'BookSection': { const e = contrib(s, 'Editor'); sent = [code('M') + '//' + [e && this.names(e), fv(s, 'BookTitle')].filter(Boolean).join('. '), yp(pub, true)]; break; }
+        case 'JournalArticle': sent = [code('J'), [fv(s, 'JournalName'), y, vi].filter(Boolean).join(', ') + (pages ? ': ' + pages : '')]; break;
+        case 'ArticleInAPeriodical': sent = [code('N'), [fv(s, 'PeriodicalTitle'), numDate(m, d, y) + (fv(s, 'Issue') ? '(' + fv(s, 'Issue') + ')' : '')].filter(Boolean).join(', ')]; break;
+        case 'ConferenceProceedings': sent = [code('C') + '//' + fv(s, 'ConferenceName'), yp(pub, true)]; break;
+        case 'Report': sent = [code('R'), yp(pub || fv(s, 'Institution'))]; break;
+        case 'InternetSite': case 'DocumentFromInternetSite': sent = [t + '[EB/OL]', (y ? '(' + numDate(m, d, y) + ')' : '') + (ay ? '[' + numDate(am, ad, ay) + ']' : '')]; break;
+        case 'ElectronicSource': sent = [code('EB'), yp(pub || fv(s, 'ProductionCompany'))]; break;
+        case 'Patent': sent = [[t, [fv(s, 'Country'), fv(s, 'PatentNumber')].filter(Boolean).join(', ')].filter(Boolean).join(': ') + '[P' + ol + ']', numDate(m, d, y)]; break;
+        case 'Case': sent = [code('Z'), [fv(s, 'Court'), fv(s, 'AbbreviatedCaseNumber') || fv(s, 'CaseNumber'), y].filter(Boolean).join(', ')]; break;
+        default: sent = [code('Z'), yp(fv(s, 'ProductionCompany') || pub || fv(s, 'Institution'))];
+      }
+      return build([au, ...sent], url);
+    },
+  };
+
+  // Harvard (Anglia Ruskin): "Surname, I.I., Year." up to four authors joined by "and", more: the first et al.
+  const hName = p => p.last && given(p) ? p.last + ', ' + initials(given(p)).replace(/ /g, '') : p.last || given(p);
+  const hPages = p => p && pp(p).replace('. ', '.'); // "p.23", "pp.44-68"
+  RULES.harvard = {
+    sort: ['name', 'year', 'title'], nd: true,
+    names(l) { if (l.corp) return l.corp; const a = l.people; return a.length > 4 ? hName(a[0]) + ' et al.' : joinList(a.map(hName), 'and', false, false); },
+    cite: l => short(l, 'and', 4, false),
+    entry(s, x) {
+      const l = lead(s), au = l ? this.names(l) : '', t = fv(s, 'Title'), url = fv(s, 'URL'), [am, ad, ay] = acc(s);
+      const where = (p) => [fv(s, 'City'), p].filter(Boolean).join(': ');
+      const pub = fv(s, 'Publisher'), vol = fv(s, 'Volume'), pages = hPages(fv(s, 'Pages')), ed = fv(s, 'Edition') && fv(s, 'Edition') + ' ed.';
+      const online = url ? (WEBT.has(s.type) ? '[online] ' : '') + 'Available at: <' + url + '>' + (ay ? ' [Accessed ' + dmyFull(am, ad, ay) + ']' : '') : '';
+      const vi = [vol, fv(s, 'Issue') && '(' + fv(s, 'Issue') + ')'].filter(Boolean).join(' ');
+      let title = I(t), rest;
+      switch (s.type) {
+        case 'Book': rest = [ed, vol && 'Vol. ' + vol, where(pub)]; break;
+        case 'BookSection': {
+          const e = contrib(s, 'Editor'), en = e && (e.corp || joinList(e.people.map(normI), 'and', false, false) + (many(e.people.length) ? ', eds. ' : ', ed. '));
+          title = t; rest = [cat('In: ', en || '', I(fv(s, 'BookTitle'))), [where(pub), pages]]; break;
+        }
+        case 'JournalArticle': title = t; rest = [[I(fv(s, 'JournalName')), vi, pages]]; break;
+        case 'ArticleInAPeriodical': title = t; rest = [[I(fv(s, 'PeriodicalTitle')), [fv(s, 'Month') && fv(s, 'Day'), fv(s, 'Month') && mon(fv(s, 'Month'))].filter(Boolean).join(' '), vi, pages]]; break;
+        case 'ConferenceProceedings': title = t; rest = [cat('In: ', I(fv(s, 'ConferenceName'))), [where(pub), pages]]; break;
+        case 'Report': rest = [fv(s, 'ReportType'), where(pub || fv(s, 'Institution'))]; break;
+        case 'InternetSite': case 'DocumentFromInternetSite': rest = [fv(s, 'InternetSiteTitle') || fv(s, 'ProductionCompany')]; break;
+        case 'Patent': rest = [[fv(s, 'Country'), fv(s, 'PatentNumber') && 'Pat. ' + fv(s, 'PatentNumber')].filter(Boolean).join(' ')]; break;
+        case 'Case': return build([caseLine(s, fv(s, 'Year')), online]);
+        default: rest = [fv(s, 'Medium') && '[' + fv(s, 'Medium') + ']', where(fv(s, 'ProductionCompany') || pub || fv(s, 'Institution'))];
+      }
+      return build(au ? [[au, x.year], title, ...rest, online] : [[title, x.year], ...rest, online]);
+    },
+    inCite(name, year, pages) { const o = new Out(); o.seq([name, year, hPages(pages)], ', '); return o.s; },
+  };
+
+  // SIST02: authors "Surname, Given" joined by "; ", more than three: the first, et al.; dates as 2019-10-31; no italics.
+  RULES.sist02 = {
+    sort: null,
+    names(l) { if (l.corp) return l.corp; const a = l.people; return a.length > 3 ? inv(a[0]) + ', et al.' : a.map(inv).join('; '); },
+    entry(s) {
+      const l = lead(s), au = l ? this.names(l) : '', t = fv(s, 'Title'), url = fv(s, 'URL'), [am, ad, ay] = acc(s);
+      const y = fv(s, 'Year'), date = numDate(fv(s, 'Month'), fv(s, 'Day'), y), city = fv(s, 'City'), pub = fv(s, 'Publisher');
+      const vol = fv(s, 'Volume') && 'vol. ' + fv(s, 'Volume'), iss = fv(s, 'Issue') && 'no. ' + fv(s, 'Issue'), pages = fv(s, 'Pages') && 'p. ' + fv(s, 'Pages');
+      const ed = fv(s, 'Edition') && fv(s, 'Edition') + ' ed.', q = t && '"' + t + '"';
+      let sent;
+      switch (s.type) {
+        case 'Book': sent = [t, [ed, vol, city, pub, y]]; break;
+        case 'BookSection': { const e = contrib(s, 'Editor'), en = e && this.names(e); sent = [q, fv(s, 'BookTitle'), en && en + ', ed.', [ed, city, pub, y, pages]]; break; }
+        case 'JournalArticle': sent = [t, fv(s, 'JournalName'), [y, vol, iss, pages]]; break;
+        case 'ArticleInAPeriodical': sent = [t, fv(s, 'PeriodicalTitle'), [date, vol, iss, pages]]; break;
+        case 'ConferenceProceedings': sent = [t, fv(s, 'ConferenceName'), [city, pub, y, pages]]; break;
+        case 'Report': sent = [t, [fv(s, 'ReportType'), city, pub || fv(s, 'Institution'), y]]; break;
+        case 'InternetSite': case 'DocumentFromInternetSite': sent = [q, fv(s, 'InternetSiteTitle') || fv(s, 'ProductionCompany'), date]; break;
+        case 'Patent': sent = [t, [fv(s, 'Country'), fv(s, 'PatentNumber') && 'Patent ' + fv(s, 'PatentNumber')].filter(Boolean).join(' '), date]; break;
+        case 'Case': sent = [t, [fv(s, 'Court'), fv(s, 'AbbreviatedCaseNumber') || fv(s, 'CaseNumber'), y]]; break;
+        default: sent = [t, fv(s, 'Medium') && '[' + fv(s, 'Medium') + ']', [city, fv(s, 'ProductionCompany') || pub || fv(s, 'Institution'), y]];
+      }
+      return build([au, ...sent, url ? [url, ay && '(accessed ' + numDate(am, ad, ay) + ')'] : '']);
     },
   };
 

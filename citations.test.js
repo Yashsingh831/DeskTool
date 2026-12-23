@@ -14,14 +14,14 @@ function one(style, s, cite = {}) {
 
 // ---- styles list ----
 assert.deepStrictEqual(C.STYLES.map(s => s.id), ['apa', 'mla', 'chicago', 'turabian', 'ieee', 'iso690-date', 'iso690-num', 'gost-name', 'gost-title', 'gb7714', 'harvard', 'sist02']);
-assert.deepStrictEqual(C.STYLES.filter(s => s.ready).map(s => s.id), ['apa', 'mla', 'chicago', 'ieee']);
+assert.ok(C.STYLES.every(s => s.ready));
+const ALL = C.STYLES.map(s => s.id), AUTHOR = C.STYLES.filter(s => s.kind !== 'numbered').map(s => s.id);
 const byId = Object.fromEntries(C.STYLES.map(s => [s.id, s]));
 assert.strictEqual(byId['iso690-date'].name, 'ISO 690 – First Element and Date');
 assert.strictEqual(byId['iso690-num'].bracket, '()');
 assert.strictEqual(byId.ieee.bracket, '[]');
 assert.strictEqual(byId.mla.kind, 'author-page');
 assert.deepStrictEqual(['apa', 'harvard', 'mla', 'chicago', 'ieee'].map(id => byId[id].heading), ['References', 'References', 'Works Cited', 'Bibliography', 'Bibliography']);
-assert.throws(() => C.format('turabian', [], []), /not available/);
 assert.throws(() => C.format('nope', [], []), /Unknown citation style/);
 assert.strictEqual(C.SOURCE_TYPES.length, 17);
 assert.strictEqual(C.MAX_SOURCES, 2000);
@@ -85,6 +85,97 @@ assert.strictEqual(one('ieee', many(6))[1], '[1] F. Last1, F. Last2, F. Last3, F
 assert.strictEqual(one('ieee', many(7))[1], '[1] F. Last1 et al., *Big*. Pub, 2020.');
 assert.strictEqual(one('apa', many(21))[1].split(' (2020)')[0], Array.from({ length: 19 }, (_, i) => 'Last' + (i + 1) + ', F.').join(', ') + ', . . . Last21, F.');
 
+// ---- stage 2 styles ----
+// Turabian 9th author-date: https://www.chicagomanualofstyle.org/turabian/turabian-author-date-citation-quick-guide.html
+// (the guide's LaSalle entry ends in a database name, "Project MUSE.", which has no Desk field: the Pérez entry is used)
+assert.deepStrictEqual(one('turabian', walker), ['(Walker 2017)', 'Walker, Matthew. 2017. *Why We Sleep*. New York: Scribner.']);
+const kitamura = src('Book', [P('Kitamura', 'Katie')], { Title: 'A Separation', Year: '2017', City: 'New York', Publisher: 'Riverhead Books' });
+assert.deepStrictEqual(one('turabian', kitamura, { pages: '25' }), ['(Kitamura 2017, 25)', 'Kitamura, Katie. 2017. *A Separation*. New York: Riverhead Books.']);
+const perez = src('JournalArticle', [P('Pérez', 'Ashley', 'Hope')], { Title: 'Material Morality and the Logic of Degrees in Diderot’s Le neveu de Rameau', JournalName: 'Modern Philology', Year: '2017', Volume: '114', Issue: '4', Month: 'May', Pages: '872–98', URL: 'https://doi.org/10.1086/689836' });
+assert.deepStrictEqual(one('turabian', perez, { pages: '874' }), ['(Pérez 2017, 874)', 'Pérez, Ashley Hope. 2017. “Material Morality and the Logic of Degrees in Diderot’s Le neveu de Rameau.” *Modern Philology* 114, no. 4 (May): 872–98. https://doi.org/10.1086/689836.']);
+const columbia = src('InternetSite', 'Columbia University', { Title: 'History', URL: 'http://www.columbia.edu/content/history.html', YearAccessed: '2017', MonthAccessed: 'May', DayAccessed: '15' });
+assert.deepStrictEqual(one('turabian', columbia), ['(Columbia University n.d.)', 'Columbia University. n.d. “History.” Accessed May 15, 2017. http://www.columbia.edu/content/history.html.']);
+assert.strictEqual(one('turabian', many(3))[0], '(Last1, Last2, and Last3 2020)');
+assert.strictEqual(one('turabian', many(4))[0], '(Last1 et al. 2020)'); // "four or more authors ... in the text, list only the first, followed by et al."
+
+// ISO 690 (both): the standard is paywalled and no guide page could be reached; the structure follows ISO 690's element
+// order (creator, [date,] title, [online], edition, place: publisher, [date,] [viewed ...], Available from: URL), Desk-made sources.
+const bologna2 = { ...bologna, tag: 'Bol19', fields: { ...bologna.fields, YearAccessed: '2020', MonthAccessed: 'May', DayAccessed: '1' } };
+const bolUrl = 'https://www.huffpost.com/entry/anxiety-love-watching-horror-movies_l_5d277587e4b02a5a5d57b59e';
+const gradyT = 'Emotions in storybooks: A comparison of storybooks that represent ethnic and racial groups in the United States';
+assert.deepStrictEqual(one('iso690-date', walker), ['(Walker 2017)', 'Walker, Matthew. 2017. *Why We Sleep*. New York: Scribner.']);
+assert.strictEqual(one('iso690-date', walker, { pages: '23' })[0], '(Walker 2017, p. 23)');
+assert.deepStrictEqual(one('iso690-date', grady), ['(Grady et al. 2019)', 'Grady, J. S. et al. 2019. ' + gradyT + '. *Psychology of Popular Media Culture*, vol. 8, no. 3, pp. 207–217. Available from: https://doi.org/10.1037/ppm0000185']);
+assert.deepStrictEqual(one('iso690-date', bologna2), ['(Bologna 2019)', 'Bologna, C. 2019. *Why some people with anxiety love watching horror movies* [online]. HuffPost. [viewed 1 May 2020]. Available from: ' + bolUrl]);
+assert.deepStrictEqual(one('iso690-date', many(3)), ['(Last1, Last2 and Last3 2020)', 'Last1, First, Last2, First and Last3, First. 2020. *Big*. Pub.']);
+assert.deepStrictEqual(one('iso690-date', many(4)), ['(Last1 et al. 2020)', 'Last1, First et al. 2020. *Big*. Pub.']); // more than three: the first, et al.
+assert.deepStrictEqual(one('iso690-num', walker), ['(1)', '(1) Walker, Matthew. *Why We Sleep*. New York: Scribner, 2017.']);
+assert.strictEqual(one('iso690-num', walker, { pages: '23' })[0], '(1, p. 23)');
+assert.strictEqual(one('iso690-num', grady)[1], '(1) Grady, J. S. et al. ' + gradyT + '. *Psychology of Popular Media Culture*, 2019, vol. 8, no. 3, pp. 207–217. Available from: https://doi.org/10.1037/ppm0000185');
+assert.strictEqual(one('iso690-num', bologna2)[1], '(1) Bologna, C. *Why some people with anxiety love watching horror movies* [online]. HuffPost, 31 October 2019. [viewed 1 May 2020]. Available from: ' + bolUrl);
+assert.strictEqual(one('iso690-num', many(4))[1], '(1) Last1, First et al. *Big*. Pub, 2020.');
+
+// GOST: the standards' text could not be reached; areas and separators (". – ", " / ", " // ", "City : Publisher") follow
+// GOST 7.1-2003, the URL and access date GOST R 7.0.5-2008; Russian labels in English ("[et al.]", "[Electronic resource]", "P.").
+for (const st of ['gost-name', 'gost-title']) {
+  assert.deepStrictEqual(one(st, walker), ['[1]', '[1] Walker, M. Why We Sleep / M. Walker. – New York : Scribner, 2017.']);
+  assert.strictEqual(one(st, walker, { pages: '23' })[0], '[1, p. 23]');
+  assert.strictEqual(one(st, grady)[1], '[1] ' + gradyT + ' / J. S. Grady, M. Her, G. Moreno [et al.] // Psychology of Popular Media Culture. – 2019. – Vol. 8, no. 3. – P. 207–217. – URL: https://doi.org/10.1037/ppm0000185.');
+  assert.strictEqual(one(st, bologna2)[1], '[1] Bologna, C. Why some people with anxiety love watching horror movies [Electronic resource] / C. Bologna // HuffPost. – 2019. – URL: ' + bolUrl + ' (accessed: 01.05.2020).');
+  // 1-3 authors: the first heads the entry; 4: under the title, all named; 5 or more: the first three [et al.]
+  assert.strictEqual(one(st, many(3))[1], '[1] Last1, F. Big / F. Last1, F. Last2, F. Last3. – Pub, 2020.');
+  assert.strictEqual(one(st, many(4))[1], '[1] Big / F. Last1, F. Last2, F. Last3, F. Last4. – Pub, 2020.');
+  assert.strictEqual(one(st, many(5))[1], '[1] Big / F. Last1, F. Last2, F. Last3 [et al.]. – Pub, 2020.');
+}
+// Name sort vs title sort (uncited sources; cited ones come first in citation order in every numbered style).
+const gA = src('Book', [P('Adams', 'Ann')], { Title: 'Zeta', Year: '2001' }), gB = src('Book', [P('Brown', 'Bob')], { Title: 'Alpha', Year: '2002' });
+assert.deepStrictEqual(C.format('gost-name', [gB, gA], []).bib.entries.map(e => j(e).slice(4, 9)), ['Adams', 'Brown']);
+assert.deepStrictEqual(C.format('gost-title', [gA, gB], []).bib.entries.map(e => j(e).slice(4, 9)), ['Brown', 'Adams']);
+assert.deepStrictEqual(C.format('gost-title', [gA, gB], [{ tags: [gA.tag] }]).bib.entries.map(e => j(e).slice(0, 9)), ['[1] Adams', '[2] Brown']);
+
+// GB/T 7714-2005: the [J] example (Kanamori) as quoted in a search summary of a Fudan University guide to the standard
+// (the PDF itself could not be read); the [EB/OL] example is the standard's own (萧钰), recalled, not re-read.
+assert.deepStrictEqual(one('gb7714', walker), ['[1]', '[1] Walker M. Why We Sleep[M]. New York: Scribner, 2017.']);
+const kanamori = src('JournalArticle', [P('Kanamori', 'H.')], { Title: 'Shaking without quaking', JournalName: 'Science', Year: '1998', Volume: '279', Issue: '5359', Pages: '2063-2064' });
+assert.strictEqual(one('gb7714', kanamori)[1], '[1] Kanamori H. Shaking without quaking[J]. Science, 1998, 279(5359): 2063-2064.');
+const xiao = src('InternetSite', [P('萧', '钰')], { Title: '出版业信息化迈入快车道', Year: '2001', Month: '12', Day: '19', YearAccessed: '2002', MonthAccessed: '4', DayAccessed: '15', URL: 'http://www.creader.com/news/20011219/200112190019.html' });
+assert.strictEqual(one('gb7714', xiao)[1], '[1] 萧钰. 出版业信息化迈入快车道[EB/OL]. (2001-12-19)[2002-04-15]. http://www.creader.com/news/20011219/200112190019.html');
+assert.strictEqual(one('gb7714', many(3))[1], '[1] Last1 F, Last2 F, Last3 F. Big[M]. Pub, 2020.');
+assert.strictEqual(one('gb7714', many(4))[1], '[1] Last1 F, Last2 F, Last3 F, et al. Big[M]. Pub, 2020.'); // more than three: the first three, et al.
+
+// Harvard - Anglia: Anglia Ruskin University "Guide to the Harvard Style of Referencing" (2011 edition PDF, as mirrored at
+// people.inf.elte.hu/molnarba/TDK_Szakdolgozat/Harvard_referencing_2011.pdf; the university's own page did not respond).
+assert.deepStrictEqual(one('harvard', walker), ['(Walker, 2017)', 'Walker, M., 2017. *Why We Sleep*. New York: Scribner.']);
+const redman = src('Book', [P('Redman', 'P.')], { Title: 'Good essay writing: a social sciences guide', Edition: '3rd', Year: '2006', City: 'London', Publisher: 'Open University in assoc. with Sage' });
+assert.deepStrictEqual(one('harvard', redman, { pages: '22' }), ['(Redman, 2006, p.22)', 'Redman, P., 2006. *Good essay writing: a social sciences guide*. 3rd ed. London: Open University in assoc. with Sage.']);
+const boughton = src('JournalArticle', [P('Boughton', 'J.', 'M.')], { Title: 'The Bretton Woods proposal: a brief look', JournalName: 'Political Science Quarterly', Year: '2002', Volume: '42', Issue: '6', Pages: '564' });
+assert.deepStrictEqual(one('harvard', boughton), ['(Boughton, 2002)', 'Boughton, J.M., 2002. The Bretton Woods proposal: a brief look. *Political Science Quarterly*, 42 (6), p.564.']);
+const nhs = src('InternetSite', 'NHS Evidence', { Title: 'National Library of Guidelines', Year: '2003', URL: 'http://www.library.nhs.uk/guidelinesFinder', YearAccessed: '2009', MonthAccessed: 'October', DayAccessed: '10' });
+assert.deepStrictEqual(one('harvard', nhs), ['(NHS Evidence, 2003)', 'NHS Evidence, 2003. *National Library of Guidelines*. [online] Available at: <http://www.library.nhs.uk/guidelinesFinder> [Accessed 10 October 2009].']);
+const barker = src('Book', [P('Barker', 'R.'), P('Kirk', 'J.'), P('Munday', 'R.', 'J.')], { Title: 'Narrative analysis', Edition: '3rd', Year: '1988', City: 'Bloomington', Publisher: 'Indiana University Press' });
+assert.deepStrictEqual(one('harvard', barker), ['(Barker, Kirk and Munday, 1988)', 'Barker, R., Kirk, J. and Munday, R.J., 1988. *Narrative analysis*. 3rd ed. Bloomington: Indiana University Press.']);
+assert.strictEqual(one('harvard', many(4))[0], '(Last1, Last2, Last3 and Last4, 2020)');
+assert.deepStrictEqual(one('harvard', many(5)), ['(Last1 et al., 2020)', 'Last1, F. et al., 2020. *Big*. Pub.']); // "more than four authors, use the first author only followed by et al."
+
+// SIST02 (2007): the JST handbook could not be reached (its pages now redirect or refuse); the Day book and Ziman article
+// are the handbook's examples as recalled, not re-read. Authors separated by "; ", more than three: the first, et al.
+assert.deepStrictEqual(one('sist02', walker), ['[1]', '[1] Walker, Matthew. Why We Sleep. New York, Scribner, 2017.']);
+const day = src('Book', [P('Day', 'Robert', 'A.')], { Title: 'How to write and publish a scientific paper', Edition: '5th', City: 'Phoenix', Publisher: 'Oryx Press', Year: '1998' });
+assert.strictEqual(one('sist02', day)[1], '[1] Day, Robert A. How to write and publish a scientific paper. 5th ed., Phoenix, Oryx Press, 1998.');
+const ziman = src('JournalArticle', [P('Ziman', 'J.', 'M.')], { Title: 'Information, communication, knowledge', JournalName: 'Nature', Year: '1969', Volume: '224', Issue: '5217', Pages: '318-324' });
+assert.strictEqual(one('sist02', ziman)[1], '[1] Ziman, J. M. Information, communication, knowledge. Nature. 1969, vol. 224, no. 5217, p. 318-324.');
+assert.strictEqual(one('sist02', bologna2)[1], '[1] Bologna, C. "Why some people with anxiety love watching horror movies". HuffPost. 2019-10-31. ' + bolUrl + ', (accessed 2020-05-01).');
+assert.strictEqual(one('sist02', many(3))[1], '[1] Last1, First; Last2, First; Last3, First. Big. Pub, 2020.');
+assert.strictEqual(one('sist02', many(4))[1], '[1] Last1, First, et al. Big. Pub, 2020.');
+
+// Headings and kinds of all 12; same author same year in every author-date style.
+assert.deepStrictEqual(C.STYLES.map(s => C.format(s.id, [], []).bib.heading), ['References', 'Works Cited', 'Bibliography', 'Bibliography', 'Bibliography', 'Bibliography', 'Bibliography', 'Bibliography', 'Bibliography', 'Bibliography', 'References', 'Bibliography']);
+for (const st of ['turabian', 'iso690-date', 'harvard']) {
+  const a = src('Book', [P('Walker', 'Matthew')], { Title: 'Zebra nights', Year: '2017', Publisher: 'X' }), b = src('Book', [P('Walker', 'Matthew')], { Title: 'Alpha mornings', Year: '2017', Publisher: 'X' });
+  const rr = C.format(st, [a, b], [{ tags: [a.tag] }, { tags: [b.tag] }]);
+  assert.deepStrictEqual(rr.cites.map(c => j(c).match(/\d{4}[a-z]/)[0]), ['2017b', '2017a'], st);
+}
+
 // ---- corporate, no author, no year, "Title?" ----
 const who = src('Report', 'World Health Organization', { Title: 'World report on ageing', Year: '2015', Publisher: 'WHO' });
 assert.deepStrictEqual(one('apa', who), ['(World Health Organization, 2015)', 'World Health Organization. (2015). *World report on ageing*. WHO.']);
@@ -107,7 +198,7 @@ assert.strictEqual(one('chicago', q)[1], 'Walker, Matthew. 2017. *Why Sleep?* Sc
 const qa = src('JournalArticle', [P('Walker', 'Matthew')], { Title: 'Why Sleep?', JournalName: 'Sleep', Year: '2017' });
 assert.strictEqual(one('mla', qa)[1], 'Walker, Matthew. “Why Sleep?” *Sleep*, 2017.');
 assert.strictEqual(one('ieee', qa)[1], '[1] M. Walker, “Why Sleep?” *Sleep*, 2017.');
-for (const st of ['apa', 'mla', 'chicago', 'ieee']) for (const s of [q, qa]) assert.ok(!/[?!][.,]/.test(one(st, s)[1]), st + ': ' + one(st, s)[1]);
+for (const st of ALL) for (const s of [q, qa]) assert.ok(!/[?!][.,]/.test(one(st, s)[1]), st + ': ' + one(st, s)[1]);
 
 // ---- same author same year (Review Focus 5) ----
 const wA = src('Book', [P('Walker', 'Matthew')], { Title: 'Zebra nights', Year: '2017', Publisher: 'X' });
@@ -135,7 +226,7 @@ assert.strictEqual(one('apa', anon, { hide: 't' })[0], '(2005)');
 assert.strictEqual(j(C.format('apa', [walker, smith], [{ tags: ['Wal17', smith.tag] }]).cites[0]), '(Walker, 2017; Smith, 2020)');
 assert.strictEqual(j(C.format('ieee', [walker, smith], [{ tags: ['Wal17', smith.tag] }]).cites[0]), '[1], [2]');
 const ph = { tag: 'Placeholder1', type: 'Book', placeholder: true, roles: {}, fields: {} };
-for (const st of ['apa', 'mla', 'chicago', 'ieee']) {
+for (const st of ALL) {
   r = C.format(st, [ph, walker], [{ tags: ['Nope1'] }, { tags: ['Placeholder1'] }]);
   assert.deepStrictEqual(r.cites.map(j), ['(Nope1)', '(Placeholder1)'], st);
   assert.strictEqual(r.bib.entries.length, 1, st); // placeholder left out, uncited walker listed
@@ -149,16 +240,16 @@ assert.strictEqual(cite1('apa', [walker], { tags: ['Wal17'], hide: 'ayt' }), '(W
 assert.strictEqual(cite1('apa', [walker], { tags: ['Nope1', 'Wal17'], hide: 'ay', pages: '23' }), '(Nope1, p. 23; *Why We Sleep*)');
 assert.strictEqual(cite1('mla', [walker], { tags: ['Wal17'], hide: 'a' }), '(*Why We Sleep*)');
 assert.strictEqual(cite1('chicago', [walker], { tags: ['Wal17'], hide: 'ay', pages: '5' }), '(5)');
-for (const st of ['apa', 'mla', 'chicago']) assert.ok(!/\(\)|; \)|\(; |; ;/.test(cite1(st, [walker, smith], { tags: ['Wal17', smith.tag, 'Nope1'], hide: 'ayt' })), st);
+for (const st of AUTHOR) assert.ok(!/\(\)|; \)|\(; |; ;/.test(cite1(st, [walker, smith], { tags: ['Wal17', smith.tag, 'Nope1'], hide: 'ayt' })), st);
 assert.strictEqual(C.format('apa', [], []).bib.heading, 'References');
 
-// ---- every type, every stage-1 style ----
+// ---- every type, every style ----
 const allFields = { Title: 'Title Of Work', Year: '2019', Month: 'March', Day: '4', City: 'Boston', Publisher: 'Pub', JournalName: 'Journal', PeriodicalTitle: 'Periodical', BookTitle: 'Book Title', Volume: '3', Issue: '2', Pages: '10-20', Edition: '2nd', URL: 'https://example.org/x', YearAccessed: '2020', MonthAccessed: 'May', DayAccessed: '1', Medium: 'DVD', Institution: 'Inst', ConferenceName: 'Conf', ReportType: 'Tech. Rep.', InternetSiteTitle: 'Site', ProductionCompany: 'Studio', Country: 'US', PatentNumber: '1234567', CaseNumber: '347 U.S. 483', Court: 'Supreme Court', AbbreviatedCaseNumber: '347 U.S. 483', Comments: 'c' };
 for (const t of C.SOURCE_TYPES) {
   assert.ok(t.label && t.fields.includes('Title') && Array.isArray(t.roles), t.id);
   const roles = Object.fromEntries(t.roles.map(role => [role, { people: [P(role + 'son', 'Pat')] }]));
   const s = { tag: 'X1', type: t.id, roles, fields: Object.fromEntries(t.fields.map(f => [f, allFields[f]])) };
-  for (const st of ['apa', 'mla', 'chicago', 'ieee']) {
+  for (const st of ALL) {
     const [c, e] = one(st, s);
     assert.ok(e.includes('Title Of Work'), st + ' ' + t.id + ': ' + e);
     assert.ok(c.length > 2, st + ' ' + t.id);
@@ -201,10 +292,10 @@ for (const t of ['Wal17', 'Mll', 'Src']) assert.ok(/^[A-Za-z0-9_.-]{1,40}$/.test
 // ---- hostile type names and people (fix a) ----
 for (const type of ['constructor', '__proto__', 'toString', 'hasOwnProperty']) {
   const s = JSON.parse(JSON.stringify({ tag: 'H1', type, roles: { Author: { people: [P('Hay', 'H')] } }, fields: { Title: 'Hostile', Year: '2001' } }));
-  for (const st of ['apa', 'mla', 'chicago', 'ieee']) assert.ok(j(C.format(st, [s], [{ tags: ['H1'] }]).bib.entries[0]).includes('Hostile'), st + ' ' + type);
+  for (const st of ALL) assert.ok(j(C.format(st, [s], [{ tags: ['H1'] }]).bib.entries[0]).includes('Hostile'), st + ' ' + type);
 }
 const oddPeople = { tag: 'O1', type: 'Book', roles: { Author: { people: [null, 5, 'x', P('Real', 'R')] } }, fields: { Title: 'Odd', Year: '2001' } };
-for (const st of ['apa', 'mla', 'chicago', 'ieee']) assert.ok(j(C.format(st, [oddPeople], [{ tags: ['O1'] }]).bib.entries[0]).includes('Real'), st);
+for (const st of ALL) assert.ok(j(C.format(st, [oddPeople], [{ tags: ['O1'] }]).bib.entries[0]).includes('Real'), st);
 
 // ---- Chicago journal month (fix c), APA dated types (fix d) ----
 const chiJ = src('JournalArticle', [P('Ng', 'Al')], { Title: 'T', JournalName: 'J', Year: '2001', Volume: '3', Issue: '1', Month: '3', Day: '9', Pages: '1-2' });
@@ -217,7 +308,7 @@ for (const type of ['ArticleInAPeriodical', 'InternetSite', 'DocumentFromInterne
 // ---- speed (fix b): 2,000 sources x 2,000 citations ----
 const bigS = Array.from({ length: 2000 }, (_, i) => src(['Book', 'JournalArticle', 'Report'][i % 3], [P('Name' + (i % 700), 'F'), P('Other' + i, 'G')], { Title: 'Title ' + i, Year: String(1900 + (i % 120)), Publisher: 'P', JournalName: 'J' }));
 const bigC = Array.from({ length: 2000 }, (_, i) => ({ tags: [bigS[(i * 7) % 2000].tag, bigS[(i * 13) % 2000].tag] }));
-for (const st of ['apa', 'mla', 'chicago', 'ieee']) {
+for (const st of ALL) {
   const t0 = Date.now(); r = C.format(st, bigS, bigC); const ms = Date.now() - t0;
   assert.strictEqual(r.bib.entries.length, 2000);
   assert.ok(ms < 400, st + ' took ' + ms + ' ms'); // generous: about 35 ms on a dev machine
