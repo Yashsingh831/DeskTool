@@ -5,7 +5,7 @@ const F = require('./formula.js');
 
 const GOOD = {
   select: { ref: 'B2:C3' }, sheet: { name: 'Sheet2' }, addSheet: {}, type: { raw: '=A1+1' },
-  clear: { what: 'contents' }, fill: { dir: 'down' }, autosum: { fn: 'SUM' },
+  clear: { what: 'contents' }, fill: { dir: 'right' }, autosum: { fn: 'SUM' },
   fmt: { key: 'bg', val: '#ffff00' }, numfmt: { n: 'accounting', extra: { cur: '€' } }, decimals: { d: -1 },
   borders: { kind: 'thick' }, merge: { kind: 'center' }, cellStyle: { name: 'Heading 1' }, table: { color: '#4472c4' },
   setFormat: { f: { b: true, bg: '#c6efce', n: 'pct', dec: 1, bb: 2 } }, insert: { axis: 'row', sign: -1 }, colWidth: { w: 120 },
@@ -50,6 +50,18 @@ assert.ok(M.validateMacro(mac(Array(5000).fill({ op: 'addSheet' }))).ok);
 bad(null); bad([]); bad(mac('nope')); bad(mac([], { origin: 'ZZ9' }));
 bad(mac([{ op: 'pasteText', rows: [['a'.repeat(32768)]] }]));
 bad(mac([{ op: 'pasteText', rows: Array(501).fill(['a']) }]));
+
+// fix round 1: everything Grid itself stores is accepted
+const okStep = s => assert.ok(M.validateMacro(mac([s])).ok, JSON.stringify(s));
+okStep({ op: 'fmt', key: 'bg', val: 'rgb(222, 235,247)' });
+okStep({ op: 'setFormat', f: { bg: 'rgb(222,235,247)', fg: '#ffffff', n: 'datetime', dec: -3.5, size: 10.5, indent: 250 } });
+okStep({ op: 'fmt', key: 'size', val: 10.5 }); okStep({ op: 'fmt', key: 'indent', val: 200 });
+okStep({ op: 'numfmt', n: 'datetime' });
+okStep({ op: 'setFormat', f: { dec: 30 } });
+bad(mac([{ op: 'fmt', key: 'bg', val: 'rgb(256,0,0)' }])); bad(mac([{ op: 'fmt', key: 'bg', val: 'rgb(1,2)' }]));
+bad(mac([{ op: 'setFormat', f: { dec: 31 } }])); bad(mac([{ op: 'fmt', key: 'indent', val: 251 }]));
+bad(mac([{ op: 'fill', dir: 'up' }])); bad(mac([{ op: 'fill', dir: 'left' }]));
+assert.deepStrictEqual(M.fromXml("<deskMacros xmlns='urn:desk:macros:1'>[]</deskMacros>"), { macros: [], dropped: 0 });
 
 // prototype pollution
 const hostile = JSON.parse('{"name":"P","relative":false,"origin":"A1","__proto__":{"x":1},"constructor":{"y":1},"steps":[{"op":"type","raw":"a","__proto__":{"z":1},"constructor":"c"}]}');

@@ -10,7 +10,7 @@
 
   // Values below are the ones grid.html's own handlers accept.
   const FONTS = ['Calibri', 'Arial', 'Cambria', 'Candara', 'Consolas', 'Courier New', 'Georgia', 'Segoe UI', 'Tahoma', 'Times New Roman', 'Trebuchet MS', 'Verdana'];
-  const NUMFMTS = ['', 'number', 'currency', 'accounting', 'date', 'longdate', 'time', 'pct', 'sci', 'text'];
+  const NUMFMTS = ['', 'number', 'currency', 'accounting', 'date', 'datetime', 'longdate', 'time', 'pct', 'sci', 'text'];
   const CURRENCIES = ['$', '€', '£', '₹', '¥', 'R', 'kr', 'CHF '];
   const BORDERS = ['none', 'all', 'outline', 'thick', 'bottom', 'top', 'double'];
   const MERGES = ['unmerge', 'across', 'merge', 'center'];
@@ -24,7 +24,8 @@
   const oneOf = list => v => list.includes(v) ? v : fail('must be one of ' + list.map(x => JSON.stringify(x)).join(', '));
   const int = (min, max) => v => Number.isInteger(v) && v >= min && v <= max ? v : fail('must be a whole number from ' + min + ' to ' + max);
   const num = (min, max) => v => typeof v === 'number' && isFinite(v) && v >= min && v <= max ? v : fail('must be a number from ' + min + ' to ' + max);
-  const color = v => typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v) ? v.toLowerCase() : fail('must be a colour like #rrggbb');
+  // Grid stores #rrggbb, and rgb(r,g,b) from Format as table's lighten().
+  const color = v => typeof v === 'string' && (/^#[0-9a-fA-F]{6}$/.test(v) || /^rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)$/.test(v) && v.match(/\d+/g).every(x => +x <= 255)) ? v.toLowerCase() : fail('must be a colour like #rrggbb');
   const maybe = f => v => v === null ? null : f(v);
   const blankOr = f => v => v === '' ? '' : f(v);
   const REF_RE = /^([A-Z]{1,2})([1-9][0-9]{0,2})$/;
@@ -36,11 +37,11 @@
   // One entry per fmt key: what its value may be (setFmt deletes the key when the value is empty/false).
   const FMT_VAL = {
     b: bool, i: bool, s: bool, u: bool, wrap: bool,
-    font: blankOr(oneOf(FONTS)), size: blankOr(int(1, 409)), al: oneOf(['', 'left', 'center', 'right']), va: oneOf(['', 'middle', 'top']),
-    bg: blankOr(color), fg: blankOr(color), indent: int(0, 15), list: text(0, 2000),
+    font: blankOr(oneOf(FONTS)), size: blankOr(num(1, 409)), al: oneOf(['', 'left', 'center', 'right']), va: oneOf(['', 'middle', 'top']),
+    bg: blankOr(color), fg: blankOr(color), indent: int(0, 250), list: text(0, 2000),
   };
   // Extra keys a whole fmt object (Format painter, Format cells) may carry.
-  const FULL_FMT = { ...FMT_VAL, n: oneOf(NUMFMTS), dec: int(0, 10), cur: oneOf(CURRENCIES), comma: bool, bt: int(1, 2), br: int(1, 2), bb: int(1, 2), bl: int(1, 2) };
+  const FULL_FMT = { ...FMT_VAL, n: oneOf(NUMFMTS), dec: num(-30, 30), cur: oneOf(CURRENCIES), comma: bool, bt: int(1, 2), br: int(1, 2), bb: int(1, 2), bl: int(1, 2) };
   const FMT_KEYS = Object.freeze(Object.keys(FMT_VAL));
   const cleanObj = table => v => {
     if (!v || typeof v !== 'object' || Array.isArray(v)) fail('must be an object');
@@ -58,10 +59,10 @@
   const SCHEMA = {
     select: { ref: [rangeRef] }, sheet: { name: [text(1, MAX_NAME)] }, addSheet: {},
     type: { raw: [text(0, MAX_RAW)] },
-    clear: { what: [oneOf(['all', 'contents', 'formats'])] }, fill: { dir: [oneOf(['down', 'right', 'up', 'left'])] },
+    clear: { what: [oneOf(['all', 'contents', 'formats'])] }, fill: { dir: [oneOf(['down', 'right'])] },
     autosum: { fn: [oneOf(['SUM', 'AVERAGE', 'COUNT', 'MAX', 'MIN'])] },
     fmt: { key: [oneOf(FMT_KEYS)], val: [null] }, // val is checked against key below
-    numfmt: { n: [oneOf(NUMFMTS)], extra: [cleanObj({ cur: oneOf(CURRENCIES), comma: bool, dec: int(0, 10) }), true] },
+    numfmt: { n: [oneOf(NUMFMTS)], extra: [cleanObj({ cur: oneOf(CURRENCIES), comma: bool, dec: num(-30, 30) }), true] },
     decimals: { d: [oneOf([1, -1])] }, borders: { kind: [oneOf(BORDERS)] }, merge: { kind: [oneOf(MERGES)] },
     cellStyle: { name: [oneOf(CELLSTYLES)] }, table: { color: [oneOf(TABLE_COLORS)] }, setFormat: { f: [fmtF] },
     insert: { axis: [oneOf(['row', 'col'])], sign: [oneOf([1, -1])] }, colWidth: { w: [num(16, 600)] },
@@ -118,7 +119,7 @@
   const q = s => { s = String(s).replace(/\s+/g, ' '); return '"' + (s.length > 60 ? s.slice(0, 60) + '…' : s) + '"'; };
   const FMT_NAME = { b: 'bold', i: 'italic', s: 'strikethrough', u: 'underline', wrap: 'wrap text' };
   const LABEL = { font: 'font', size: 'font size', al: 'alignment', va: 'vertical alignment', bg: 'fill colour', fg: 'font colour', indent: 'indent', list: 'dropdown list' };
-  const NUMNAME = { '': 'General', number: 'Number', currency: 'Currency', accounting: 'Accounting', date: 'Short date', longdate: 'Long date', time: 'Time', pct: 'Percentage', sci: 'Scientific', text: 'Text' };
+  const NUMNAME = { '': 'General', number: 'Number', currency: 'Currency', accounting: 'Accounting', date: 'Short date', datetime: 'Date and time', longdate: 'Long date', time: 'Time', pct: 'Percentage', sci: 'Scientific', text: 'Text' };
   const SEPNAME = { ',': 'comma', ';': 'semicolon', '\t': 'tab', ' ': 'space', '|': 'pipe', '-': 'dash' };
   const D = {
     select: s => 'Select ' + s.ref, sheet: s => 'Go to sheet ' + q(s.name), addSheet: () => 'Add a sheet',
@@ -168,7 +169,7 @@
   function fromXml(xml) {
     const bad = { macros: [], dropped: 1 };
     try {
-      const m = /^\s*(?:<\?xml[^>]*\?>\s*)?<deskMacros\s+xmlns="urn:desk:macros:1"\s*(?:\/>|>([^<]*)<\/deskMacros>)\s*$/.exec(String(xml));
+      const m = /^\s*(?:<\?xml[^>]*\?>\s*)?<deskMacros\s+xmlns=(?:"urn:desk:macros:1"|'urn:desk:macros:1')\s*(?:\/>|>([^<]*)<\/deskMacros>)\s*$/.exec(String(xml));
       if (!m) return bad;
       if (m[1] === undefined || !m[1].trim()) return { macros: [], dropped: 0 };
       const list = JSON.parse(unesc(m[1]));
