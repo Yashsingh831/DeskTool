@@ -348,8 +348,16 @@ const reset = (extra = '') => ev(`document.querySelectorAll('dialog[open]').forE
   await waitFor(`__dl.length === 1`);
   await check('Ctrl+S with VBA: .xlsm, no prompt', `[__dl[0].n, !!document.querySelector('dialog[open]')]`, ['Again.xlsm', false]);
 
+  await check('xlsm with Desk macros too: both parts, distinct rels, reopened and runnable', `(async () => {
+    book.macros = [{ name: 'Bold', relative: false, origin: 'A1', steps: [{ op: 'select', ref: 'C3' }, { op: 'fmt', key: 'b', val: true }] }];
+    __dl.length = 0; await save(); const f = await __zip(__dl[0].c), rels = f['xl/_rels/workbook.xml.rels'], ids = [...rels.matchAll(/Id="([^"]+)"/g)].map(m => m[1]), ct = f['[Content_Types].xml'];
+    const res = [__dl[0].n.split('.').pop(), /relationships\\/vbaProject"/.test(rels), /relationships\\/customXml"/.test(rels), new Set(ids).size === ids.length, ct.includes('PartName="/xl/vbaProject.bin"'), ct.includes('PartName="/customXml/itemProps1.xml"'), __problems(f)];
+    __reset(); __runs = 0; await openBuffer('Both.xlsm', __buf(__dl[0].c));
+    return [...res, __runs, book.vba === __b64(__vba), book.macros.map(m => m.name), (await runMacro('Bold')).ok, !!S().fmt.C3?.b];
+  })()`, ['xlsm', true, true, true, true, true, [], 0, true, ['Bold'], true, true]);
+
   // ---- .grid.json carries the VBA, and checks it ----
-  await check('.grid.json round trip keeps VBA and code names', `(async () => { __dl.length = 0; await save('json'); const c = __dl[0].c; __reset(); await openBuffer('J.grid.json', __buf(c)); return [__runs, book.vba === __b64(__vba), book.vbaSig === __b64(__sig), book.codeNames, document.querySelector('#vbaBar').hidden]; })()`, [0, true, true, { workbook: 'ThisWorkbook', sheets: { Data: 'Sheet1' } }, false]);
+  await check('.grid.json round trip keeps VBA and code names', `(async () => { __dl.length = 0; await save('json'); const c = __dl[0].c; __reset(); __runs = 0; await openBuffer('J.grid.json', __buf(c)); return [__runs, book.vba === __b64(__vba), book.vbaSig === __b64(__sig), book.codeNames, document.querySelector('#vbaBar').hidden]; })()`, [0, true, true, { workbook: 'ThisWorkbook', sheets: { Data: 'Sheet1' } }, false]);
   await check('.grid.json: VBA that is not base64 and bad code names are left out', `(async () => { __reset(); await openBuffer('B.grid.json', __buf(JSON.stringify({ sheets: [{ name: 'S' }], vba: 'not base64!', codeNames: { workbook: 'a"b' } }))); return [book.vba ?? null, document.querySelector('#vbaBar').hidden]; })()`, [null, true]);
   await closeDialogs();
   await check('.grid.json: bad code names are left out, good ones kept', `(async () => { __reset(); await openBuffer('C.grid.json', __buf(JSON.stringify({ sheets: [{ name: 'S' }], vba: 'AAAA', codeNames: { workbook: '<x>', sheets: { S: 'Лист1', T: 'a b', __proto__: 'X', constructor: 'Y' } } }))); return [book.vba, JSON.stringify(book.codeNames)]; })()`, ['AAAA', '{"workbook":null,"sheets":{"S":"Лист1","constructor":"Y"}}']);
@@ -416,6 +424,11 @@ const reset = (extra = '') => ev(`document.querySelectorAll('dialog[open]').forE
   await reset(`book.sheets[0].cells = { A1: '1', B2: '=A1*2' };`);
   await check('plain book: Save gives an .xlsx with no macro parts', `(async () => { __dl.length = 0; await save(); const f = await __zip(__dl[0].c); return [__dl[0].n.split('.').pop(), Object.keys(f).filter(n => /customXml|vba/i.test(n)), /macroEnabled\\.main\\+xml|vbaProject|customXml/.test(f['[Content_Types].xml']), document.querySelector('#vbaBar').hidden, __problems(f)]; })()`, ['xlsx', [], false, true, []]);
   await check('plain book: no prompt', `!!document.querySelector('dialog[open]')`, false);
+  await check('plain book reopened: no VBA keys added', `(async () => { const c = __dl[0].c; __reset(); await openBuffer('Plain.xlsx', __buf(c)); return ['vba', 'vbaSig', 'codeNames'].filter(k => Object.hasOwn(book, k)); })()`, []);
+  await reset();
+  await ev(`__dl.length = 0; ribbon.show('File'); [...document.querySelectorAll('#ribbon .rb')].find(b => b.textContent.includes('Save as')).click(); [...document.querySelectorAll('.menu button')].find(b => b.textContent.startsWith('Macro-enabled')).click(); 0`);
+  await waitFor(`__dl.length === 1`);
+  await check('Save as › Macro-enabled workbook on a plain book: an .xlsm without VBA', `__zip(__dl[0].c).then(f => [__dl[0].n.split('.').pop(), __dl[0].t, f['[Content_Types].xml'].includes('<Override PartName="/xl/workbook.xml" ContentType="application/vnd.ms-excel.sheet.macroEnabled.main+xml"/>'), 'xl/vbaProject.bin' in f, __problems(f)])`, ['xlsm', XLSM_MIME, true, false, []]);
 
   // Leave a small book that autosaves, and a page without the stubs.
   await reset();

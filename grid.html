@@ -1270,7 +1270,7 @@ async function openBuffer(name, buffer) {
     if (extra.dropped) say('Macros', `${extra.dropped} macro(s) in this file could not be read and were left out.`);
     const { macros, vba = null, vbaSig = null, codeNames = null } = extra;
     noRec('Opening a file'); snapshot(true);
-    book = { ...blankBook(), name: baseName(f.name), sheets, macros, vba, vbaSig, codeNames };
+    book = { ...blankBook(), name: baseName(f.name), sheets, macros, ...(vba ? { vba, vbaSig, codeNames } : {}) }; // plain books stay as before
     docname.value = book.name; selChart = null; useSheet(0); changed();
   } catch (err) { say('Open', 'Could not open the file: ' + err.message); }
 }
@@ -1605,7 +1605,7 @@ docname.addEventListener('input', () => { book.name = docname.value; changed(); 
 try { book = JSON.parse(localStorage.getItem(KEY)); } catch {}
 if (!book?.sheets?.length) book = blankBook();
 { const m = Macros.validateBook(book.macros ?? []); book.macros = m.macros; if (m.dropped) say('Macros', `${m.dropped} macro(s) in this file could not be read and were left out.`); }
-Object.assign(book, vbaOf(book));
+{ const v = vbaOf(book); delete book.vba; delete book.vbaSig; delete book.codeNames; if (v.vba) Object.assign(book, v); }
 showVbaBar(false);
 book.view = { grid: true, heads: true, zoom: 100, formulas: false, ...(book.view || {}) };
 docname.value = book.name;
