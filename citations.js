@@ -53,6 +53,7 @@
   // Titles of works inside a container are quoted; standalone works are italic.
   const PART = new Set(['BookSection', 'JournalArticle', 'ArticleInAPeriodical', 'ConferenceProceedings', 'InternetSite', 'DocumentFromInternetSite']);
   const WEBT = new Set(['InternetSite', 'DocumentFromInternetSite']);
+  const DATED = new Set(['ArticleInAPeriodical', 'InternetSite', 'DocumentFromInternetSite', 'ElectronicSource', 'Report']); // APA: month and day in the date
 
   // ---- untrusted input ----
   function cleanSource(raw) {
@@ -76,12 +77,12 @@
 
   // ---- source access ----
   const fv = (s, k) => String((s.fields && s.fields[k]) || '').trim();
-  const typeOf = s => TYPE[s.type] || TYPE.Misc;
+  const typeOf = s => own(TYPE, s.type) ? TYPE[s.type] : TYPE.Misc;
   function contrib(s, role) {
     const r = role && s.roles && s.roles[role];
     if (!r) return null;
     if (typeof r.corporate === 'string' && r.corporate.trim()) return { corp: r.corporate.trim() };
-    const people = (Array.isArray(r.people) ? r.people : []).map(p => ({ last: String(p.last || '').trim(), first: String(p.first || '').trim(), middle: String(p.middle || '').trim() })).filter(p => p.last || p.first || p.middle);
+    const people = (Array.isArray(r.people) ? r.people : []).filter(p => p && typeof p === 'object').map(p => ({ last: String(p.last || '').trim(), first: String(p.first || '').trim(), middle: String(p.middle || '').trim() })).filter(p => p.last || p.first || p.middle);
     return people.length ? { people } : null;
   }
   // A case has counsel, not an author: it is always listed by its title.
@@ -193,7 +194,7 @@
     cite: (l, s) => short(l, '&', 2),
     entry(s, x) {
       const l = lead(s), au = l ? this.names(l, s) : '', t = fv(s, 'Title');
-      const dated = s.type !== 'JournalArticle' && fv(s, 'Month') ? [fv(s, 'Month') && mon(fv(s, 'Month')), fv(s, 'Day')].filter(Boolean).join(' ') : '';
+      const dated = DATED.has(s.type) && fv(s, 'Month') ? [fv(s, 'Month') && mon(fv(s, 'Month')), fv(s, 'Day')].filter(Boolean).join(' ') : '';
       const date = '(' + [x.year, dated].filter(Boolean).join(', ') + ')';
       const url = fv(s, 'URL'), [am, ad, ay] = acc(s);
       let tail = url;
@@ -288,7 +289,7 @@
           rest = [[cat('In ', I(fv(s, 'BookTitle'))), en && 'edited by ' + en, pages], where(pub)]; break;
         }
         case 'JournalArticle': {
-          const tail = [vol, fv(s, 'Issue') && 'no. ' + fv(s, 'Issue')].filter(Boolean).join(', ') + ([m, d].filter(Boolean).length ? ' (' + [m, d].filter(Boolean).join(' ') + ')' : '') + (pages ? ': ' + pages : '');
+          const tail = [vol, fv(s, 'Issue') && 'no. ' + fv(s, 'Issue')].filter(Boolean).join(', ') + (m ? ' (' + mon(m) + ')' : '') + (pages ? ': ' + pages : '');
           rest = [cat(I(fv(s, 'JournalName')), tail.trim() ? ' ' + tail.trim() : '')]; break;
         }
         case 'ArticleInAPeriodical': rest = [[I(fv(s, 'PeriodicalTitle')), mdy(m, d, y), pages]]; break;
@@ -348,10 +349,13 @@
     if (!l) return sortKey(s, 'title');
     return l.corp || l.people.map(p => [p.last, p.first, p.middle].join(' ')).join(' ');
   }
-  const cmpBy = fields => (a, b) => {
-    for (const f of fields) { const c = sortKey(a, f).localeCompare(sortKey(b, f), undefined, { sensitivity: 'base', numeric: true }); if (c) return c; }
-    return 0;
-  };
+  const COLL = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
+  // Sorted copy by the fields' keys, each worked out once per source.
+  function sortBy(list, fields) {
+    const keyed = list.map(s => ({ s, k: fields.map(f => sortKey(s, f)) }));
+    keyed.sort((a, b) => { for (let i = 0; i < fields.length; i++) { const c = COLL.compare(a.k[i], b.k[i]); if (c) return c; } return 0; });
+    return keyed.map(x => x.s);
+  }
   // Who the work is by, for same-author-same-year letters.
   function authorId(s) {
     const l = lead(s);
@@ -371,14 +375,13 @@
 
     let order;
     if (st.kind === 'numbered') {
-      const cited = [];
-      for (const c of cites) for (const t of c.tags) { const s = byTag.get(t); if (s && info.has(s) && !cited.includes(s)) cited.push(s); }
-      const rest = real.filter(s => !cited.includes(s));
-      if (R.sort) rest.sort(cmpBy(R.sort));
-      order = [...cited, ...rest];
+      const cited = new Set();
+      for (const c of cites) for (const t of c.tags) { const s = byTag.get(t); if (s && info.has(s)) cited.add(s); }
+      const rest = real.filter(s => !cited.has(s));
+      order = [...cited, ...(R.sort ? sortBy(rest, R.sort) : rest)];
       order.forEach((s, k) => { info.get(s).n = k + 1; });
     } else {
-      order = real.slice().sort(cmpBy(R.sort));
+      order = sortBy(real, R.sort);
       if (st.kind === 'author-date') {
         const groups = new Map();
         for (const s of order) { const k = authorId(s) + '|' + info.get(s).year; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(s); }
@@ -419,6 +422,54 @@
     return { cites: citeOut, bib: { heading: st.heading, entries } };
   }
 
-  const api = { MAX_SOURCES, MAX_FIELD, TAG_RE, STYLES, SOURCE_TYPES, cleanSource, makeTag, format };
+  // ---- .docx (Word's bibliography part) ----
+  // The Word style of the same family as each style, as Word names it in b:Sources. APA: as in Word-made sample files;
+  // the rest: the style file names Word ships in Office16\Bibliography\Style.
+  const WORD_STYLES = {
+    apa: { selected: '\\APASixthEditionOfficeOnline.xsl', name: 'APA', version: '6' },
+    mla: { selected: '\\MLASeventhEditionOfficeOnline.xsl', name: 'MLA', version: '7' },
+    chicago: { selected: '\\CHICAGO.XSL', name: 'Chicago', version: '16' },
+    turabian: { selected: '\\TURABIAN.XSL', name: 'Turabian', version: '6' },
+    ieee: { selected: '\\IEEE2006OfficeOnline.xsl', name: 'IEEE', version: '2006' },
+    'iso690-date': { selected: '\\ISO690.XSL', name: 'ISO 690 - First Element and Date', version: '1987' },
+    'iso690-num': { selected: '\\ISO690Nmerical.XSL', name: 'ISO 690 - Numerical Reference', version: '1987' },
+    'gost-name': { selected: '\\GostName.XSL', name: 'GOST - Name Sort', version: '2003' },
+    'gost-title': { selected: '\\GostTitle.XSL', name: 'GOST - Title Sort', version: '2003' },
+    gb7714: { selected: '\\GB.XSL', name: 'GB7714', version: '2005' },
+    harvard: { selected: '\\HarvardAnglia2008OfficeOnline.xsl', name: 'Harvard - Anglia', version: '2008' },
+    sist02: { selected: '\\SIST02.XSL', name: 'SIST02', version: '2003' },
+  };
+  // A file's SelectedStyle/StyleName as a style id: any edition of a family; null when unknown. Order matters.
+  const FAMILIES = [[/^iso\s*690.*num|^iso690n/, 'iso690-num'], [/^iso\s*690/, 'iso690-date'], [/^gost.*title/, 'gost-title'], [/^gost/, 'gost-name'], [/^gb/, 'gb7714'],
+    [/^harvard/, 'harvard'], [/^sist\s*02/, 'sist02'], [/^turabian/, 'turabian'], [/^chicago/, 'chicago'], [/^ieee/, 'ieee'], [/^mla/, 'mla'], [/^apa/, 'apa']];
+  function styleFromWord(selected, name) {
+    const file = (typeof selected === 'string' ? selected : '').split(/[\\/]/).pop().replace(/\.xslt?$/i, '').toLowerCase();
+    const nm = (typeof name === 'string' ? name : '').toLowerCase();
+    for (const [re, id] of FAMILIES) if (re.test(file) || re.test(nm)) return id;
+    return null;
+  }
+  // Desk field names that Word spells differently.
+  const WORD_FIELD = { Country: 'CountryRegion', ReportType: 'ThesisType' };
+  const xesc = v => str(v).replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '') // unpaired surrogates: not allowed in XML
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+  const el = (name, inner) => '<b:' + name + '>' + inner + '</b:' + name + '>';
+  // The b:Sources document (customXml item) for sources in styleId; word ({selected, name, version}) overrides the style's values.
+  function sourcesXml(sources, styleId, word) {
+    if (!STYLES.some(x => x.id === styleId)) throw new Error('Unknown citation style: ' + styleId);
+    const w = word || WORD_STYLES[styleId], NS = 'http://schemas.openxmlformats.org/officeDocument/2006/bibliography';
+    const out = (sources || []).filter(s => s && typeof s.tag === 'string').map(s => {
+      let roles = '';
+      for (const role of ROLES) {
+        const c = contrib(s, role);
+        if (!c) continue;
+        roles += el(role, c.corp ? el('Corporate', xesc(c.corp)) : el('NameList', c.people.map(p => el('Person', [['Last', p.last], ['First', p.first], ['Middle', p.middle]].filter(x => x[1]).map(([k, v]) => el(k, xesc(v))).join(''))).join('')));
+      }
+      const fields = FIELDS.map(k => { const v = fv(s, k); return v ? el(WORD_FIELD[k] || k, xesc(v)) : ''; }).join('');
+      return el('Source', el('Tag', xesc(s.tag)) + el('SourceType', own(TYPE, s.type) ? s.type : 'Misc') + (s.placeholder ? '' : (roles ? el('Author', roles) : '') + fields)); // a placeholder: a tag, as Word's
+    });
+    return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<b:Sources xmlns:b="' + NS + '" xmlns="' + NS + '" SelectedStyle="' + xesc(w.selected) + '" StyleName="' + xesc(w.name) + '" Version="' + xesc(w.version || '') + '">' + out.join('') + '</b:Sources>';
+  }
+
+  const api = { MAX_SOURCES, MAX_FIELD, TAG_RE, STYLES, SOURCE_TYPES, WORD_STYLES, WORD_FIELD, FIELDS, ROLES, cleanSource, makeTag, format, styleFromWord, sourcesXml };
   if (typeof module !== 'undefined') module.exports = api; else root.Cite = api;
 })(this);

@@ -405,6 +405,7 @@ function load(d) {
   page.innerHTML = d.html || '<p><br></p>'; chipsFromText(page); fixCites([page]); pager.scrub(); ownUndo.length = ownRedo.length = 0;
   hdr.innerHTML = d.header || ''; ftr.innerHTML = d.footer || '';
   setCiteData(d.sources, d.citeStyle);
+  citeWordKeep = d.wordStyle ? { style: citeStyle, word: d.wordStyle } : null;
   layout = { ...defaultLayout(), ...(d.layout || {}) }; // older documents: new keys get their defaults
   applyLayout();
 }
@@ -672,8 +673,9 @@ function splitBlock(r) {
 function trackEdit(r, text, back = false) {
   ownEdit(() => {
     const at = r.collapsed ? r : markDeleted(r, back), a = topOf(at.startContainer);
+    const names = (typeof text === 'string' ? text : Array.isArray(text) ? text.map(f => f.textContent).join('') : '').includes('«'); // read before markInserted moves the lines' nodes
     if (text) markInserted(at, text);
-    if (typeof text === 'string' && text.includes('«')) chipsBetween(a?.previousSibling || a, topOf(at.startContainer)); // pasted «Name» text
+    if (names) chipsBetween(a?.previousSibling || a, topOf(at.startContainer)); // pasted «Name» text
   });
 }
 // beforeinput while tracking: true when the edit was done here (the browser's is to be cancelled).
@@ -686,7 +688,8 @@ function trackInput(e) {
   if (t.startsWith('delete')) return e.preventDefault(), trackEdit(r, '', /Backward/.test(t)), true;
   if (/^insert(Paragraph|LineBreak)$/.test(t)) { if (r.collapsed) return false; e.preventDefault(); trackEdit(r, ''); document.execCommand(t); return true; }
   const html = /^insertFrom(Paste|Drop)$/.test(t) && e.dataTransfer?.getData('text/html');
-  if (html && /class="?cite\b/.test(html)) { e.preventDefault(); trackEdit(r, citeLines(html)); return true; } // citations stay live
+  const lines = html && citeLines(html);
+  if (lines) { e.preventDefault(); trackEdit(r, lines); return true; } // citations stay live
   const text = e.data ?? e.dataTransfer?.getData('text/plain');
   if (!/^insert(Text|ReplacementText|FromPaste|FromDrop|FromYank)$/.test(t) || !text) return false;
   if (t === 'insertText' && r.collapsed && !inMark(r.startContainer, 'del') && mine(inMark(r.startContainer, 'ins'), 'INS')) return false; // typing on in your insertion: the browser's own, one undo step a word
@@ -694,10 +697,11 @@ function trackInput(e) {
   return true;
 }
 // Pasted HTML with citations, for a tracked paste: lines (one per block or line break) of text and live citations;
-// other formatting goes, as in a tracked text paste.
+// other formatting goes, as in a tracked text paste. null when it has no citation.
 function citeLines(html) {
   const tp = document.createElement('template'); tp.innerHTML = cleanHtml(html); // inert
   fixCites([tp.content]);
+  if (!tp.content.querySelector(CITE)) return null;
   const lines = [document.createDocumentFragment()], nl = () => lines.push(document.createDocumentFragment());
   const walk = n => n.childNodes.forEach(c => {
     if (c.nodeType === 3) lines.at(-1).append(c.data);
@@ -975,6 +979,7 @@ page.addEventListener('click', e => { const c = e.target.closest?.(CITE); if (c 
 // A style change rewrites every citation and the bibliography as one undo step; never tracked.
 function setCiteStyle(id) {
   if (id === citeStyle || !Cite.STYLES.some(x => x.id === id && x.ready)) return updateState();
+  citeWordKeep = null; // the user's pick from now on, not the opened file's own style
   ownEdit(() => { citeStyle = page.dataset.cstyle = id; refreshCitations(); });
   updateState();
 }
@@ -1105,7 +1110,9 @@ async function openDoc() {
       await loadScript(MAMMOTH);
       const tc = await docxRevisions(f.buffer);
       const r = await mammoth.convertToHtml({ arrayBuffer: tc.buffer }, { styleMap: tc.styleMap, convertImage: mammoth.images.imgElement(img => img.read('base64').then(d => ({ src: `data:${img.contentType};base64,${d}` }))) });
-      load({ name, html: tc.mark(cleanHtml(r.value)) });
+      // The file's style: Desk's edition of its family; one Desk can't format yet opens in APA and is written back as it was.
+      const c = tc.cite, id = c && Cite.styleFromWord(c.word.selected, c.word.name), ok = !!id && !!Cite.STYLES.find(s => s.id === id)?.ready;
+      load({ name, html: tc.mark(cleanHtml(r.value)), sources: c?.sources, citeStyle: ok ? id : 'apa', wordStyle: c && !ok ? c.word : null });
       if (tc.other) say('Open', 'This file has tracked changes Write cannot show as changes, such as formatting changes, moved text, or added or removed paragraph breaks and table rows. They appear without change marks, and saving does not keep them as tracked changes.');
       return;
     }
@@ -1122,12 +1129,14 @@ async function openDoc() {
 // document order, so a run takes its innermost one.
 const W_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 async function docxRevisions(buffer) {
-  const same = { buffer, styleMap: [], mark: h => h, other: false };
+  const same = { buffer, styleMap: [], mark: h => h, other: false, cite: null };
   await loadScript('vendor/jszip.min.js');
   const zip = await JSZip.loadAsync(buffer), file = zip.file('word/document.xml');
   if (!file) return same;
+  same.cite = await docxSources(zip);
   const x = new DOMParser().parseFromString(await file.async('string'), 'application/xml'), revs = [];
   if (x.getElementsByTagName('parsererror').length) return same; // the original bytes: mammoth reports the error as before
+  const nonce = 'DeskCite' + crypto.randomUUID().replace(/-/g, ''), cites = citeFields(x, nonce, same.cite); // before els: a marker run in a w:ins is marked too
   const els = [...x.getElementsByTagNameNS(W_NS, '*')], kid = (el, name) => [...el.children].find(c => c.localName === name && c.namespaceURI === W_NS);
   const first = (el, name) => kid(el, name) || el.insertBefore(x.createElementNS(W_NS, 'w:' + name), el.firstChild);
   const moved = els.filter(el => el.localName === 'moveTo'); // mammoth drops moved text: unwrapped, it shows at its new place
@@ -1142,17 +1151,18 @@ async function docxRevisions(buffer) {
       for (const r of rs) first(first(r, 'rPr'), 'rStyle').setAttributeNS(W_NS, 'w:val', 'DeskRev' + i);
     }
   }
-  if (!revs.length && !moved.length && !simple.length) return same;
+  if (!revs.length && !moved.length && !simple.length && !cites) return same;
   [...moved, ...simple].forEach(el => el.replaceWith(...el.childNodes));
   for (const v of revs) if (v.tag === 'del') for (const el of [...v.el.getElementsByTagNameNS(W_NS, 'delText')]) { const t = x.createElementNS(W_NS, 'w:t'); t.setAttributeNS('http://www.w3.org/XML/1998/namespace', 'xml:space', 'preserve'); t.textContent = el.textContent; el.replaceWith(t); }
   revs.forEach(v => v.el.replaceWith(...v.el.childNodes));
   zip.file('word/document.xml', new XMLSerializer().serializeToString(x));
   return {
-    other: same.other,
+    other: same.other, cite: same.cite,
     buffer: await zip.generateAsync({ type: 'arraybuffer' }),
     styleMap: revs.map((v, i) => `r.DeskRev${i} => ${v.tag}.deskrev${i}`),
     mark(html) {
       const d = new DOMParser().parseFromString(html, 'text/html');
+      if (cites) citeMarkers(d, nonce);
       d.querySelectorAll('ins[class^="deskrev"],del[class^="deskrev"]').forEach(m => {
         const v = revs[+m.className.slice(7)]; m.removeAttribute('class');
         if (!v) return;
@@ -1167,6 +1177,106 @@ async function docxRevisions(buffer) {
   };
 }
 
+// Word's sources part: the first customXml item whose root is b:Sources (a malformed one is skipped). Raw sources for
+// setCiteData; a tag Desk can't use is renamed (rename: old → new, citations follow it); word: the style as Word named it.
+const BIB_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/bibliography';
+const safeTag = (t, taken) => { const b = String(t).replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 36) || 'Src'; let x = b; for (let i = 1; taken.has(x); i++) x = b + i; taken.add(x); return x; };
+async function docxSources(zip) {
+  const items = zip.file(/^customXml\/item\d+\.xml$/i).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+  for (const f of items) {
+    let d;
+    try { d = new DOMParser().parseFromString(await f.async('string'), 'application/xml'); } catch { continue; }
+    const root = d.documentElement;
+    if (d.getElementsByTagName('parsererror').length || root.localName !== 'Sources' || root.namespaceURI !== BIB_NS) continue;
+    const kids = (e, n) => e ? [...e.children].filter(c => c.namespaceURI === BIB_NS && (!n || c.localName === n)) : [];
+    const txt = (e, n) => kids(e, n)[0]?.textContent ?? '';
+    const srcs = kids(root, 'Source'), taken = new Set(srcs.map(s => txt(s, 'Tag').trim()).filter(t => Cite.TAG_RE.test(t))), rename = new Map(), sources = [];
+    for (const s of srcs) {
+      const fields = {}, roles = {};
+      for (const k of Cite.FIELDS) { const v = txt(s, Cite.WORD_FIELD[k] || k) || txt(s, k); if (v) fields[k] = v; }
+      for (const r of kids(kids(s, 'Author')[0])) {
+        if (!Cite.ROLES.includes(r.localName)) continue;
+        const corp = kids(r, 'Corporate')[0];
+        roles[r.localName] = corp ? { corporate: corp.textContent } : { people: kids(kids(r, 'NameList')[0], 'Person').slice(0, 100).map(p => ({ last: txt(p, 'Last'), first: txt(p, 'First'), middle: txt(p, 'Middle') })) };
+      }
+      let tag = txt(s, 'Tag').trim();
+      if (!Cite.TAG_RE.test(tag)) { if (!rename.has(tag)) rename.set(tag, safeTag(tag, taken)); tag = rename.get(tag); }
+      const empty = !Object.keys(fields).length && !Object.keys(roles).length; // Word's placeholder: a tag and nothing else
+      sources.push({ tag, type: txt(s, 'SourceType').trim(), roles, fields, ...(empty ? { placeholder: true } : {}) });
+    }
+    return { sources, rename, taken, word: { selected: root.getAttribute('SelectedStyle') || '', name: root.getAttribute('StyleName') || '', version: root.getAttribute('Version') || '' } };
+  }
+  return null;
+}
+// CITATION and BIBLIOGRAPHY fields, simple or complex (split over runs), in a content control or not, become marker runs
+// mammoth keeps: U+E000 nonce JSON U+E001 (after U+E000/U+E001 are taken out of the text). A field that doesn't parse,
+// or isn't where Word puts it, stays as it is: mammoth shows its text. How many changes were made.
+function citeFields(x, nonce, cite) {
+  let n = 0;
+  for (const t of [...x.getElementsByTagNameNS(W_NS, '*')].filter(e => /^(t|delText|instrText)$/.test(e.localName))) if (/[\uE000\uE001]/.test(t.textContent)) { t.textContent = t.textContent.replace(/[\uE000\uE001]/g, ''); n++; }
+  const fields = [], stack = [];
+  for (const el of x.getElementsByTagNameNS(W_NS, '*')) {
+    const k = el.localName;
+    if (k === 'fldSimple') fields.push({ instr: el.getAttributeNS(W_NS, 'instr') || '', s: el, e: el });
+    else if (k === 'fldChar') {
+      const t = el.getAttributeNS(W_NS, 'fldCharType');
+      if (t === 'begin') stack.push({ instr: '', s: el.parentNode, sep: false });
+      else if (t === 'separate' && stack.length) stack.at(-1).sep = true;
+      else if (t === 'end' && stack.length) { const f = stack.pop(); f.e = el.parentNode; fields.push(f); }
+    } else if (k === 'instrText' && stack.length && !stack.at(-1).sep) stack.at(-1).instr += el.textContent;
+  }
+  const rename = cite?.rename || new Map(), taken = new Set(cite?.taken), tagOf = t => Cite.TAG_RE.test(t) ? t : rename.get(t) || (rename.set(t, safeTag(t, taken)), rename.get(t));
+  const isW = (e, k) => e?.namespaceURI === W_NS && e.localName === k;
+  const sdtIs = (sdt, test) => isW(sdt, 'sdt') && [...(([...sdt.children].find(c => isW(c, 'sdtPr')) || {}).children || [])].some(test);
+  const citeSdt = c => isW(c, 'citation'), bibSdt = c => isW(c, 'bibliography') || (isW(c, 'docPartObj') && [...c.children].some(g => isW(g, 'docPartGallery') && g.getAttributeNS(W_NS, 'val') === 'Bibliographies'));
+  // s..e (siblings) up through content controls of that kind that hold them, then swapped for the marker in a run (in a paragraph for the bibliography).
+  const swap = (s, e, test, data, para) => {
+    while (s.parentNode === e.parentNode && isW(s.parentNode, 'sdtContent') && sdtIs(s.parentNode.parentNode, test)) s = e = s.parentNode.parentNode;
+    if (s.parentNode !== e.parentNode || (para && !isW(s.parentNode, 'body'))) return;
+    const r = x.createRange(); r.setStartBefore(s); r.setEndAfter(e); r.deleteContents();
+    const w = k => x.createElementNS(W_NS, 'w:' + k), run = w('r'), t = run.appendChild(w('t'));
+    t.textContent = '\uE000' + nonce + JSON.stringify(data) + '\uE001';
+    let m = run; if (para) { m = w('p'); m.append(run); }
+    r.insertNode(m); n++;
+  };
+  const para = e => { while (e && !isW(e, 'p')) e = e.parentNode; return e; };
+  for (const f of fields) {
+    if (!f.s.isConnected || !f.e.isConnected) continue; // inside a field already swapped
+    if (/^\s*BIBLIOGRAPHY\b/i.test(f.instr)) { const s = para(f.s), e = para(f.e); if (s && e) swap(s, e, bibSdt, { b: 1 }, true); continue; }
+    if (!/^\s*CITATION\b/i.test(f.instr)) continue;
+    const toks = [...f.instr.matchAll(/"((?:[^"\\]|\\.)*)"|(\S+)/g)].map(m => (m[1] != null ? m[1].replace(/\\(.)/g, '$1') : m[2]));
+    const tags = [], c = { p: '', h: '' };
+    for (let i = 1; i < toks.length; i++) {
+      const sw = /^\\([A-Za-z])$/.exec(toks[i])?.[1].toLowerCase();
+      if (!sw) { if (i === 1) tags.push(toks[i]); }
+      else if (sw === 'm') { if (i + 1 < toks.length) tags.push(toks[++i]); }
+      else if (sw === 'p') c.p = toks[++i] ?? '';
+      else if ('fslv'.includes(sw)) i++; // a prefix, suffix, language or volume: not used
+      else if ('nyt'.includes(sw)) c.h += { n: 'a', y: 'y', t: 't' }[sw];
+    }
+    if (tags.length) swap(f.s, f.e, citeSdt, { t: tags.map(tagOf), ...c }, false);
+  }
+  return n;
+}
+// After mammoth: each citation marker becomes a citation; a bibliography marker's paragraph, the bibliography.
+function citeMarkers(d, nonce) {
+  const w = d.createTreeWalker(d.body, NodeFilter.SHOW_TEXT), ts = [];
+  for (let t = w.nextNode(); t; t = w.nextNode()) if (t.data.includes('\uE000')) ts.push(t);
+  for (const t of ts) {
+    const out = [];
+    let bib = false;
+    for (const part of t.data.split(/(\uE000[^\uE000\uE001]*\uE001)/)) {
+      if (!part.startsWith('\uE000')) { if (part) out.push(part); continue; }
+      let v; try { v = part.startsWith('\uE000' + nonce) && JSON.parse(part.slice(1 + nonce.length, -1)); } catch { v = null; }
+      if (v?.b) bib = true;
+      else if (Array.isArray(v?.t)) out.push(citeEl(v.t.map(String), String(v.p || ''), String(v.h || '')));
+    }
+    const p = t.parentNode.closest?.('p');
+    if (bib && p && p.parentNode === d.body && !p.textContent.replace(t.data, '').trim() && !out.length) p.replaceWith(bibEl());
+    else t.replaceWith(...out);
+  }
+}
+
 async function newDoc() {
   if (mergeBusy()) return;
   if (page.innerText.trim() && !(await confirmBox('New document', 'Start a new document? Anything you have not saved to a file will be replaced.', 'New document'))) return;
@@ -1177,8 +1287,8 @@ async function newDoc() {
 async function saveDocx() {
   try { await loadScript(DOCXLIB); } catch (err) { return say('Save', err.message + '\nYou can still save as .doc from the File tab.'); }
   paginateNow();
-  const kit = docxKit();
-  download((docname.value || 'Document') + '.docx', await window.docx.Packer.toBlob(docxDoc([docxSection(kit, docxChildren(page, kit), layout.startAt)])));
+  const cites = citeMarks(), kit = docxKit(undefined, undefined, cites);
+  download((docname.value || 'Document') + '.docx', await citeZip(await window.docx.Packer.toBlob(docxDoc([docxSection(kit, docxChildren(page, kit), layout.startAt)])), cites));
   document.getElementById('saved').textContent = 'Saved to Downloads';
 }
 const plainMarks = f => { document.body.classList.add('plainmarks'); try { return f(); } finally { document.body.classList.remove('plainmarks'); } };
@@ -1187,8 +1297,9 @@ const docxChildren = (root, kit = docxKit()) => plainMarks(() => kit.blocks(root
 // Word paragraphs from laid-out elements: blocks(root) for the body, lines(el) for the header or footer. Each field is a
 // MERGEFIELD showing «NAME». With rec, one recipient's merged copy: each field is rec's value as plain text, and tracked
 // changes count as accepted (deletions dropped, insertions plain). imgs (a Map) shares one image run per <img> across
-// kits: a merge stores each picture once, not once per recipient.
-function docxKit(rec, imgs) {
+// kits: a merge stores each picture once, not once per recipient. cites (citeMarks(), the document's own save only):
+// citations and the bibliography become Word fields (citeZip); without it they are plain text.
+function docxKit(rec, imgs, cites) {
   const D = window.docx;
   const hex = c => { const m = String(c).match(/[\d.]+/g); return m && !(m.length === 4 && +m[3] === 0) ? m.slice(0, 3).map(x => Math.round(+x).toString(16).padStart(2, '0')).join('') : undefined; };
   const align = el => ({ center: D.AlignmentType.CENTER, right: D.AlignmentType.RIGHT, justify: D.AlignmentType.JUSTIFIED }[getComputedStyle(el).textAlign]);
@@ -1213,17 +1324,21 @@ function docxKit(rec, imgs) {
     return fld;
   }
   function runs(node) {
-    const out = [];
+    const out = [], bib = cites?.bib;
+    if (bib && node === bib.h) out.push(cites.mark('h'));
+    if (bib && node === bib.first) out.push(cites.mark('b'));
     node.childNodes.forEach(n => {
       if (n.nodeType === 3) { if (n.nodeValue) out.push(textRun(n.nodeValue, n.parentElement)); }
       else if (n.nodeName === 'DEL' && rec) return; // accepted: deleted text is gone
       else if (n.matches?.(CHIP)) { const f = field(n); if (f) out.push(f); }
+      else if (cites && n.matches?.(CITE) && page.contains(n) && !n.closest('ins,del')) out.push(cites.mark('c', citeInstr(citeOf(n))), ...runs(n), cites.mark('e')); // a tracked citation is text
       else if (n.classList?.contains('fld')) out.push(new D.TextRun({ children: [n.dataset.f !== 'pages' ? D.PageNumber.CURRENT : rec ? D.PageNumber.TOTAL_PAGES_IN_SECTION : D.PageNumber.TOTAL_PAGES], ...look(n) })); // a real page-number field; a merged letter counts its own pages
       else if (n.nodeName === 'BR') out.push(new D.TextRun({ break: 1 }));
       else if (n.nodeName === 'IMG') { const img = imageRun(n); if (img) out.push(img); }
       else if (n.nodeName === 'A' && /^(https?|mailto):/.test(n.getAttribute('href') || '')) out.push(new D.ExternalHyperlink({ link: n.href, children: n.querySelector('ins,del,' + CHIP) ? runs(n) : [new D.TextRun({ text: n.innerText, style: 'Hyperlink' })] }));
       else if (n.nodeType === 1 && !/^(UL|OL|TABLE)$/.test(n.nodeName) && !pager.isGap(n)) out.push(...runs(n));
     });
+    if (bib && node === bib.last) out.push(cites.mark('z'));
     return out;
   }
   function imageRun(img) {
@@ -1251,6 +1366,10 @@ function docxKit(rec, imgs) {
       }
       if (el.classList.contains('pb')) return out.push(new D.Paragraph({ children: [new D.PageBreak()] }));
       if (tag === 'HR') return out.push(new D.Paragraph({ border: { bottom: { style: D.BorderStyle.SINGLE, size: 6, color: '999999' } } }));
+      if (cites && !cites.bib && el.matches(BIB) && page.contains(el)) { // its heading, then its entries, become Word's bibliography
+        const ps = el.querySelectorAll(':scope > p'), h = el.querySelector(':scope > h1');
+        if (h && ps.length) cites.bib = { h, first: ps[0], last: ps[ps.length - 1] };
+      }
       if (tag === 'DIV' && el.querySelector('p,h1,h2,h3,h4,table,ul,ol,div')) return out.push(...blocks(el, level, listType));
       const cs = getComputedStyle(el), ml = parseFloat(cs.marginLeft) || 0;
       out.push(new D.Paragraph({ children: runs(el), heading: el.classList.contains('title') ? D.HeadingLevel.TITLE : H[tag], alignment: align(el), indent: tag === 'BLOCKQUOTE' || ml > 0 ? { left: Math.round(ml * 15) || 720 } : undefined, spacing: { line: Math.round((parseFloat(cs.lineHeight) / parseFloat(cs.fontSize) || 1.15) * 240), after: Math.round((parseFloat(cs.marginBottom) || 0) * 15) } }));
@@ -1284,6 +1403,60 @@ function docxDoc(sections) {
     numbering: { config: [{ reference: 'num', levels: Array.from({ length: 9 }, (_, i) => ({ level: i, format: [D.LevelFormat.DECIMAL, D.LevelFormat.LOWER_LETTER, D.LevelFormat.LOWER_ROMAN][i % 3], text: `%${i + 1}.`, alignment: D.AlignmentType.START, style: { paragraph: { indent: { left: 720 * (i + 1), hanging: 360 } } } })) }] },
     sections,
   });
+}
+
+// Citations and the bibliography as Word writes them (a citation: a CITATION field in a citation content control; the
+// bibliography: its heading and a BIBLIOGRAPHY field in a Bibliographies content control), and the sources as a
+// b:Sources custom XML part. docxKit writes a marker run (a nonce no text can hold) where each goes; citeZip swaps
+// them for the real thing once the library has written the file, as it has no content controls.
+function citeMarks() {
+  const nonce = 'DeskCite' + crypto.randomUUID().replace(/-/g, ''), instrs = [];
+  return { nonce, instrs, bib: null, mark(kind, instr) { if (kind === 'c') instrs.push(instr); return new window.docx.TextRun(nonce + kind + (kind === 'c' || kind === 'e' ? instrs.length - 1 : '') + '.'); } };
+}
+// CITATION Wal17 \m Smi20 \p 23 \n \y \t \l 1033: pages quoted when they hold a space, quote or backslash.
+function citeInstr(c) {
+  const arg = v => (/^[^\s"\\]+$/.test(v) ? v : '"' + v.replace(/["\\]/g, '\\$&') + '"');
+  return ['CITATION', c.tags[0], ...c.tags.slice(1).flatMap(t => ['\\m', t]), ...(c.pages ? ['\\p', arg(c.pages)] : []), ...[['a', '\\n'], ['y', '\\y'], ['t', '\\t']].filter(([k]) => c.hide.includes(k)).map(x => x[1]), '\\l', '1033'].join(' ');
+}
+let citeWordKeep = null; // { style, word }: an opened file's own Word style, written back while citeStyle is still style
+async function citeZip(blob, cites) {
+  if (!cites.instrs.length && !cites.bib && !citeSources.length) return blob; // nothing to add: the library's file as it is
+  await loadScript('vendor/jszip.min.js');
+  const zip = await JSZip.loadAsync(blob);
+  let xml = await zip.file('word/document.xml').async('string');
+  const fld = t => `<w:r><w:fldChar w:fldCharType="${t}"/></w:r>`, sdtId = () => crypto.getRandomValues(new Int32Array(1))[0];
+  const field = instr => fld('begin') + `<w:r><w:instrText xml:space="preserve"> ${escapeHtml(instr)} </w:instrText></w:r>` + fld('separate');
+  // [start, end) of the run holding marker m, or null.
+  const runOf = m => { const i = xml.indexOf(cites.nonce + m + '.'); return i < 0 ? null : [Math.max(xml.lastIndexOf('<w:r>', i), xml.lastIndexOf('<w:r ', i)), xml.indexOf('</w:r>', i) + 6]; };
+  const paraStart = i => Math.max(xml.lastIndexOf('<w:p>', i), xml.lastIndexOf('<w:p ', i));
+  const swap = ([a, b], t) => { xml = xml.slice(0, a) + t + xml.slice(b); };
+  cites.instrs.forEach((instr, i) => {
+    const a = runOf('c' + i), b = runOf('e' + i);
+    if (!a || !b) return;
+    swap(b, fld('end') + '</w:sdtContent></w:sdt>');
+    swap(a, `<w:sdt><w:sdtPr><w:id w:val="${sdtId()}"/><w:citation/></w:sdtPr><w:sdtContent>` + field(instr));
+  });
+  const h = runOf('h'), b = runOf('b'), z = runOf('z');
+  if (h && b && z) {
+    const pe = xml.indexOf('</w:p>', z[1]) + 6; // Word ends the field in a paragraph of its own
+    xml = xml.slice(0, z[0]) + xml.slice(z[1], pe) + '<w:p>' + fld('end') + '</w:p></w:sdtContent></w:sdt></w:sdtContent></w:sdt>' + xml.slice(pe);
+    const bp = paraStart(b[0]);
+    xml = xml.slice(0, bp) + `<w:sdt><w:sdtPr><w:id w:val="${sdtId()}"/><w:bibliography/></w:sdtPr><w:sdtContent>` + xml.slice(bp, b[0]) + field('BIBLIOGRAPHY') + xml.slice(b[1]);
+    const r = runOf('h'), hp = paraStart(r[0]);
+    xml = xml.slice(0, hp) + `<w:sdt><w:sdtPr><w:id w:val="${sdtId()}"/><w:docPartObj><w:docPartGallery w:val="Bibliographies"/><w:docPartUnique/></w:docPartObj></w:sdtPr><w:sdtContent>` + xml.slice(hp, r[0]) + xml.slice(r[1]);
+  }
+  for (let i; (i = xml.indexOf(cites.nonce)) >= 0; ) swap([Math.max(xml.lastIndexOf('<w:r>', i), xml.lastIndexOf('<w:r ', i)), xml.indexOf('</w:r>', i) + 6], ''); // not expected: a marker left over goes
+  zip.file('word/document.xml', xml);
+  let n = 1;
+  while (zip.file(`customXml/item${n}.xml`)) n++;
+  const keep = citeWordKeep?.style === citeStyle ? citeWordKeep.word : undefined;
+  zip.file(`customXml/item${n}.xml`, Cite.sourcesXml(citeSources, citeStyle, keep));
+  zip.file(`customXml/itemProps${n}.xml`, `<?xml version="1.0" encoding="UTF-8" standalone="no"?>\n<ds:datastoreItem ds:itemID="{${crypto.randomUUID().toUpperCase()}}" xmlns:ds="http://schemas.openxmlformats.org/officeDocument/2006/customXml"><ds:schemaRefs><ds:schemaRef ds:uri="http://schemas.openxmlformats.org/officeDocument/2006/bibliography"/></ds:schemaRefs></ds:datastoreItem>`);
+  zip.file(`customXml/_rels/item${n}.xml.rels`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXmlProps" Target="itemProps${n}.xml"/></Relationships>`);
+  const rels = 'word/_rels/document.xml.rels', ct = '[Content_Types].xml';
+  zip.file(rels, (await zip.file(rels).async('string')).replace('</Relationships>', `<Relationship Id="rIdDeskSources${n}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml" Target="../customXml/item${n}.xml"/></Relationships>`));
+  zip.file(ct, (await zip.file(ct).async('string')).replace('</Types>', `<Override PartName="/customXml/itemProps${n}.xml" ContentType="application/vnd.openxmlformats-officedocument.customXmlProperties+xml"/></Types>`));
+  return zip.generateAsync({ type: 'blob', mimeType: blob.type });
 }
 
 /* ---------- finish & merge ---------- */

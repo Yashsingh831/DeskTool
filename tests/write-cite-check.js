@@ -66,6 +66,47 @@ window.T = {
   async printed() { const p = window.print, box = document.getElementById('mergePrint'); let got; window.print = () => { got = [...box.children].map(c => c.textContent); dispatchEvent(new Event('afterprint')); }; try { await printMerged(); } finally { window.print = p; } return got; },
   copy() { const dt = new DataTransfer(); page.dispatchEvent(new ClipboardEvent('copy', { clipboardData: dt, bubbles: true, cancelable: true })); return [dt.getData('text/html'), dt.getData('text/plain')]; },
   async stored() { autosave(); await T.sleep(700); return localStorage.getItem(KEY); },
+  // .docx files built here (fixtures modelled on Word-made files): body XML and extra parts { 'customXml/item1.xml': xml }.
+  async docx(body, files = {}) {
+    await loadScript('vendor/jszip.min.js');
+    const z = new JSZip(), hdr = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>', R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+    const items = Object.keys(files).filter(n => /^customXml\\/item\\d+\\.xml$/.test(n));
+    z.file('[Content_Types].xml', hdr + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+      + items.map(n => '<Override PartName="/' + n.replace('item', 'itemProps') + '" ContentType="application/vnd.openxmlformats-officedocument.customXmlProperties+xml"/>').join('') + '</Types>');
+    z.file('_rels/.rels', hdr + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="' + R + '/officeDocument" Target="word/document.xml"/></Relationships>');
+    z.file('word/_rels/document.xml.rels', hdr + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + items.map((n, i) => '<Relationship Id="rId' + (i + 1) + '" Type="' + R + '/customXml" Target="../' + n + '"/>').join('') + '</Relationships>');
+    z.file('word/document.xml', hdr + '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' + body + '<w:sectPr/></w:body></w:document>');
+    for (const n of items) {
+      z.file(n.replace('item', 'itemProps'), hdr + '<ds:datastoreItem ds:itemID="{076C3348-07A2-40F2-BEDB-0F8DAB4907AC}" xmlns:ds="http://schemas.openxmlformats.org/officeDocument/2006/customXml"><ds:schemaRefs><ds:schemaRef ds:uri="http://schemas.openxmlformats.org/officeDocument/2006/bibliography"/></ds:schemaRefs></ds:datastoreItem>');
+      z.file(n.replace('customXml/', 'customXml/_rels/') + '.rels', hdr + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="' + R + '/customXmlProps" Target="' + n.split('/')[1].replace('item', 'itemProps') + '"/></Relationships>');
+    }
+    for (const [n, v] of Object.entries(files)) z.file(n, v);
+    return z.generateAsync({ type: 'arraybuffer' });
+  },
+  async openDocx(buf) { const p = window.pickFile; window.pickFile = async () => ({ name: 'f.docx', buffer: buf }); try { await openDoc(); } finally { window.pickFile = p; } await T.settle(); },
+  async saveBuf() { return (await T.capture(() => saveDocx())).arrayBuffer(); },
+  async zip(buf) { await loadScript('vendor/jszip.min.js'); return JSZip.loadAsync(buf); },
+  xml: s => new DOMParser().parseFromString(s, 'application/xml'),
+  state: () => [[...page.querySelectorAll('span.cite')].map(c => [c.dataset.tags, c.dataset.pages || '', c.dataset.hide || '', c.textContent]), JSON.stringify(citeSources), citeStyle, T.bib()],
+  // Every relationship's target exists, every part has a content type, every XML part parses.
+  async zipSound(z) {
+    const bad = [], names = Object.keys(z.files).filter(n => !z.files[n].dir), ct = T.xml(await z.file('[Content_Types].xml').async('string'));
+    const defs = [...ct.getElementsByTagName('Default')].map(d => d.getAttribute('Extension').toLowerCase()), ovs = [...ct.getElementsByTagName('Override')].map(o => o.getAttribute('PartName'));
+    for (const n of names) {
+      if (n !== '[Content_Types].xml' && !ovs.includes('/' + n) && !defs.includes(n.split('.').pop().toLowerCase())) bad.push('type:' + n);
+      if (/\\.(xml|rels)$/.test(n) && T.xml(await z.file(n).async('string')).getElementsByTagName('parsererror').length) bad.push('parse:' + n);
+      if (!n.endsWith('.rels')) continue;
+      const base = n.replace(/_rels\\/[^/]*$/, '');
+      for (const r of T.xml(await z.file(n).async('string')).getElementsByTagName('Relationship')) {
+        if (r.getAttribute('TargetMode') === 'External') continue;
+        const parts = (base + r.getAttribute('Target')).split('/'), out = [];
+        for (const x of parts) x === '..' ? out.pop() : out.push(x);
+        if (!z.file(out.join('/').replace(/^\\//, ''))) bad.push('rel:' + n + '>' + r.getAttribute('Target'));
+      }
+    }
+    return bad;
+  },
+  paste(html, text = '') { const dt = new DataTransfer(); dt.setData('text/html', html); dt.setData('text/plain', text); page.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertFromPaste', dataTransfer: dt, cancelable: true, bubbles: true })); return T.settle(); },
   selectNode(n) { const r = document.createRange(); r.selectNodeContents(n); getSelection().removeAllRanges(); getSelection().addRange(r); return T.frames(1); },
 };
 0`;
@@ -79,7 +120,7 @@ window.T = {
   ws.onmessage = e => { const m = JSON.parse(e.data); pend.get(m.id)?.(m); };
   await cdp('Emulation.setFocusEmulationEnabled', { enabled: true });
   await ev(HELPERS);
-  await ev(`localStorage.setItem('desk.author', 'Tester'); setWeb(false); setZoom(100)`);
+  await ev(`localStorage.setItem('desk.author', 'Tester'); setWeb(false); setZoom(100); load({})`); // not the autosave of an earlier run
   const step = async (name, fn) => { try { await fn(); } catch (e) { fails++; console.log(`FAIL ${name} — ${e.message.split('\n')[0]}`); } };
   const J = JSON.stringify;
 
@@ -292,6 +333,128 @@ window.T = {
     await ev(`T.open('<p>Dear «Name», see .</p><p>end</p>', ${J([WALKER])}).then(() => T.caretAt(page.querySelector('p').lastChild, 6)).then(() => { insertCitation(['Wal17']); return T.settle(); }).then(() => T.caretAt(page.querySelectorAll('p')[1].firstChild, 3)).then(() => { insertBibliography(); return T.settle(); })`);
     await check('merged .docx has the citation text, no field', `T.docXml(() => mergedDocx()).then(x => [x.includes('(Walker, 2017)'), x.includes('Why we sleep'), x.includes('CITATION'), x.includes('BIBLIOGRAPHY'), x.includes('Ann')])`, [true, true, false, false, true]);
     await check('print merged has the citation text', `T.printed().then(t => [t.length, t[0].includes('Dear Ann, see (Walker, 2017).'), t[0].includes('Why we sleep')])`, [1, true, true]);
+  });
+
+  // ---- Task 3: real Word citations in .docx ----
+  const SRC = (inner, style = 'SelectedStyle="\\APA.XSL" StyleName="APA" Version="6"') => `<b:Sources ${style} xmlns:b="http://schemas.openxmlformats.org/officeDocument/2006/bibliography" xmlns="http://schemas.openxmlformats.org/officeDocument/2006/bibliography">${inner}</b:Sources>`;
+  const BOOK = (tag, last, first, title, year) => `<b:Source><b:Tag>${tag}</b:Tag><b:SourceType>Book</b:SourceType><b:Guid>{631296E5-9735-4131-8E10-4ADCD634B588}</b:Guid><b:Author><b:Author><b:NameList><b:Person><b:Last>${last}</b:Last><b:First>${first}</b:First></b:Person></b:NameList></b:Author></b:Author><b:Title>${title}</b:Title><b:Year>${year}</b:Year><b:RefOrder>1</b:RefOrder></b:Source>`;
+  const R = t => `<w:r><w:t xml:space="preserve">${t}</w:t></w:r>`, FC = t => `<w:r><w:fldChar w:fldCharType="${t}"/></w:r>`, IT = t => `<w:r><w:instrText xml:space="preserve">${t}</w:instrText></w:r>`;
+  // Word's shapes: a citation content control around a complex field; the bibliography content controls with the field
+  // begun in the first entry's paragraph and ended in a paragraph of its own.
+  const WCITE = (instr, shown) => `<w:sdt><w:sdtPr><w:id w:val="-1742860930"/><w:citation/></w:sdtPr><w:sdtEndPr/><w:sdtContent>${FC('begin')}${IT(instr)}${FC('separate')}<w:r><w:rPr><w:noProof/></w:rPr><w:t>${shown}</w:t></w:r>${FC('end')}</w:sdtContent></w:sdt>`;
+  const WBIB = entries => `<w:sdt><w:sdtPr><w:id w:val="-1310472653"/><w:docPartObj><w:docPartGallery w:val="Bibliographies"/><w:docPartUnique/></w:docPartObj></w:sdtPr><w:sdtEndPr/><w:sdtContent><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>${R('Bibliography')}</w:p><w:sdt><w:sdtPr><w:id w:val="111145805"/><w:bibliography/></w:sdtPr><w:sdtContent>`
+    + entries.map((e, i) => `<w:p><w:pPr><w:pStyle w:val="Bibliography"/><w:ind w:left="720" w:hanging="720"/></w:pPr>${i ? '' : FC('begin') + IT(' BIBLIOGRAPHY ') + FC('separate')}${R(e)}</w:p>`).join('') + `<w:p>${FC('end')}</w:p></w:sdtContent></w:sdt></w:sdtContent></w:sdt>`;
+  const P = (...rs) => `<w:p>${rs.join('')}</w:p>`;
+  const openX = (body, files) => `T.docx(${J(body)}, ${J(files || {})}).then(T.openDocx)`;
+
+  const RT = [WALKER, SMITH, ADAMS, { tag: 'Placeholder1', type: 'Book', placeholder: true, roles: {}, fields: {} }];
+  const rtDoc = `T.open('<p>A <span class="cite" data-tags="Wal17"></span> B <span class="cite" data-tags="Wal17" data-pages="23" data-hide="y"></span> C <span class="cite" data-tags="Wal17 Smi20"></span>.</p><div class="bib"></div><p>end</p>', ${J(RT)}, 'chicago')`;
+  await step('.docx round trip', async () => {
+    await ev(`${rtDoc}.then(() => { window.__before = T.state(); return T.saveBuf(); }).then(async b => { window.__buf = b; window.__z = await T.zip(b); })`);
+    await check('.docx: field instructions', `__z.file('word/document.xml').async('string').then(x => [...T.xml(x).getElementsByTagName('w:instrText')].map(e => e.textContent.trim()))`,
+      ['CITATION Wal17 \\l 1033', 'CITATION Wal17 \\p 23 \\y \\l 1033', 'CITATION Wal17 \\m Smi20 \\l 1033', 'BIBLIOGRAPHY']);
+    await check('.docx: content controls as Word writes them', `__z.file('word/document.xml').async('string').then(x => { const d = T.xml(x), n = s => d.getElementsByTagName(s).length;
+      const up = (e, k) => { while (e && e.nodeName !== k) e = e.parentNode; return e; }, bib = up(d.getElementsByTagName('w:docPartGallery')[0], 'w:sdt');
+      return [n('w:citation'), n('w:bibliography'), n('w:docPartGallery'), [...d.getElementsByTagName('w:citation')].every(c => up(c, 'w:p')), bib?.parentNode.localName, bib?.getElementsByTagName('w:t')[0]?.textContent, x.includes('DeskCite'), x.includes('\\uE000')]; })`,
+      [3, 1, 1, true, 'body', 'Bibliography', false, false]);
+    await check('.docx: one sources part, sound package', `(async () => { const items = __z.file(/^customXml\\/item\\d+\\.xml$/); const root = T.xml(await items[0].async('string')).documentElement;
+      return [items.length, root.localName, root.namespaceURI, root.getAttribute('SelectedStyle'), root.getAttribute('StyleName'), await T.zipSound(__z)]; })()`,
+      [1, 'Sources', 'http://schemas.openxmlformats.org/officeDocument/2006/bibliography', '\\CHICAGO.XSL', 'Chicago', []]);
+    await check('.docx: reopened, the same citations, sources, style and bibliography', `T.open('<p>x</p>').then(() => T.openDocx(__buf)).then(() => [JSON.stringify(T.state()) === JSON.stringify(__before), T.state()[0].length, citeSources.find(s => s.tag === 'Placeholder1')?.placeholder, page.querySelectorAll('div.bib').length, T.dialogs()])`,
+      [true, 3, true, 1, []]);
+  });
+
+  await step('.docx every field and role', async () => {
+    const all = { Title: 'Title Of Work', Year: '2019', Month: 'March', Day: '4', City: 'Boston', Publisher: 'Pub', JournalName: 'Journal', PeriodicalTitle: 'Periodical', BookTitle: 'Book Title', Volume: '3', Issue: '2', Pages: '10-20', Edition: '2nd', URL: 'https://example.org/x', YearAccessed: '2020', MonthAccessed: 'May', DayAccessed: '1', Medium: 'DVD', Institution: 'Inst', ConferenceName: 'Conf', ReportType: 'Tech. Rep.', InternetSiteTitle: 'Site', ProductionCompany: 'Studio', Country: 'US', PatentNumber: '1234567', CaseNumber: '347 U.S. 483', Court: 'Supreme Court', AbbreviatedCaseNumber: '347 U.S. 483', Comments: 'c' };
+    await check('.docx: every type, field and role comes back', `(async () => { const srcs = Cite.SOURCE_TYPES.map((t, i) => Cite.cleanSource({ tag: 'X' + i, type: t.id, fields: Object.fromEntries(t.fields.map(f => [f, ${J(all)}[f]])),
+        roles: Object.fromEntries(t.roles.map((r, k) => [r, k === 1 ? { corporate: r + ' Inc.' } : { people: [{ last: r + 'son', first: 'Pat', middle: 'Q' }, { last: 'Two', first: '', middle: '' }] }])) }));
+      await T.open('<p>x</p>', srcs); const before = JSON.stringify(citeSources); await T.open('<p>x</p>').then(async () => T.openDocx(await (await T.capture(() => { load({ html: '<p>x</p>', sources: srcs }); return saveDocx(); })).arrayBuffer()));
+      return [citeSources.length, JSON.stringify(citeSources) === before]; })()`, [17, true]);
+  });
+
+  await step('.docx Word-made shapes', async () => {
+    const kra = `<b:Source><b:Tag>Kra06</b:Tag><b:SourceType>Book</b:SourceType><b:Author><b:Author><b:NameList><b:Person><b:Last>Kramer</b:Last><b:First>James</b:First><b:Middle>D</b:Middle></b:Person><b:Person><b:Last>Chen</b:Last><b:First>Jackey</b:First></b:Person></b:NameList></b:Author></b:Author><b:Title>How to Write Bibliographies</b:Title><b:Year>2006</b:Year><b:City>Chicago</b:City><b:Publisher>Adventure Works Press</b:Publisher></b:Source>`
+      + `<b:Source><b:Tag>Joh95</b:Tag><b:SourceType>Report</b:SourceType><b:Title>Suburbs</b:Title><b:Year>1995</b:Year><b:City>Paris</b:City><b:Publisher>McNose</b:Publisher><b:Author><b:Author><b:NameList><b:Person><b:Last>John</b:Last><b:First>Billie</b:First></b:Person></b:NameList></b:Author></b:Author></b:Source>`
+      + `<b:Source><b:Tag>Bin04</b:Tag><b:SourceType>InternetSite</b:SourceType><b:Title>Bingo Larda LTD</b:Title><b:Year>2004</b:Year><b:Author><b:Author><b:NameList><b:Person><b:Last>Larda</b:Last><b:First>Bingo</b:First></b:Person></b:NameList></b:Author></b:Author><b:InternetSiteTitle>A. Datum Corporation Web Site</b:InternetSiteTitle><b:Month>January</b:Month><b:Day>1</b:Day><b:URL>http://www.google.com</b:URL></b:Source>`;
+    const body = P(R('Research on monkeys '), WCITE(' CITATION Kra06 \\l 1033 ', '(Kramer &amp; Chen, 2006)'), R(' that tested a lot')) + WBIB(['John, B. (1995). Suburbs. Paris: McNose.', 'Kramer, J. D., &amp; Chen, J. (2006). How to Write Bibliographies.', 'Larda, B. (2004, January 1). Bingo Larda LTD.']);
+    await ev(openX(body, { 'customXml/item1.xml': SRC(kra) }));
+    await check('Word fixture: live citation, sources, style, one bibliography', `[page.querySelector('p').textContent, T.cites(), page.querySelector('span.cite')?.getAttribute('contenteditable'), citeSources.map(s => s.tag), citeStyle, T.bib()?.[0], T.bib()?.length, page.querySelectorAll('div.bib').length, page.textContent.includes('Bibliography'), T.dialogs()]`,
+      ['Research on monkeys (Kramer & Chen, 2006) that tested a lot', ['(Kramer & Chen, 2006)'], 'false', ['Kra06', 'Joh95', 'Bin04'], 'apa', 'References', 4, 1, false, []]);
+    // LibreOffice-edited shape: the field's first paragraph holds nothing else; APA 6th's file name; and an MLA part.
+    const libre = P(WCITE('CITATION Ver70 \\l 1033', '(Verne, 1870)')) + WBIB(['Christie, A. (1922).']).replace(R('Christie, A. (1922).'), '</w:p><w:p>' + R('Christie, A. (1922).'));
+    await ev(openX(libre, { 'customXml/item1.xml': SRC(BOOK('Ver70', 'Verne', 'Jules', 'Twenty Thousand Leagues Under the Sea', '1870') + BOOK('Chr22', 'Christie', 'Agatha', 'The Secret Adversary', '1922'), 'SelectedStyle="\\APASixthEditionOfficeOnline.xsl" StyleName="APA" Version="6"') }));
+    await check('Word fixture: APA 6th maps to APA', `[T.cites(), citeStyle, T.bib()]`, [['(Verne, 1870)'], 'apa', ['References', 'Christie, A. (1922). The Secret Adversary.', 'Verne, J. (1870). Twenty Thousand Leagues Under the Sea.']]);
+    await ev(openX(P(WCITE(' CITATION Ver70 \\l 1033 ', 'x')), { 'customXml/item1.xml': SRC(BOOK('Ver70', 'Verne', 'Jules', 'Twenty Thousand Leagues', '1870'), 'SelectedStyle="\\MLASeventhEditionOfficeOnline.xsl" StyleName="MLA" Version="7"') }));
+    await check('Word fixture: MLA 7th maps to MLA', `[T.cites(), citeStyle]`, [['(Verne)'], 'mla']);
+    await ev(openX(P(R('Before sdt.'), WCITE(' CITATION BBC11 \\l 1033 ', '(BBC News 2011)'), R('After sdt.'))));
+    await check('Word fixture: no sources part, the citation shows its tag', `[page.querySelector('p').textContent, citeSources.length, page.querySelector('span.cite')?.dataset.tags, T.dialogs()]`, ['Before sdt.(BBC11)After sdt.', 0, 'BBC11', []]);
+  });
+
+  await step('hostile and split citation fields', async () => {
+    const body = P(R('A '), FC('begin'), IT(' CITA'), IT('TION Wal17 \\p "5 '), IT('- 6" \\l 1033 '), FC('separate'), R('(old)'), FC('end'), R(' B '),
+      `<w:fldSimple w:instr=" CITATION Smi20 \\n \\l 1033 ">${R('(simple)')}</w:fldSimple>`, R(' C '), WCITE(' CITATION "Bad Tag" \\m Gh/o1 \\l 1033 ', '(bad)'), R(' D'))
+      + P(R('E '), FC('begin'), IT(' CITATION Wal17 '), FC('separate'), R('split'))
+      + P(R('across'), FC('end'), R(' F'))
+      + P(R('G '), FC('begin'), IT(' CITATION \\l 1033 '), FC('separate'), R('no tag'), FC('end'))
+      + P(FC('end'), R('H \uE000' + J({ t: ['Wal17'] }) + '\uE001 I'), FC('separate'))
+      + P(R('J '), FC('begin'), IT(' CITATION Wal17 '), FC('separate'), R('never ended'));
+    const parts = { 'customXml/item1.xml': '<b:Sources xmlns:b="nope"><b:Source>', 'customXml/item2.xml': SRC(BOOK('Wal17', 'Walker', 'Matthew', 'Why we sleep', '2017') + BOOK('Bad Tag', 'Bad', 'B', 'Badly tagged', '2001')) };
+    await ev(openX(body, parts));
+    await check('hostile: good fields live, the rest text', `[[...page.querySelectorAll('span.cite')].map(c => [c.dataset.tags, c.dataset.pages || '', c.dataset.hide || '']), [...page.querySelectorAll('p')].map(p => p.textContent), citeSources.map(s => s.tag), T.dialogs()]`,
+      [[['Wal17', '5 - 6', ''], ['Smi20', '', 'a'], ['BadTag Gho1', '', '']], ['A (Walker, 2017, pp. 5 - 6) B (Smi20) C (Bad, 2001; Gho1) D', 'E split', 'across F', 'G no tag', 'H ' + J({ t: ['Wal17'] }) + ' I', 'J never ended'], ['Wal17', 'BadTag'], []]);
+    await ev(openX(P(R('A '), WCITE(' CITATION Wal17 \\l 1033 ', '(Walker)')), { 'customXml/item1.xml': '<<<not xml' }));
+    await check('hostile: malformed sources part', `[T.cites(), citeSources.length, T.dialogs()]`, [['(Wal17)'], 0, []]);
+    await ev(openX(P(R('x'))));
+    await check('hostile: no sources part, no citations', `[page.textContent, citeSources.length, T.dialogs()]`, ['x', 0, []]);
+  });
+
+  await step('markup in sources stays text (.docx)', async () => {
+    const evil = '<img src=x onerror="window.__x=1">&"]]>';
+    await ev(`T.open('<p>See <span class="cite" data-tags="Evi01"></span>.</p><div class="bib"></div>', [{ tag: 'Evi01', type: 'Book', roles: { Author: { people: [{ last: ${J(evil)}, first: '', middle: '' }] } }, fields: { Title: ${J(evil)}, Year: '2001' } }]).then(T.saveBuf).then(async b => { window.__buf = b; window.__z = await T.zip(b); })`);
+    await check('markup in sources stays text (.docx XML)', `Promise.all(['word/document.xml', 'customXml/item1.xml'].map(n => __z.file(n).async('string'))).then(([d, s]) => [d.includes('<img'), s.includes('<img'), s.includes(']]>'), T.xml(d).getElementsByTagName('parsererror').length, T.xml(s).getElementsByTagName('parsererror').length, T.xml(s).getElementsByTagName('b:Title')[0].textContent, [...T.xml(d).getElementsByTagName('w:t')].some(t => t.textContent.includes(${J(evil)} + ', 2001'))])`,
+      [false, false, false, 0, 0, evil, true]);
+    await check('markup in sources stays text (.docx reopened)', `T.open('<p>x</p>').then(() => T.openDocx(__buf)).then(() => T.sleep(100)).then(() => [T.cites()[0], T.bib()[1], page.querySelectorAll('img').length, window.__x])`, [`(${evil}, 2001)`, `${evil}. (2001). ${evil}.`, 0, undefined]);
+  });
+
+  await step('unknown Word style', async () => {
+    const style = (sel, name) => `SelectedStyle="${sel}" StyleName="${name}" Version="3"`;
+    const styleOf = `T.saveBuf().then(T.zip).then(z => z.file('customXml/item1.xml').async('string')).then(s => { const r = T.xml(s).documentElement; return [r.getAttribute('SelectedStyle'), r.getAttribute('StyleName'), r.getAttribute('Version')]; })`;
+    for (const [sel, name] of [['\\House.xsl', 'House Style'], ['\\TURABIAN.XSL', 'Turabian']]) {
+      await ev(openX(P(WCITE(' CITATION Wal17 \\l 1033 ', 'x')), { 'customXml/item1.xml': SRC(BOOK('Wal17', 'Walker', 'Matthew', 'Why we sleep', '2017'), style(sel, name)) }));
+      await check(`unknown style ${name} opens as APA`, `[citeStyle, T.cites()]`, ['apa', ['(Walker, 2017)']]);
+      await check(`unknown style ${name} saved unchanged`, styleOf, [sel, name, '3']);
+    }
+    await ev(`setCiteStyle('mla'); T.settle()`);
+    await check('a style picked is saved', styleOf, ['\\MLASeventhEditionOfficeOnline.xsl', 'MLA', '7']);
+    await ev(`setCiteStyle('apa'); T.settle()`);
+    await check('picking APA back saves APA', styleOf, ['\\APASixthEditionOfficeOnline.xsl', 'APA', '6']);
+  });
+
+  await step('.docx tracked citations and plain documents', async () => {
+    await ev(`T.open('<p>See .</p>', ${J([WALKER])}, 'apa', true).then(() => ${atP}).then(() => { insertCitation(['Wal17']); return T.settle(); })`);
+    await check('a citation in a tracked insertion saves as text', `T.saveBuf().then(T.zip).then(z => z.file('word/document.xml').async('string')).then(x => [x.includes('CITATION'), x.includes('w:citation'), /<w:ins [^>]*>(?:(?!<\\/w:ins>).)*\\(Walker, 2017\\)/.test(x)])`, [false, false, true]);
+    await ev(`setTracking(false)`);
+    // No citations and no sources: exactly the library's own file (apart from its timestamps).
+    await check('a document without citations saves as before', `T.open('<h1>Title</h1><p>Some <b>text</b> and «Name».</p><ul><li>one</li></ul>').then(async () => {
+        const a = await T.zip(await T.saveBuf()), kit = docxKit(), b = await T.zip(await (await window.docx.Packer.toBlob(docxDoc([docxSection(kit, docxChildren(page, kit), layout.startAt)]))).arrayBuffer());
+        const names = z => Object.keys(z.files).sort(), diff = [];
+        for (const n of names(a)) if (!/core\\.xml$/.test(n) && !a.files[n].dir && await a.file(n).async('string') !== await b.file(n)?.async('string')) diff.push(n);
+        return [JSON.stringify(names(a)) === JSON.stringify(names(b)), diff, names(a).some(n => n.startsWith('customXml'))]; })`, [true, [], false]);
+  });
+
+  await step('tracked paste (fixes e, f)', async () => {
+    await ev(`T.open('<p>start</p>', ${J([WALKER])}, 'apa', true).then(() => T.caretAt(page.querySelector('p').firstChild, 5))`);
+    await ev(`T.paste('<p>Dear «Name» see <span class="cite" data-tags="Wal17">(Walker, 2017)</span>.</p>', 'Dear «Name» see (Walker, 2017).')`);
+    await check('tracked paste with a citation still makes merge fields', `[!!page.querySelector('ins span.mf[data-field="Name"]'), !!page.querySelector('ins span.cite'), page.textContent.includes('«Name»')]`, [true, true, true]);
+    await ev(`T.open('<p>start</p>', ${J([WALKER])}, 'apa', true).then(() => T.caretAt(page.querySelector('p').firstChild, 5))`);
+    await ev(`T.paste('<span class="x cite" data-tags="Wal17">(Walker, 2017)</span>', '(Walker, 2017)')`);
+    await check('tracked paste: class="x cite" is a citation', `[page.querySelector('ins span.cite')?.dataset.tags, T.cites()]`, ['Wal17', ['(Walker, 2017)']]);
+    await ev(`setTracking(false)`);
+  });
+
+  await step('no markers leak into merged output', async () => {
+    await ev(`T.open('<p>Dear «Name», see <span class="cite" data-tags="Wal17"></span>.</p><div class="bib"></div>', ${J([WALKER])})`);
+    await check('merged .docx has no markers or sources part', `T.capture(() => mergedDocx()).then(T.zip).then(async z => { const x = await z.file('word/document.xml').async('string'); return [x.includes('DeskCite'), x.includes('\\uE000'), x.includes('CITATION'), Object.keys(z.files).some(n => n.startsWith('customXml')), x.includes('(Walker, 2017)')]; })`, [false, false, false, false, true]);
   });
 
   console.log(fails ? `\n${fails} FAILED` : '\nall citation checks OK');

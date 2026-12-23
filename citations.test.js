@@ -198,4 +198,75 @@ assert.strictEqual(C.makeTag(src('Book', [P('Müller', 'A')], { Year: 'n.d.' }),
 assert.strictEqual(C.makeTag(src('Book', [P('王', 'A')], {}), new Set()), 'Src');
 for (const t of ['Wal17', 'Mll', 'Src']) assert.ok(/^[A-Za-z0-9_.-]{1,40}$/.test(t));
 
+// ---- hostile type names and people (fix a) ----
+for (const type of ['constructor', '__proto__', 'toString', 'hasOwnProperty']) {
+  const s = JSON.parse(JSON.stringify({ tag: 'H1', type, roles: { Author: { people: [P('Hay', 'H')] } }, fields: { Title: 'Hostile', Year: '2001' } }));
+  for (const st of ['apa', 'mla', 'chicago', 'ieee']) assert.ok(j(C.format(st, [s], [{ tags: ['H1'] }]).bib.entries[0]).includes('Hostile'), st + ' ' + type);
+}
+const oddPeople = { tag: 'O1', type: 'Book', roles: { Author: { people: [null, 5, 'x', P('Real', 'R')] } }, fields: { Title: 'Odd', Year: '2001' } };
+for (const st of ['apa', 'mla', 'chicago', 'ieee']) assert.ok(j(C.format(st, [oddPeople], [{ tags: ['O1'] }]).bib.entries[0]).includes('Real'), st);
+
+// ---- Chicago journal month (fix c), APA dated types (fix d) ----
+const chiJ = src('JournalArticle', [P('Ng', 'Al')], { Title: 'T', JournalName: 'J', Year: '2001', Volume: '3', Issue: '1', Month: '3', Day: '9', Pages: '1-2' });
+assert.strictEqual(one('chicago', chiJ)[1], 'Ng, Al. 2001. “T.” *J* 3, no. 1 (March): 1-2.');
+const md = { Title: 'T', Year: '2019', Month: 'March', Day: '4', Publisher: 'Pub' };
+assert.strictEqual(one('apa', src('Book', [P('Ng', 'Al')], md))[1], 'Ng, A. (2019). *T*. Pub.');
+assert.strictEqual(one('apa', src('Misc', [P('Ng', 'Al')], md))[1].slice(0, 15), 'Ng, A. (2019). ');
+for (const type of ['ArticleInAPeriodical', 'InternetSite', 'DocumentFromInternetSite', 'ElectronicSource', 'Report']) assert.ok(one('apa', src(type, [P('Ng', 'Al')], md))[1].startsWith('Ng, A. (2019, March 4). '), type);
+
+// ---- speed (fix b): 2,000 sources x 2,000 citations ----
+const bigS = Array.from({ length: 2000 }, (_, i) => src(['Book', 'JournalArticle', 'Report'][i % 3], [P('Name' + (i % 700), 'F'), P('Other' + i, 'G')], { Title: 'Title ' + i, Year: String(1900 + (i % 120)), Publisher: 'P', JournalName: 'J' }));
+const bigC = Array.from({ length: 2000 }, (_, i) => ({ tags: [bigS[(i * 7) % 2000].tag, bigS[(i * 13) % 2000].tag] }));
+for (const st of ['apa', 'mla', 'chicago', 'ieee']) {
+  const t0 = Date.now(); r = C.format(st, bigS, bigC); const ms = Date.now() - t0;
+  assert.strictEqual(r.bib.entries.length, 2000);
+  assert.ok(ms < 400, st + ' took ' + ms + ' ms'); // generous: about 35 ms on a dev machine
+}
+
+// ---- .docx sources part ----
+const ws = C.WORD_STYLES;
+assert.deepStrictEqual(Object.keys(ws).sort(), C.STYLES.map(s => s.id).sort());
+for (const id of Object.keys(ws)) {
+  assert.ok(ws[id].selected.startsWith('\\') && /\.xsl$/i.test(ws[id].selected) && ws[id].name, id);
+  assert.strictEqual(C.styleFromWord(ws[id].selected, ws[id].name), id, id);
+}
+assert.strictEqual(C.styleFromWord('\\APASixthEditionOfficeOnline.xsl', 'APA'), 'apa');
+assert.strictEqual(C.styleFromWord('\\APA.XSL', 'APA'), 'apa');
+assert.strictEqual(C.styleFromWord('\\APASeventhEdition.xsl', 'APA'), 'apa');
+assert.strictEqual(C.styleFromWord('', 'APA Seventh Edition'), 'apa');
+assert.strictEqual(C.styleFromWord('\\MLASeventhEditionOfficeOnline.xsl', 'MLA'), 'mla');
+assert.strictEqual(C.styleFromWord('\\MLA.XSL', 'MLA'), 'mla');
+assert.strictEqual(C.styleFromWord('\\CHICAGO.XSL', 'Chicago'), 'chicago');
+assert.strictEqual(C.styleFromWord('\\TURABIAN.XSL', 'Turabian'), 'turabian');
+assert.strictEqual(C.styleFromWord('\\MyHouseStyle.xsl', 'House'), null);
+assert.strictEqual(C.styleFromWord('', ''), null);
+assert.strictEqual(C.styleFromWord('\\Japanese.xsl', 'Japanese'), null); // anchored: not "apa" inside a word
+assert.strictEqual(C.styleFromWord(null, undefined), null);
+
+const evil = '<img src=x onerror=1>&"\']]>\x01\x0Bz';
+const full = { tag: 'Ev1', type: 'Report', roles: { Author: { people: [P(evil, 'A', 'B'), P('Two', 'C')] }, Editor: { corporate: 'Ed & Co' }, Translator: { people: [P('Tr')] } }, fields: Object.fromEntries(C.SOURCE_TYPES.find(t => t.id === 'Report').fields.map(f => [f, f === 'Title' ? evil : f + ' v'])) };
+const xml = C.sourcesXml([full, ph, C.cleanSource({ tag: 'Cty1', type: 'Patent', fields: { Country: 'NO', Title: 'P' } })], 'mla');
+assert.ok(xml.startsWith('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<b:Sources '), xml.slice(0, 80));
+assert.ok(xml.includes('xmlns:b="http://schemas.openxmlformats.org/officeDocument/2006/bibliography"'));
+assert.ok(xml.includes('SelectedStyle="\\MLASeventhEditionOfficeOnline.xsl" StyleName="MLA" Version="7"'));
+assert.ok(!/[\x00-\x08\x0B\x0C\x0E-\x1F]/.test(xml));
+assert.ok(!xml.includes('<img') && !xml.includes(']]>') && !xml.includes('"\'') && xml.includes('&lt;img src=x onerror=1&gt;&amp;&quot;&apos;]]&gt;\nz'));
+assert.ok(xml.includes('<b:Source><b:Tag>Ev1</b:Tag><b:SourceType>Report</b:SourceType>'));
+assert.ok(xml.includes('<b:Author><b:Author><b:NameList><b:Person><b:Last>&lt;img'));
+assert.ok(xml.includes('<b:Editor><b:Corporate>Ed &amp; Co</b:Corporate></b:Editor>'));
+assert.ok(xml.includes('<b:ThesisType>ReportType v</b:ThesisType>') && xml.includes('<b:CountryRegion>NO</b:CountryRegion>'));
+assert.ok(xml.includes('<b:Source><b:Tag>Placeholder1</b:Tag><b:SourceType>Book</b:SourceType></b:Source>'));
+// Every field and role comes back from the XML (a minimal reader: Word element names, unescaped).
+const unx = t => t.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+const ev1 = xml.match(/<b:Source><b:Tag>Ev1<\/b:Tag>[\s\S]*?<\/b:Source>/)[0];
+for (const [k, v] of Object.entries(C.cleanSource(full).fields)) { const w = C.WORD_FIELD[k] || k; assert.strictEqual(unx((ev1.match(new RegExp('<b:' + w + '>([^<]*)</b:' + w + '>')) || [])[1] || ''), v, k); }
+assert.deepStrictEqual([...ev1.matchAll(/<b:Last>([^<]*)<\/b:Last>/g)].map(m => unx(m[1])), [C.cleanSource(full).roles.Author.people[0].last, 'Two', 'Tr']);
+assert.ok(ev1.includes('<b:Middle>B</b:Middle>') && ev1.includes('<b:Translator><b:NameList>'));
+// The roles every type uses are all written.
+for (const role of ['Author', 'Editor', 'Translator', 'Performer', 'Director', 'Interviewee', 'Interviewer', 'Inventor', 'Artist', 'Composer', 'Conductor', 'Writer', 'Counsel'])
+  assert.ok(C.sourcesXml([{ tag: 'R1', type: 'Misc', roles: { [role]: { people: [P('L')] } }, fields: {} }], 'apa').includes('<b:Author><b:' + role + '><b:NameList><b:Person><b:Last>L</b:Last>'), role);
+// An unknown style keeps the file's own values; a style not in the list throws.
+assert.ok(C.sourcesXml([], 'apa', { selected: '\\House.xsl', name: 'H&H', version: '' }).includes('SelectedStyle="\\House.xsl" StyleName="H&amp;H" Version=""'));
+assert.throws(() => C.sourcesXml([], 'nope'), /Unknown citation style/);
+
 console.log('citations tests passed');
