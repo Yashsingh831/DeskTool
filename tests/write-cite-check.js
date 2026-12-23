@@ -493,7 +493,7 @@ window.T = {
     const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
     const fn = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:footnotes ${W}><w:footnote w:type="separator" w:id="-1"><w:p/></w:footnote><w:footnote w:type="continuationSeparator" w:id="0"><w:p/></w:footnote><w:footnote w:id="1"><w:p>${R('note \uE000keep me\uE001 end')}</w:p></w:footnote></w:footnotes>`;
     await ev(`T.docx(${J(P(R('See'), '<w:r><w:footnoteReference w:id="1"/></w:r>', R(' and '), WCITE(' CITATION Wal17 \\l 1033 ', 'x')))}, { 'word/footnotes.xml': ${J(fn)}, 'word/_rels/document.xml.rels': ${J(fnRels)} }).then(T.openDocx)`);
-    await check('private-use text outside the body is kept', `[page.textContent.includes('note \uE000keep me\uE001 end'), T.cites(), T.dialogs()]`, [true, ['(Wal17)'], []]);
+    await check('private-use text outside the body is kept', `[page.textContent.includes('note \uE000keep me\uE001 end'), T.cites(), T.dialogs()]`, [true, ['(Wal17)'], ["Desk can't keep these parts of this file: footnotes. Saving over it will remove them."]]); // the save writes notes as text
   });
 
   await step('unknown Word style survives autosave', async () => {

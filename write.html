@@ -1118,9 +1118,12 @@ async function openBytes(fileName, buffer) {
       // The file's style: Desk's edition of its family; an unknown style opens in APA and is written back as it was.
       const c = tc.cite, id = c && Cite.styleFromWord(c.word.selected, c.word.name);
       load({ name, html: tc.mark(cleanHtml(r.value)), sources: c?.sources, citeStyle: id || 'apa', wordStyle: c && !id ? c.word : null });
-      if (c?.dropped || tc.other) link.lossy(); // saving over the file would drop what was left out
+      const lost = tc.lost || [];
+      if (c?.dropped || tc.other || lost.length) link.lossy(); // saving over the file would drop what was left out
       if (c?.dropped) say('Sources', `A document can have up to ${Cite.MAX_SOURCES.toLocaleString('en')} sources: ${c.dropped} more were left out.`);
-      if (tc.other) say('Open', 'This file has tracked changes Write cannot show as changes, such as formatting changes, moved text, or added or removed paragraph breaks and table rows. They appear without change marks, and saving does not keep them as tracked changes.');
+      const msg = [lost.length && `Desk can't keep these parts of this file: ${lost.join(', ')}. Saving over it will remove them.`,
+        tc.other && 'This file has tracked changes Write cannot show as changes, such as formatting changes, moved text, or added or removed paragraph breaks and table rows. They appear without change marks, and saving does not keep them as tracked changes.'].filter(Boolean);
+      if (msg.length) say('Open', msg.join(' '));
       return true;
     }
     const text = new TextDecoder().decode(f.buffer);
@@ -1142,6 +1145,7 @@ async function docxRevisions(buffer) {
   const zip = await JSZip.loadAsync(buffer), file = zip.file('word/document.xml');
   if (!file) return same;
   same.cite = await docxSources(zip);
+  same.lost = await docxLost(zip);
   const x = new DOMParser().parseFromString(await file.async('string'), 'application/xml'), revs = [];
   if (x.getElementsByTagName('parsererror').length) return same; // the original bytes: mammoth reports the error as before
   const nonce = 'DeskCite' + crypto.randomUUID().replace(/-/g, ''), cites = citeFields(x, nonce, same.cite); // before els: a marker run in a w:ins is marked too
@@ -1165,7 +1169,7 @@ async function docxRevisions(buffer) {
   revs.forEach(v => v.el.replaceWith(...v.el.childNodes));
   zip.file('word/document.xml', new XMLSerializer().serializeToString(x));
   return {
-    other: same.other, cite: same.cite,
+    other: same.other, cite: same.cite, lost: same.lost,
     buffer: await zip.generateAsync({ type: 'arraybuffer' }),
     styleMap: revs.map((v, i) => `r.DeskRev${i} => ${v.tag}.deskrev${i}`),
     mark(html) {
@@ -1183,6 +1187,24 @@ async function docxRevisions(buffer) {
       return d.body.innerHTML;
     },
   };
+}
+
+// Parts of a .docx that mammoth drops or flattens and the .docx save does not write back, in plain words. Content
+// controls (w:sdt) are not listed: mammoth keeps their content and only the control goes.
+async function docxLost(zip) {
+  const read = async p => (await zip.file(p)?.async('string')) || '';
+  const doc = await read('word/document.xml'), rels = await read('word/_rels/document.xml.rels');
+  const notes = async (p, tag) => new RegExp(`<w:${tag}\\b[^>]*w:id="[1-9]`).test(await read(p)); // ids -1 and 0: Word's separators
+  return [
+    [/\/chart"/.test(rels), 'charts'],
+    [/<w:comment\b/.test(await read('word/comments.xml')), 'comments'],
+    [/\/diagramData"/.test(rels), 'diagrams'],
+    [/<w:object\b/.test(doc), 'embedded objects'],
+    [await notes('word/endnotes.xml', 'endnote'), 'endnotes'],
+    [/<m:oMath\b/.test(doc), 'equations'],
+    [await notes('word/footnotes.xml', 'footnote'), 'footnotes'],
+    [/<w:txbxContent\b/.test(doc), 'text boxes'],
+  ].filter(([found]) => found).map(([, name]) => name);
 }
 
 // Word's sources part: the first customXml item whose root is b:Sources (a malformed one is skipped). Raw sources for

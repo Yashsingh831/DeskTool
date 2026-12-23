@@ -1215,6 +1215,26 @@ async function macroPartsOf(bytes, wb) {
   }
   return out;
 }
+// Parts of an .xlsx/.xlsm that openBuffer does not read and xlsxBytes does not write, in plain words. Cells, number
+// formats, notes (comments), merges, widths, charts and macros are read; fonts and fills are dropped too but not
+// listed, so a plain workbook opens without a warning.
+async function xlsxLost(bytes) {
+  const zip = await JSZip.loadAsync(bytes), names = Object.keys(zip.files);
+  const text = async re => (await Promise.all(names.filter(n => re.test(n)).map(n => zip.file(n).async('string')))).join('');
+  const sheets = await text(/^xl\/worksheets\/[^/]+\.xml$/), drawings = await text(/^xl\/drawings\/[^/]+\.xml$/);
+  const userNames = [...(await text(/^xl\/workbook\.xml$/)).matchAll(/<definedName\b[^>]*\bname="([^"]*)"/g)].some(m => !m[1].startsWith('_xlnm.')); // _xlnm.*: Excel's own (print area, filter)
+  return [
+    [/<(\w+:)?conditionalFormatting\b/.test(sheets), 'conditional formatting'],
+    [/<(\w+:)?dataValidations\b/.test(sheets), 'data validation'],
+    [/<hyperlinks\b/.test(sheets), 'links'],
+    [userNames, 'named ranges'],
+    [/<xdr:pic\b/.test(drawings), 'pictures'],
+    [names.some(n => n.startsWith('xl/pivotTables/')), 'pivot tables'],
+    [/<xdr:sp\b/.test(drawings), 'shapes'],
+    [/<sheetProtection\b/.test(sheets), 'sheet protection'],
+    [/<tableParts\b[^>]*count="[1-9]/.test(sheets), 'tables'],
+  ].filter(([found]) => found).map(([, name]) => name);
+}
 function parseCsv(text) {
   const rows = [[]]; let f = '', q = false;
   for (let i = 0; i < text.length; i++) {
@@ -1282,6 +1302,8 @@ async function openBuffer(name, buffer) {
         if (n) { link.lossy(); say('Open', `${n} chart${n > 1 ? 's were' : ' was'} not opened: ${[...new Set(r.skipped)].join('; ')}.`); }
         try { extra = await macroPartsOf(new Uint8Array(f.buffer), wb); }
         catch { link.lossy(); say('Open', 'The macros in this file could not be read. The cells were opened without them.'); }
+        const lost = await xlsxLost(new Uint8Array(f.buffer)).catch(() => []); // shortcut: a package JSZip can't read goes unchecked, mark it lossy if that is ever seen
+        if (lost.length) { link.lossy(); say('Open', `Desk can't keep these parts of this file: ${lost.join(', ')}. Saving over it will remove them.`); }
       }
     }
     if (extra.dropped) { link.lossy(); say('Macros', `${extra.dropped} macro(s) in this file could not be read and were left out.`); }
