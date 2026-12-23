@@ -302,10 +302,11 @@ function selectRange(ref) { const [c1, r1, c2, r2] = rangeBounds(ref); anchor = 
 /* ---------- saving & undo ---------- */
 let saveTimer;
 // Macros and VBA sit outside undo: snapshots leave them out and restore() keeps the current ones.
+// A whole-book replacement (New, Open) takes a full snapshot, which carries them, so undo and redo bring them back.
 const bookJson = () => JSON.stringify({ ...book, macros: undefined, vba: undefined });
-function swapBook(json) { const { macros, vba } = book; book = JSON.parse(json); book.macros = macros; if (vba !== undefined) book.vba = vba; }
-function snapshot() { if (running) return; undoStack.push(bookJson()); if (undoStack.length > 100) undoStack.shift(); redoStack.length = 0; }
-function restore(from, to) { finishAway(); if (!from.length) return; if (recording) note(UNDO_NOTE); to.push(bookJson()); swapBook(from.pop()); const sel = [anchor, cur]; useSheet(Math.min(book.active, book.sheets.length - 1)); [anchor, cur] = sel; docname.value = book.name; changed(); }
+function swapBook(next) { const { macros, vba } = book; book = next; if (Object.hasOwn(next, 'macros')) return; book.macros = macros; if (vba !== undefined) book.vba = vba; }
+function snapshot(full) { if (running) return; undoStack.push(full ? JSON.stringify(book) : bookJson()); if (undoStack.length > 100) undoStack.shift(); redoStack.length = 0; }
+function restore(from, to) { finishAway(); if (!from.length) return; if (recording) note(UNDO_NOTE); const next = JSON.parse(from.pop()); to.push(Object.hasOwn(next, 'macros') ? JSON.stringify(book) : bookJson()); swapBook(next); const sel = [anchor, cur]; useSheet(Math.min(book.active, book.sheets.length - 1)); [anchor, cur] = sel; docname.value = book.name; changed(); }
 function changed() {
   if (running) return engine.reset(); // a macro run renders once, at its end
   book.name = docname.value;
@@ -687,15 +688,14 @@ async function formatCellsDialog() {
     { name: 'bg', label: 'Fill color', type: 'color', value: f.bg || '#ffffff' },
   ], { ok: 'Apply' });
   if (!r) return;
-  noRec('Format cells'); snapshot();
-  forSel(k => {
-    const g = { ...S().fmt[k], n: r.n || undefined, dec: r.dec === '' ? undefined : Math.min(30, Math.max(0, +r.dec || 0)), cur: r.cur, comma: r.comma ? undefined : false, font: r.font || undefined, size: +r.size === 11 ? undefined : +r.size, al: r.al || undefined, va: r.va || undefined, wrap: r.wrap || undefined, fg: r.fg === '#000000' ? undefined : r.fg, bg: r.bg === '#ffffff' ? undefined : r.bg };
-    Object.keys(g).forEach(x => g[x] === undefined && delete g[x]);
-    if (!g.n) { delete g.cur; delete g.comma; }
-    S().fmt[k] = g;
-  });
-  changed();
+  const p = { n: r.n || undefined, dec: r.dec === '' ? undefined : Math.min(30, Math.max(0, +r.dec || 0)), cur: r.cur, comma: r.comma ? undefined : false, font: r.font || undefined, size: +r.size === 11 ? undefined : +r.size, al: r.al || undefined, va: r.va || undefined, wrap: r.wrap || undefined, fg: r.fg === '#000000' ? undefined : r.fg, bg: r.bg === '#ffffff' ? undefined : r.bg };
+  if (!p.n) p.cur = p.comma = undefined;
+  const set = {}, del = [];
+  for (const [x, v] of Object.entries(p)) if (v === undefined) del.push(x); else set[x] = v;
+  formatCells(set, del);
 }
+// The dialog's result as a patch: keys to set and keys to remove, merged into each selected cell's own format.
+function formatCells(set, del) { rec({ op: 'formatCells', set, del }); snapshot(); forSel(k => { const g = { ...S().fmt[k], ...set }; del.forEach(x => delete g[x]); S().fmt[k] = g; }); changed(); }
 
 /* ---------- rows & columns ---------- */
 function moveKeys(map, axis, at, n) {
@@ -1193,7 +1193,7 @@ async function openBuffer(name, buffer) {
         if (n) say('Open', `${n} chart${n > 1 ? 's were' : ' was'} not opened: ${[...new Set(r.skipped)].join('; ')}.`);
       }
     }
-    noRec('Opening a file'); snapshot();
+    noRec('Opening a file'); snapshot(true);
     book = { ...blankBook(), name: baseName(f.name), sheets };
     docname.value = book.name; selChart = null; useSheet(0); changed();
   } catch (err) { say('Open', 'Could not open the file: ' + err.message); }
@@ -1201,7 +1201,7 @@ async function openBuffer(name, buffer) {
 async function newBook() {
   finishAway();
   if (book.sheets.some(s => Object.keys(s.cells).length) && !(await confirmBox('New workbook', 'Start a new workbook? Anything you have not saved to a file will be replaced (you can still undo).', 'New workbook'))) return;
-  noRec('New workbook'); snapshot(); book = blankBook(); docname.value = book.name; selChart = null; useSheet(0); changed();
+  noRec('New workbook'); snapshot(true); book = blankBook(); docname.value = book.name; selChart = null; useSheet(0); changed();
 }
 function printSheet() {
   const sh = S(), [mc, mr] = usedRange(sh);
@@ -1284,7 +1284,7 @@ const RUN = {
   type: s => { const k = id(...cur); rec({ op: 'type', raw: s.raw }, k); setCell(k, s.raw); changed(); },
   clear: s => clearSel(s.what), fill: s => fillDir(s.dir), autosum: s => autoSum(s.fn),
   fmt: s => setFmt(s.key, s.val), numfmt: s => setNumFmt(s.n, s.extra), decimals: s => bumpDec(s.d),
-  borders: s => borders(s.kind), merge: s => merge(s.kind), cellStyle: s => cellStyle(s.name), table: s => formatAsTable(s.color), setFormat: s => applyFormat(s.f),
+  borders: s => borders(s.kind), merge: s => merge(s.kind), cellStyle: s => cellStyle(s.name), table: s => formatAsTable(s.color), setFormat: s => applyFormat(s.f), formatCells: s => formatCells(s.set, s.del),
   insert: s => insertRC(s.axis, s.sign), colWidth: s => setColWidth(s.w),
   sort: s => sortSel(s.asc), customSort: s => applyCustomSort(s), filter: () => toggleFilter(), filterClear: () => clearFilter(), dedupe: () => dedupe(),
   textToColumns: s => splitText(s.sep), replaceAll: s => replaceAll(s),
@@ -1296,7 +1296,8 @@ async function runMacro(name) {
   if (!m || running) return { ok: false, error: m ? 'A macro is already running.' : `There is no macro named "${name}".` };
   finishEdit();
   const [oc, or] = splitId(m.origin), dc = m.relative ? cur[0] - oc : 0, dr = m.relative ? cur[1] - or : 0;
-  const redo = [...redoStack], sel = [anchor, cur], clipBefore = clip, recLen = recording?.steps.length, recWas = recAt && { ...recAt };
+  const undo = [...undoStack], redo = [...redoStack], sel = [anchor, cur], clipBefore = clip;
+  const recLen = recording?.steps.length, recLast = recording?.steps.at(-1), recLastRef = recLast?.ref, recWas = recAt && { ...recAt }; // recSync edits a trailing select in place
   const askBefore = window.ask, t0 = performance.now();
   let i = 0, msg = null, error = null;
   snapshot(); running = true;
@@ -1315,10 +1316,11 @@ async function runMacro(name) {
     error = `Step ${i + 1} of ${m.steps.length} (${Macros.describe(m.steps[i])}) failed: ${e.message}`;
   } finally { window.ask = askBefore; running = false; }
   if (!error) { changed(); scrollToCell(...cur); return { ok: true }; }
-  swapBook(undoStack.pop());
+  swapBook(JSON.parse(undoStack.at(-1)));
+  undoStack.splice(0, undoStack.length, ...undo); // the run's snapshot may have shifted out the oldest entry
   redoStack.splice(0, redoStack.length, ...redo);
   useSheet(Math.min(book.active, book.sheets.length - 1)); [anchor, cur] = sel; clip = clipBefore; docname.value = book.name;
-  if (recording) { recording.steps.length = recLen; recAt = recWas; }
+  if (recording) { recording.steps.length = recLen; if (recLast?.op === 'select') recLast.ref = recLastRef; recAt = recWas; }
   changed();
   say('Run macro', error);
   return { ok: false, error };
@@ -1436,7 +1438,7 @@ const ribbon = buildRibbon($('ribbon'), [
     { name: 'Cells', items: [
       { t: 'menu', label: 'Insert', icon: '➕', big: true, items: [['Insert cells… rows above', () => insertRC('row', 1)], ['Insert sheet columns left', () => insertRC('col', 1)], ['Insert sheet', () => $('tabs').querySelector('[data-add]').click()]] },
       { t: 'menu', label: 'Delete', icon: '➖', big: true, items: [['Delete sheet rows', () => insertRC('row', -1)], ['Delete sheet columns', () => insertRC('col', -1)]] },
-      { t: 'menu', label: 'Format', icon: '⚙', big: true, items: [['Column width…', async () => { const r = await ask('Column width', [{ name: 'w', label: 'Width in pixels', type: 'number', value: S().colW[cur[0]] || DEFW }]); if (r) setColWidth(Math.max(16, +r.w || DEFW)); }], ['AutoFit column width', () => { const [c1, , c2] = selRange(); for (let c = c1; c <= c2; c++) autofit(c); }], ['Default width', () => { noRec('Default width'); snapshot(); const [c1, , c2] = selRange(); for (let c = c1; c <= c2; c++) delete S().colW[c]; changed(); }], '-', ['Format cells… (Ctrl+1)', formatCellsDialog], ['Rename sheet', () => renameSheet(book.active)]] },
+      { t: 'menu', label: 'Format', icon: '⚙', big: true, items: [['Column width…', async () => { const r = await ask('Column width', [{ name: 'w', label: 'Width in pixels', type: 'number', value: S().colW[cur[0]] || DEFW }]); if (r) setColWidth(Math.min(2000, Math.max(16, +r.w || DEFW))); }], ['AutoFit column width', () => { const [c1, , c2] = selRange(); for (let c = c1; c <= c2; c++) autofit(c); }], ['Default width', () => { noRec('Default width'); snapshot(); const [c1, , c2] = selRange(); for (let c = c1; c <= c2; c++) delete S().colW[c]; changed(); }], '-', ['Format cells… (Ctrl+1)', formatCellsDialog], ['Rename sheet', () => renameSheet(book.active)]] },
     ] },
     { name: 'Editing', items: [
       { t: 'menu', label: 'AutoSum', icon: 'Σ', big: true, title: 'Alt+=', items: [['Sum', () => autoSum('SUM')], ['Average', () => autoSum('AVERAGE')], ['Count numbers', () => autoSum('COUNT')], ['Max', () => autoSum('MAX')], ['Min', () => autoSum('MIN')], '-', ['More functions…', insertFnDialog]] },

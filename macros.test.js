@@ -12,6 +12,7 @@ const GOOD = {
   sort: { asc: true }, customSort: { col: 1, asc: false, hdr: true, then: null }, filter: {}, filterClear: {}, dedupe: {},
   textToColumns: { sep: ';' }, replaceAll: { find: 'a', replace: 'b', mc: true, whole: false },
   copy: { cut: false }, paste: { values: true }, pasteText: { rows: [['a', 'b'], ['c']] },
+  formatCells: { set: { n: 'number', dec: 2, font: 'Arial' }, del: ['cur', 'comma', 'wrap'] },
 };
 const mac = (steps, extra) => ({ name: 'Tidy', relative: false, origin: 'A1', steps, ...extra });
 const bad = (m, re) => { const r = M.validateMacro(m); assert.strictEqual(r.ok, false, JSON.stringify(m).slice(0, 80)); if (re) assert.match(r.error, re); };
@@ -120,3 +121,20 @@ const proto = M.fromXml('<deskMacros xmlns="urn:desk:macros:1">[{"name":"p","__p
 assert.strictEqual(proto.macros.length, 1); assert.strictEqual({}.q, undefined);
 
 console.log('macros.test.js: all passed');
+
+// formatCells: a Format cells patch (set + del), both limited to the format keys
+okStep({ op: 'formatCells', set: {}, del: [] });
+okStep({ op: 'formatCells', set: { bg: '#ffffff', wrap: true }, del: ['n', 'dec', 'cur', 'comma', 'font', 'size', 'al', 'va', 'fg'] });
+bad(mac([{ op: 'formatCells', set: { evil: 1 }, del: [] }]));
+bad(mac([{ op: 'formatCells', set: {}, del: ['evil'] }]));
+bad(mac([{ op: 'formatCells', set: {}, del: ['__proto__'] }]));
+bad(mac([{ op: 'formatCells', set: JSON.parse('{"__proto__":{"b":true}}'), del: [] }]));
+bad(mac([{ op: 'formatCells', set: {}, del: ['dec', 'dec'] }]));
+bad(mac([{ op: 'formatCells', set: {}, del: 'dec' }]));
+bad(mac([{ op: 'formatCells', set: {}, del: [1] }]));
+bad(mac([{ op: 'formatCells', set: { dec: -1 }, del: [] }]));
+bad(mac([{ op: 'formatCells', del: [] }]));
+assert.strictEqual(M.describe({ op: 'formatCells', set: {}, del: [] }), 'Format cells');
+// colWidth reaches what Grid's Column width dialog applies (clamped to 16–2000)
+okStep({ op: 'colWidth', w: 2000 }); okStep({ op: 'colWidth', w: 16 }); bad(mac([{ op: 'colWidth', w: 2001 }]));
+console.log('macros.test.js: formatCells and colWidth passed');

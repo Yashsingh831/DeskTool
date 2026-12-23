@@ -50,6 +50,8 @@
     return out;
   };
   const fmtF = v => cleanObj(FULL_FMT)(v);
+  // Format keys to remove: unique names from FULL_FMT.
+  const fmtKeys = v => Array.isArray(v) && v.length <= Object.keys(FULL_FMT).length && v.every(k => typeof k === 'string' && own(FULL_FMT, k)) && new Set(v).size === v.length ? [...v] : fail('must be a list of different format names');
   const rows = v => {
     if (!Array.isArray(v) || v.length < 1 || v.length > ROWS) fail('must be 1–' + ROWS + ' rows');
     return v.map(r => Array.isArray(r) && r.length <= COLS ? r.map(text(0, MAX_RAW)) : fail('rows must be lists of up to ' + COLS + ' texts'));
@@ -65,7 +67,8 @@
     numfmt: { n: [oneOf(NUMFMTS)], extra: [cleanObj({ cur: oneOf(CURRENCIES), comma: bool, dec: num(0, 30) }), true] },
     decimals: { d: [oneOf([1, -1])] }, borders: { kind: [oneOf(BORDERS)] }, merge: { kind: [oneOf(MERGES)] },
     cellStyle: { name: [oneOf(CELLSTYLES)] }, table: { color: [oneOf(TABLE_COLORS)] }, setFormat: { f: [fmtF] },
-    insert: { axis: [oneOf(['row', 'col'])], sign: [oneOf([1, -1])] }, colWidth: { w: [num(16, 600)] },
+    formatCells: { set: [fmtF], del: [fmtKeys] },
+    insert: { axis: [oneOf(['row', 'col'])], sign: [oneOf([1, -1])] }, colWidth: { w: [num(16, 2000)] },
     sort: { asc: [bool] },
     customSort: { col: [int(0, COLS - 1)], asc: [bool], hdr: [bool], then: [maybe(int(0, COLS - 1))] },
     filter: {}, filterClear: {}, dedupe: {}, textToColumns: { sep: [oneOf(SEPS)] },
@@ -130,7 +133,7 @@
     numfmt: s => 'Number format: ' + NUMNAME[s.n] + (s.extra && s.extra.cur ? ' (' + s.extra.cur.trim() + ')' : ''),
     decimals: s => (s.d > 0 ? 'Add' : 'Remove') + ' a decimal place',
     borders: s => 'Borders: ' + s.kind, merge: s => s.kind === 'unmerge' ? 'Unmerge cells' : 'Merge cells (' + s.kind + ')',
-    cellStyle: s => 'Cell style ' + q(s.name), table: () => 'Format as table', setFormat: () => 'Apply copied formatting',
+    cellStyle: s => 'Cell style ' + q(s.name), table: () => 'Format as table', setFormat: () => 'Apply copied formatting', formatCells: () => 'Format cells',
     insert: s => (s.sign > 0 ? 'Insert ' : 'Delete ') + (s.axis === 'row' ? 'rows' : 'columns'),
     colWidth: s => 'Set column width to ' + s.w, sort: s => 'Sort ' + (s.asc ? 'A to Z' : 'Z to A'),
     customSort: s => 'Sort by column ' + (s.col + 1) + (s.asc ? ' A to Z' : ' Z to A') + (s.then != null ? ', then column ' + (s.then + 1) : ''),

@@ -21,7 +21,7 @@ const click = async elExpr => {
   for (const type of ['mousePressed', 'mouseReleased']) await cdp('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
   await sleep(80);
 };
-const KEYS = { Enter: 13, ArrowDown: 40, ArrowRight: 39, z: 90 };
+const KEYS = { Enter: 13, ArrowDown: 40, ArrowRight: 39, z: 90, y: 89 };
 const press = async (key, modifiers = 0) => {
   const code = key.length === 1 ? 'Key' + key.toUpperCase() : key;
   await cdp('Input.dispatchKeyEvent', { type: 'rawKeyDown', key, code, windowsVirtualKeyCode: KEYS[key], modifiers });
@@ -43,6 +43,8 @@ const reset = (extra = '') => ev(`document.querySelectorAll('dialog[open]').forE
   ws.onmessage = e => { const m = JSON.parse(e.data); pend.get(m.id)?.(m); };
   await cdp('Emulation.setFocusEmulationEnabled', { enabled: true });
   await cdp('Page.enable');
+  const reload = async () => { await cdp('Page.reload'); for (let i = 0; i < 50; i++) { await sleep(200); try { if (await ev(`typeof runMacro === 'function' && Array.isArray(book?.macros)`)) return; } catch {} } throw new Error('page did not reload'); };
+  await reload(); // other checks stub window.ask; start from a fresh page
 
   // ---- absolute: record bold + type "Total" in B5, run on a new sheet ----
   await reset();
@@ -195,11 +197,72 @@ const reset = (extra = '') => ev(`document.querySelectorAll('dialog[open]').forE
   await check('run cap: rolled back', `[JSON.stringify(book.sheets) === __before, undoStack.length === __undo, id(...cur)]`, [true, true, 'C3']);
   await ev(`book.macros = book.macros.filter(m => m.name !== 'Big'); changed(); 0`);
 
+  // ---- R7: undoing a whole-book replacement brings its macros back; redo takes them away again ----
+  const oneMacro = `book.macros = [{ name: 'Mine', relative: false, origin: 'A1', steps: [{ op: 'select', ref: 'A1' }] }];`;
+  await reset(oneMacro);
+  await ev(`newBook()`);
+  await check('New workbook: no macros', `book.macros.length`, 0);
+  await press('z', 2);
+  await check('undo New workbook: macro back', `book.macros.map(m => m.name)`, ['Mine']);
+  await press('y', 2);
+  await check('redo New workbook: macro gone again', `book.macros.length`, 0);
+  await reset(oneMacro);
+  await ev(`openBuffer('Other.grid.json', new TextEncoder().encode(JSON.stringify({ sheets: [{ name: 'S', cells: { A1: '1' } }] })).buffer)`);
+  await check('Open: new book, no macros', `[S().name, book.macros.length]`, ['S', 0]);
+  await press('z', 2);
+  await check('undo Open: macro back', `[S().name, book.macros.map(m => m.name)]`, ['Sheet1', ['Mine']]);
+  await press('y', 2);
+  await check('redo Open: macro gone again', `[S().name, book.macros.length]`, ['S', 0]);
+  await press('z', 2);
+  await ev(`snapshot(); setCell('B1', 'b'); changed(); 0`);
+  await press('z', 2);
+  await check('ordinary undo still keeps current macros', `[S().cells.B1 ?? null, book.macros.map(m => m.name)]`, [null, ['Mine']]);
+
+  // ---- R8: Format cells is recorded as a patch and replays the dialog's per-cell merge ----
+  const start = `{ B2: { b: true, bb: 1 }, C2: { n: 'currency', cur: '€', comma: false, i: true } }`;
+  await reset(`book.sheets[0].fmt = ${start}; book.sheets.push(blankSheet('Copy'));`);
+  await ev(`selectRange('B2:C2'); startRecording('FC', false); formatCellsDialog(); 0`);
+  await ev(`(() => { const d = document.querySelector('dialog[open]'); d.querySelector('[name=n]').value = 'number'; d.querySelector('[name=dec]').value = '1'; d.querySelector('[name=font]').value = 'Arial'; d.querySelector('.primary').click(); })()`);
+  await waitFor(`recording.steps.length === 2`);
+  await ev(`stopRecording(); 0`);
+  await check('Format cells: recorded as one patch', `${steps('FC')}.map(s => s.op)`, ['select', 'formatCells']);
+  await ev(`useSheet(1); book.sheets[1].fmt = ${start}; 0`);
+  await check('Format cells: replay matches the dialog cell by cell', `runMacro('FC').then(r => [r, JSON.stringify(book.sheets[1].fmt) === JSON.stringify(book.sheets[0].fmt), book.sheets[1].fmt.B2])`, [{ ok: true }, true, { b: true, bb: 1, n: 'number', dec: 1, cur: '€', comma: false, font: 'Arial' }]);
+
+  // ---- a failed run while recording leaves the recording as it was ----
+  await reset(`book.macros = [{ name: 'Bad', relative: false, origin: 'A1', steps: [{ op: 'select', ref: 'D4' }, { op: 'fmt', key: 'b', val: true }, { op: 'sheet', name: 'Nope' }] }];`);
+  await ev(`startRecording('R', false); recording.steps.push({ op: 'select', ref: 'C3' }); recAt.sel = 'C3'; anchor = cur = [3, 3]; window.__rec = JSON.stringify([recording.steps, recAt]); 0`);
+  await check('run while recording fails', `runMacro('Bad').then(r => r.ok)`, false);
+  await closeDialogs();
+  await check('…recording steps and state restored', `JSON.stringify([recording.steps, recAt]) === __rec`, true);
+  await ev(`recording = recAt = null; showRec(); 0`);
+
+  // ---- a failed run with a full undo stack keeps the oldest entry ----
+  await ev(`undoStack.length = 0; for (let i = 0; i < 100; i++) undoStack.push(bookJson().replace('"Book1"', '"Undo' + i + '"')); window.__undo = [...undoStack]; 0`);
+  await check('full undo stack: run fails', `runMacro('Bad').then(r => r.ok)`, false);
+  await closeDialogs();
+  await check('full undo stack: unchanged after rollback', `undoStack.length === 100 && undoStack.every((u, i) => u === __undo[i])`, true);
+
+  // ---- the 5 second cap ----
+  await reset(`book.macros = [{ name: 'Slow', relative: false, origin: 'A1', steps: [{ op: 'type', raw: '1' }, { op: 'select', ref: 'A2' }, { op: 'type', raw: '2' }, { op: 'select', ref: 'A3' }] }];`);
+  await ev(`window.__now = performance.now; let calls = 0; performance.now = () => __now.call(performance) + (++calls > 3 ? 6000 : 0); 0`);
+  const slow = await ev(`runMacro('Slow').finally(() => (performance.now = __now))`);
+  eq('time cap: stopped after 5 seconds', /^Step 3 of 4 \(Type "2"\) failed: the run stopped after 5 seconds$/.test(slow.error), true);
+  await closeDialogs();
+  await check('time cap: rolled back', `[S().cells.A1 ?? null, undoStack.length, id(...cur)]`, [null, 0, 'A1']);
+
+  // ---- a width the Column width dialog applies is always recordable ----
+  await reset();
+  await ev(`startRecording('W', false); ribbon.show('Home'); [...document.querySelectorAll('#ribbon .rb')].find(b => b.textContent.includes('Format')).click(); [...document.querySelectorAll('.menu button')].find(b => b.textContent.startsWith('Column width')).click(); 0`);
+  await ev(`(() => { const d = document.querySelector('dialog[open]'); d.querySelector('[name=w]').value = '5000'; d.querySelector('.primary').click(); })()`);
+  await waitFor(`recording.steps.length === 2`);
+  await check('Column width 5000: applied and recorded as 2000', `[S().colW[1], recording.steps.at(-1)]`, [2000, { op: 'colWidth', w: 2000 }]);
+  await ev(`stopRecording(); 0`);
+
   // ---- autosave keeps macros across a reload ----
   const names = await ev(`book.macros.map(m => m.name)`);
   await sleep(800);
-  await cdp('Page.reload');
-  for (let i = 0; i < 50; i++) { await sleep(200); try { if (await ev(`typeof runMacro === 'function' && Array.isArray(book?.macros)`)) break; } catch {} }
+  await reload();
   await check('autosave: macros survive a reload', `book.macros.map(m => m.name)`, names);
 
   console.log(fails ? `\n${fails} FAILED` : '\nall grid macro checks OK');
