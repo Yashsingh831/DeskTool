@@ -273,7 +273,9 @@ const reset = (extra = '') => ev(`document.querySelectorAll('dialog[open]').forE
   // structural problems (a part without a content type, an Override without a part, a relationship to nothing).
   await ev(`(() => {
     window.__reset = () => { document.querySelectorAll('dialog[open]').forEach(d => d.close()); if (recording) stopRecording(); undoStack.length = 0; redoStack.length = 0; book = blankBook(); useSheet(0); changed(); };
-    window.__dl = []; window.download = (n, c, t) => __dl.push({ n, c, t });
+    // Saves go through the linked-file dialog now: record the bytes each one makes, then cancel its dialog.
+    window.__dl = []; link.unlink(); const types = { xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', xlsm: ${JSON.stringify(XLSM_MIME)}, 'grid.json': 'application/json' };
+    const bytes = fileBytes; window.fileBytes = async ext => { const c = await bytes(ext); __dl.push({ n: docname.value + '.' + ext, c, t: types[ext] }); await deskTest.nextDialog(null); return c; };
     window.__runs = 0; const real = runMacro; window.runMacro = (...a) => (__runs++, real(...a));
     window.__buf = c => typeof c === 'string' ? new TextEncoder().encode(c).buffer : c.buffer.slice(c.byteOffset, c.byteOffset + c.byteLength);
     window.__zip = async c => { await loadScript('vendor/jszip.min.js'); const z = await JSZip.loadAsync(c), o = {}; for (const n in z.files) if (!z.files[n].dir) o[n] = await z.file(n).async(n.endsWith('.bin') ? 'base64' : 'string'); return o; };

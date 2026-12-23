@@ -313,11 +313,12 @@ function restore(from, to) { finishAway(); if (!from.length) return; if (recordi
 function changed() {
   if (running) return engine.reset(); // a macro run renders once, at its end
   book.name = docname.value;
+  link.dirty();
   render();
   $('vbaBar').hidden = !book.vba;
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
-    try { localStorage.setItem(KEY, JSON.stringify(book)); $('saved').textContent = 'Saved on this computer'; showVbaBar(false); }
+    try { localStorage.setItem(KEY, JSON.stringify(book)); if (!link.linked() || link.isDirty()) $('saved').textContent = 'Saved on this computer'; showVbaBar(false); } // keeps "Saved to <file>" after a save
     catch { $('saved').textContent = 'Too large to autosave — use File › Save'; showVbaBar(true); }
   }, 500);
 }
@@ -1107,11 +1108,12 @@ $('tabs').addEventListener('contextmenu', e => {
 const SHEETJS = 'vendor/xlsx.full.min.js', JSZIPLIB = 'vendor/jszip.min.js';
 function usedRange(sh) { let mr = 0, mc = 0; for (const k of Object.keys(sh.cells)) { const [c, r] = splitId(k); mr = Math.max(mr, r); mc = Math.max(mc, c); } return [mc, mr]; }
 const XLSXFMT = f => { if (!f?.n) return f?.dec != null ? (f.dec ? '0.' + '0'.repeat(f.dec) : '0') : undefined; const d = f.dec ?? 2; const dp = d ? '.' + '0'.repeat(d) : ''; return { number: (f.comma === false ? '0' : '#,##0') + dp, currency: `"${f.cur || '$'}"#,##0${dp}`, accounting: `"${f.cur || '$'}"#,##0${dp};("${f.cur || '$'}"#,##0${dp})`, pct: '0' + (f.dec ? '.' + '0'.repeat(f.dec) : '') + '%', sci: '0.00E+00', date: 'yyyy-mm-dd', longdate: 'd mmmm yyyy', time: 'hh:mm', datetime: 'yyyy-mm-dd hh:mm', text: '@' }[f.n]; };
-// Save (no kind) keeps Excel macros: .xlsm when the book has VBA, else .xlsx.
-async function save(kind = book.vba ? 'xlsm' : 'xlsx') {
+// Save (no kind) writes to the linked file, or asks where: .xlsm when the book has macros from Excel, else .xlsx.
+// Save as .xlsx/.xlsm/Grid file asks where and links to the new file; .csv and PDF stay unlinked exports.
+async function save(kind) {
+  if (!kind) return link.save({});
   const name = docname.value || 'Book';
   if (kind === 'pdf') return printSheet();
-  if (kind === 'json') return download(name + '.grid.json', JSON.stringify(book), 'application/json');
   if (kind === 'csv') {
     const [mc, mr] = usedRange(S()), csv = v => (/[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v);
     const lines = []; for (let r = 1; r <= mr; r++) lines.push(Array.from({ length: mc }, (_, c) => csv(S().cells[id(c + 1, r)] ? formatValue(engine.display(id(c + 1, r)), S().fmt[id(c + 1, r)]) : '')).join(','));
@@ -1122,11 +1124,12 @@ async function save(kind = book.vba ? 'xlsm' : 'xlsx') {
     if (!r) return;
     if (!r.other) kind = 'xlsm';
   }
-  if (kind === 'xlsx' || kind === 'xlsm') {
-    const type = kind === 'xlsm' ? 'application/vnd.ms-excel.sheet.macroEnabled.12' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-    try { download(name + '.' + kind, await xlsxBytes(kind), type); } catch (err) { return say('Save', err.message + '\nYou can still save as .csv or as a Grid file.'); }
-    $('saved').textContent = 'Saved to Downloads';
-  }
+  return link.save({ as: true, ext: kind === 'json' ? 'grid.json' : kind });
+}
+// The bytes of a linked or saved file: the Grid file is the book's JSON, .xlsx/.xlsm come from xlsxBytes.
+async function fileBytes(ext) {
+  if (ext === 'grid.json') return new TextEncoder().encode(JSON.stringify(book));
+  try { return await xlsxBytes(ext); } catch (err) { throw new Error(err.message + '\nYou can still save as .csv or as a Grid file.'); }
 }
 // Chart x/y are #area px, headers included; the drawing anchor counts from A1's corner.
 // Measured on column B from row 2 down, never row 1 / column A (frozen, sticky cells report scrolled offsets),
@@ -1226,8 +1229,7 @@ function parseCsv(text) {
 }
 async function openBook() {
   finishAway();
-  const f = await pickFile('.xlsx,.xlsm,.xls,.ods,.csv,.json', 'buffer');
-  return openBuffer(f.name, f.buffer);
+  return link.open();
 }
 async function openBuffer(name, buffer) {
   const f = { name, buffer };
@@ -1284,13 +1286,15 @@ async function openBuffer(name, buffer) {
     if (extra.dropped) say('Macros', `${extra.dropped} macro(s) in this file could not be read and were left out.`);
     noRec('Opening a file'); snapshot(true);
     book = { ...blankBook(), name: baseName(f.name), sheets, macros: extra.macros, ...(extra.vba ? Object.fromEntries(['codeNames', ...VBA_KEYS].map(k => [k, extra[k]])) : {}) }; // plain books stay as before
+    link.unlink(); // a file opened any other way than File › Open is not linked; Open links it again after this
     docname.value = book.name; selChart = null; useSheet(0); changed();
+    return true;
   } catch (err) { say('Open', 'Could not open the file: ' + err.message); }
 }
 async function newBook() {
   finishAway();
   if (book.sheets.some(s => Object.keys(s.cells).length) && !(await confirmBox('New workbook', 'Start a new workbook? Anything you have not saved to a file will be replaced (you can still undo).', 'New workbook'))) return;
-  noRec('New workbook'); snapshot(true); book = blankBook(); docname.value = book.name; selChart = null; useSheet(0); changed();
+  noRec('New workbook'); snapshot(true); book = blankBook(); docname.value = book.name; selChart = null; link.unlink(); useSheet(0); changed();
 }
 function printSheet() {
   const sh = S(), [mc, mr] = usedRange(sh);
@@ -1622,6 +1626,8 @@ if (!book?.sheets?.length) book = blankBook();
 showVbaBar(false);
 book.view = { grid: true, heads: true, zoom: 100, formulas: false, ...(book.view || {}) };
 docname.value = book.name;
+// bytes is late-bound so the checks can wrap fileBytes
+const link = FileLink({ app: 'grid', key: KEY, docname, load: openBuffer, bytes: ext => fileBytes(ext), defaultExt: () => book.vba ? 'xlsm' : 'xlsx', accept: '.xlsx,.xlsm,.xls,.ods,.csv,.json' });
 useSheet(Math.min(book.active || 0, book.sheets.length - 1));
 setZoom(book.view.zoom);
 wrap.focus();

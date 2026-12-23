@@ -98,3 +98,9 @@ body.claude-open #claude { display: flex; }
 #claude.locked .ctx, #claude.locked .chips, #claude.locked textarea, #claude.locked .row, #claude.locked .out, #claude.locked .acts { display: none; }
 #claude [hidden] { display: none !important; }
 #claude .acct button { white-space: nowrap; }
+
+/* Linked-file bar: the file changed elsewhere, or is gone */
+.filebar { display: flex; align-items: center; gap: 8px; padding: 5px 10px; background: #fff8c5; border-bottom: 1px solid #d4a72c; color: #3b2300; font-size: 12px; }
+.filebar[hidden] { display: none; }
+.filebar button { padding: 1px 10px; border: 1px solid #d4a72c; border-radius: 3px; background: #fff; color: #3b2300; cursor: pointer; }
+.filebar button:hover, .filebar button:focus-visible { background: #fdf0b0; }

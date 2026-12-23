@@ -186,6 +186,128 @@ function ask(title, fields = [], { ok = 'OK', message = '', cancel = 'Cancel', o
 const say = (title, message) => ask(title, [], { message, cancel: '' });
 const confirmBox = async (title, message, ok = 'OK') => !!(await ask(title, [], { message, ok }));
 
+/* ---------- linked files ----------
+   FileLink({ app, key, docname, load, bytes, defaultExt, accept }) keeps a document linked to the file it was
+   opened from or first saved to (installed app only; the browser keeps pickFile and downloads).
+   load(name, buffer) opens like Open and resolves truthy on success; bytes(ext) gives the file's bytes;
+   defaultExt (a string or a function) is the format a first Save asks for; accept is the browser picker's list.
+   The link is kept under <key>.link, never inside the document, so undo and the autosave never carry it. */
+function FileLink({ app, key, docname, load, bytes, defaultExt, accept }) {
+  const files = window.deskFiles, LK = key + '.link', appTitle = 'Desk ' + app[0].toUpperCase() + app.slice(1);
+  const statusEl = document.getElementById('saved');
+  let id = null, name = '', ext = '', rkey = null, stamp = null;
+  let unsaved = false, edits = 0, loading = false, keepMine = false, state = 'same', shown = '';
+  const bar = Object.assign(document.createElement('div'), { className: 'filebar', hidden: true });
+  bar.setAttribute('role', 'status');
+  document.getElementById('ribbon').after(bar);
+
+  function title() {
+    const t = `${id ? name : docname.value}${unsaved ? ' •' : ''} — ${appTitle}`;
+    if (t === shown) return;
+    shown = t; document.title = t; files?.setTitle(t);
+  }
+  function persist() {
+    try {
+      if (id && rkey) localStorage.setItem(LK, JSON.stringify({ key: rkey, size: stamp.size, mtimeMs: stamp.mtimeMs, dirty: unsaved }));
+      else localStorage.removeItem(LK);
+    } catch {} // a full localStorage only loses the link, never the document
+  }
+  function showBar(s) {
+    state = s;
+    if (s === 'same') { bar.hidden = true; return; }
+    const btns = s === 'gone' ? [['Save as', () => write({})]] : [['Reload', reload], ['Keep mine', () => { keepMine = true; showBar('same'); }]];
+    bar.replaceChildren(Object.assign(document.createElement('span'), { textContent: s === 'gone' ? 'This file was moved or deleted.' : 'This file was changed on another device or app.' }),
+      ...btns.map(([label, fn]) => Object.assign(document.createElement('button'), { type: 'button', textContent: label, onclick: fn })));
+    bar.hidden = false;
+  }
+  function linkTo(r, e, k) { id = r.id; name = r.name; ext = e; rkey = k; stamp = { size: r.size, mtimeMs: r.mtimeMs }; }
+  function settled() { unsaved = false; keepMine = false; showBar('same'); persist(); title(); }
+  function unlink() { id = rkey = null; keepMine = false; showBar('same'); persist(); title(); }
+  async function loadQuiet(n, buffer) { loading = true; try { return await load(n, buffer); } finally { loading = false; } }
+
+  // An opened file (dialog, home page recent list or browser picker): load it, then link it when its format allows.
+  async function adopt(r) {
+    if (!(await loadQuiet(r.name, r.buffer))) return null;
+    if (r.id) linkTo(r, r.ext, r.key); else id = rkey = null;
+    settled();
+    if (r.conflictCopy) say('Open', `Another version of this file was kept next to it: ${r.conflictCopy}.`);
+    return { name: r.name, buffer: r.buffer, linked: !!r.id };
+  }
+  async function open() {
+    if (!files) { const f = await pickFile(accept, 'buffer'); return adopt({ name: f.name, buffer: f.buffer, id: null }); }
+    const r = await files.open(app);
+    if (!r) return null;
+    if (r.error) { say('Open', r.error); return null; }
+    return adopt(r);
+  }
+
+  // Save in place; Save as, a first save or a gone file ask where; Keep mine (or copy) writes "<name> (my copy)".
+  async function write({ as = false, ext: want, copy = false }) {
+    const dialog = as || !id || state === 'gone';
+    const e = dialog ? want || ext || (typeof defaultExt === 'function' ? defaultExt() : defaultExt) : ext;
+    const base = (docname.value || 'Untitled').replace(/[\\/:*?"<>|]/g, '-').slice(0, 200);
+    let data;
+    try { data = await bytes(e); } catch (err) { say('Save', 'Could not save the file: ' + err.message); return false; }
+    if (!files) { download(base + '.' + e, new Blob([data])); if (statusEl) statusEl.textContent = 'Saved to Downloads'; return true; }
+    const gen = edits;
+    const r = await files.save({ id, name: base, ext: e, buffer: data, as: dialog, copy: !dialog && (copy || keepMine) });
+    if (!r) return false;
+    if (r.error) { say('Save', 'Could not save the file: ' + r.error); return false; }
+    if (r.conflict) { showBar(r.conflict); return false; }
+    linkTo(r, e, r.key);
+    unsaved = edits !== gen; keepMine = false; showBar('same'); persist(); title();
+    if (statusEl) statusEl.textContent = 'Saved to ' + r.name;
+    return true;
+  }
+
+  // Reload: unsaved work goes to "(my copy)" first. That save links this document to the copy, so the
+  // original gets a fresh link through its recent key before it is read again.
+  async function reload() {
+    const origKey = rkey;
+    let lid = id;
+    if (unsaved) {
+      if (!(await write({ copy: true }))) return;
+      const rl = await files.relink(origKey, 0, 0);
+      if (!rl || rl.error) return say('Reload', `Could not reload the file: ${rl?.error || 'it is no longer in the recent list.'} Your changes are in ${name}.`);
+      lid = rl.id;
+    }
+    const r = await files.reload(lid);
+    if (r?.conflict === 'gone' && lid === id) return showBar('gone');
+    if (!r || r.error || r.conflict) return say('Reload', `Could not reload the file: ${r?.error || 'This file was moved or deleted.'}${lid !== id ? ` Your changes are in ${name}.` : ''}`);
+    if (!(await loadQuiet(r.name, r.buffer))) return;
+    linkTo({ ...r, id: lid }, r.ext, origKey);
+    settled();
+  }
+
+  if (files) {
+    files.onIncoming(f => { if (f.error) say('Open', f.error); else adopt(f); });
+    addEventListener('focus', async () => {
+      if (!id || loading) return;
+      const s = await files.check(id);
+      if (s === 'gone' || (s === 'changed' && !keepMine)) showBar(s);
+    });
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem(LK)); } catch {}
+    if (saved?.key) files.relink(saved.key, saved.size, saved.mtimeMs).then(r => {
+      if (id) return; // a file was opened meanwhile
+      if (!r || r.error) return unlink(); // no longer in the recent list
+      linkTo({ ...r, size: saved.size, mtimeMs: saved.mtimeMs }, r.ext, saved.key);
+      unsaved ||= !!saved.dirty;
+      persist(); title();
+      if (r.state !== 'same') showBar(r.state);
+    });
+  }
+  title();
+
+  return {
+    open, unlink,
+    save: ({ as = false, ext: e } = {}) => write({ as, ext: e }),
+    dirty() { if (loading) return; edits++; if (!unsaved) { unsaved = true; persist(); } title(); },
+    linked: () => !!id,
+    isDirty: () => unsaved,
+  };
+}
+
 const SYMBOLS = '© ® ™ ° ± × ÷ ≠ ≤ ≥ ≈ ∞ √ ∑ π µ Ω α β γ δ λ σ θ € £ ¥ ¢ § ¶ † • … – — « » ‹ › “ ” ‘ ’ ← → ↑ ↓ ↔ ⇒ ✓ ✗ ★ ☆ ♥ ♦ ♣ ♠ ☐ ☑ ☎ ✉ ☀ ☁ ☂ ♪ ½ ¼ ¾ ¹ ² ³ ∂ ∫ ∆ ∇ ∈ ∉ ∩ ∪ ⊂ ⊃ ∀ ∃'.split(' ');
 const EMOJI = '😀 😂 😊 😍 🤔 😎 😢 😡 👍 👎 👏 🙏 💪 🎉 🔥 ⭐ ✅ ❌ ⚠️ 💡 📌 📎 📅 📈 📉 💰 🏆 🚀 ❤️ 💬'.split(' ');
 
