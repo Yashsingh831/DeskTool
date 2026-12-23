@@ -44,6 +44,9 @@ const writeXlsx = (p, a1, pad = 0) => {
 };
 const cellOf = (p, ref) => XLSX.read(fs.readFileSync(p)).Sheets.Sheet1[ref]?.v ?? null;
 const CHANGED = 'This file was changed on another device or app.', GONE = 'This file was moved or deleted.';
+const LOSSY = "This file has parts Desk couldn't open. Saving over it will remove them.";
+const dlgButtons = `[...document.querySelectorAll('dialog[open] button')].map(b => b.textContent)`;
+const dlgClick = label => ev(`[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent === ${JSON.stringify(label)}).click(); 0`);
 const reloader = ready => async () => { await cdp('Page.reload'); await sleep(300); if (!(await waitFor(ready))) throw new Error('page did not reload (FileLink missing?)'); };
 // Text of one part of a zip (.docx/.pptx) with the tags taken out, and the same file with that text replaced.
 const zipText = async (p, part) => (await (await JSZip.loadAsync(fs.readFileSync(p))).file(part).async('string')).replace(/<[^>]+>/g, '');
@@ -381,6 +384,58 @@ async function write() {
   await dialog(P('as.docx'));
   await check('Save as .docx: asks, links to the new file', `save('docx').then(ok => [ok, document.title])`, [true, `as.docx — ${W}`]);
 
+  // ---- a file with parts Write can't show: the first save over it asks ----
+  await ctrlS();
+  await waitFor(`document.title === 'as.docx — ${W}'`);
+  const lossyDocx = async () => { fs.copyFileSync(P('as.docx'), P('lossy.docx')); await zipReplace(P('lossy.docx'), DOC, '<w:sectPr', '<w:p><w:r><w:rPr><w:b/><w:rPrChange w:id="1" w:author="Ann" w:date="2026-03-04T05:06:00Z"><w:rPr/></w:rPrChange></w:rPr><w:t>bold text</w:t></w:r></w:p><w:sectPr'); };
+  await lossyDocx();
+  await dialog(P('lossy.docx'));
+  await check('lossy: opens linked, with the notice', `openDoc().then(r => [r.linked, /cannot show as changes/.test(${dlgMsg})])`, [true, true]);
+  await closeDialogs();
+  let lossyBytes = fs.readFileSync(P('lossy.docx'));
+  const askOnSave = async () => { await ctrlS(); await waitFor(`${dlgMsg} !== ''`); return ev(`[${dlgMsg}, ${dlgButtons}]`); };
+  await edit('five');
+  eq('lossy + Ctrl+S: asks first', await askOnSave(), [LOSSY, ['Cancel', 'Save as a new file', 'Save over it']]);
+  await dlgClick('Cancel');
+  await sleep(400);
+  eq('lossy + Cancel: the file is untouched', Buffer.compare(fs.readFileSync(P('lossy.docx')), lossyBytes), 0);
+  await check('lossy + Cancel: still unsaved', `document.title`, `lossy.docx • — ${W}`);
+  await sleep(900); // autosave
+  await reload();
+  await waitFor(`link.linked()`);
+  eq('lossy after a restart: still asks', (await askOnSave())[0], LOSSY);
+  await dialog(P('lossy-new.docx'));
+  await dlgClick('Save as a new file');
+  await waitFor(`document.title === 'lossy-new.docx — ${W}'`);
+  eq('Save as a new file: asked where, the lossy file is untouched', [fs.existsSync(P('lossy-new.docx')), Buffer.compare(fs.readFileSync(P('lossy.docx')), lossyBytes)], [true, 0]);
+  await edit('six');
+  await ctrlS();
+  await waitFor(`document.title === 'lossy-new.docx — ${W}'`);
+  await check('the new file: saved in place without asking', `[${dlgMsg}, document.title]`, ['', `lossy-new.docx — ${W}`]);
+  await dialog(P('lossy.docx'));
+  await ev(`openDoc()`); await closeDialogs();
+  await edit('seven');
+  await askOnSave();
+  await dlgClick('Save over it');
+  await waitFor(`document.title === 'lossy.docx — ${W}'`);
+  eq('Save over it: written in place', (await zipText(P('lossy.docx'), DOC)).includes('seven'), true);
+  await edit('eight');
+  await ctrlS();
+  await waitFor(`document.title === 'lossy.docx — ${W}'`);
+  await check('Save over it: not asked again', dlgMsg, '');
+  await lossyDocx(); lossyBytes = fs.readFileSync(P('lossy.docx'));
+  await focusWin();
+  await waitFor(`${barText} !== ''`);
+  await barClick('Reload');
+  await waitFor(`${dlgMsg} !== ''`);
+  await closeDialogs();
+  await waitFor(`link.linked() && ${barText} === ''`);
+  await edit('nine');
+  eq('Reload of a lossy file: asks again', (await askOnSave())[0], LOSSY);
+  await dlgClick('Cancel');
+  await sleep(400);
+  eq('Reload of a lossy file + Cancel: untouched', Buffer.compare(fs.readFileSync(P('lossy.docx')), lossyBytes), 0);
+
   // ---- New document clears the link ----
   await confirmNew('newDoc');
   await check('New: unlinked', `[link.linked(), localStorage.getItem('desk.write.link')]`, [false, null]);
@@ -477,10 +532,34 @@ async function show() {
   await sleep(500);
   eq('bad reload + Ctrl+S: the other version is intact', fs.readFileSync(P('d.show.json'), 'utf8'), '{"slides":5}');
 
+  // ---- a .pptx with parts Show could not open: the first save over it asks ----
+  await dialog(P('s.pptx'));
+  await ev(`window.__op = openPptx; openPptx = async (...a) => { const d = await __op(...a); d.skipped.push('a part'); return d; }; 0`);
+  try { await ev(`openDeck()`); } finally { await ev(`openPptx = __op; 0`); }
+  await check('lossy: the notice', `/could not be opened/.test(${dlgMsg})`, true);
+  await closeDialogs();
+  const sp = fs.readFileSync(P('s.pptx'));
+  await edit('lossy');
+  await ctrlS();
+  await waitFor(`${dlgMsg} !== ''`);
+  await check('lossy + Ctrl+S: asks first', `[${dlgMsg}, ${dlgButtons}]`, [LOSSY, ['Cancel', 'Save as a new file', 'Save over it']]);
+  await dlgClick('Cancel');
+  await sleep(400);
+  eq('lossy + Cancel: the file is untouched', Buffer.compare(fs.readFileSync(P('s.pptx')), sp), 0);
+  await ctrlS();
+  await waitFor(`${dlgMsg} !== ''`);
+  await dlgClick('Save over it');
+  await waitFor(`document.title === 's.pptx — ${SH}'`);
+  eq('Save over it: written in place', (await zipText(P('s.pptx'), SLIDE)).includes('lossy'), true);
+  await edit('again');
+  await ctrlS();
+  await waitFor(`document.title === 's.pptx — ${SH}'`);
+  await check('Save over it: not asked again', dlgMsg, '');
+
   // ---- New presentation clears the link ----
   await confirmNew('newDeck');
   await check('New: unlinked', `[link.linked(), localStorage.getItem('desk.show.link')]`, [false, null]);
-  await check('New: undo past it keeps the link cleared', `(restore(undoStack, redoStack), [link.linked(), ${title0}])`, [false, 'clean']);
+  await check('New: undo past it keeps the link cleared', `(restore(undoStack, redoStack), [link.linked(), ${title0}])`, [false, 'again']);
 
   await sleep(800);
   await reload();

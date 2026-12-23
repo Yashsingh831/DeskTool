@@ -1118,6 +1118,7 @@ async function openBytes(fileName, buffer) {
       // The file's style: Desk's edition of its family; an unknown style opens in APA and is written back as it was.
       const c = tc.cite, id = c && Cite.styleFromWord(c.word.selected, c.word.name);
       load({ name, html: tc.mark(cleanHtml(r.value)), sources: c?.sources, citeStyle: id || 'apa', wordStyle: c && !id ? c.word : null });
+      if (c?.dropped || tc.other) link.lossy(); // saving over the file would drop what was left out
       if (c?.dropped) say('Sources', `A document can have up to ${Cite.MAX_SOURCES.toLocaleString('en')} sources: ${c.dropped} more were left out.`);
       if (tc.other) say('Open', 'This file has tracked changes Write cannot show as changes, such as formatting changes, moved text, or added or removed paragraph breaks and table rows. They appear without change marks, and saving does not keep them as tracked changes.');
       return true;

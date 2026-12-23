@@ -1172,14 +1172,14 @@ async function openDeckBytes(fileName, buffer) {
     let d;
     if (/\.pptx$/i.test(f.name)) {
       d = await openPptx(f.buffer, baseName(f.name));
-      if (d.skipped.length) say('Open', 'Some parts of this file could not be opened:\n' + d.skipped.map(x => '• ' + x).join('\n'));
+      if (d.skipped.length) { link.lossy(); say('Open', 'Some parts of this file could not be opened:\n' + d.skipped.map(x => '• ' + x).join('\n')); }
       delete d.skipped;
     }
     else {
       d = deckFromJson(new TextDecoder().decode(f.buffer));
       d.name = baseName(f.name);
       const left = await mediaIn(d);
-      if (left.length) say('Open', 'Left out, larger than 200 MB: ' + left.join(', '));
+      if (left.length) { link.lossy(); say('Open', 'Left out, larger than 200 MB: ' + left.join(', ')); }
     }
     if (!Object.hasOwn(THEMES, d.theme)) d.theme = 'office';
     snapshot(WHOLE + freeze()); deck = d; docname.value = deck.name; current = 0; selId = null; changed();

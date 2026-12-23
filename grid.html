@@ -1239,7 +1239,7 @@ async function openBuffer(name, buffer) {
     if (/\.json$/i.test(f.name)) {
       const nb = JSON.parse(new TextDecoder().decode(f.buffer)); if (!Array.isArray(nb.sheets)) throw new Error('This is not a Grid file.'); sheets = nb.sheets.map(s => ({ ...blankSheet(String(s.name || 'Sheet')), ...s, charts: Array.isArray(s.charts) ? s.charts : [] }));
       extra = { ...vbaOf(nb), ...Macros.validateBook(nb.macros ?? []) };
-      if (nb.vba != null && !extra.vba) say('Open', 'The macros from Excel in this file could not be read and were left out.');
+      if (nb.vba != null && !extra.vba) { link.lossy(); say('Open', 'The macros from Excel in this file could not be read and were left out.'); }
     }
     else if (/\.csv$/i.test(f.name)) {
       const s = blankSheet(baseName(f.name).slice(0, 31));
@@ -1270,21 +1270,21 @@ async function openBuffer(name, buffer) {
         (ws['!cols'] || []).forEach((col, i) => { if (col && i < COLS && (col.wpx || col.wch)) s.colW[i + 1] = Math.round(col.wpx || col.wch * 7.5); });
         return s;
       });
-      if (skipped) say('Open', `Part of this workbook is outside Grid's ${colName(COLS)}${ROWS} area and was not loaded.`);
+      if (skipped) { link.lossy(); say('Open', `Part of this workbook is outside Grid's ${colName(COLS)}${ROWS} area and was not loaded.`); }
       if (/\.xls[xm]$/i.test(f.name)) {
         // Charts are extra: if reading them fails, the cells still open.
         const o = chartOrigin();
         let r = { bySheet: [], skipped: [] };
         try { await loadScript(JSZIPLIB); r = await XlsxCharts.read(new Uint8Array(f.buffer), { colW: (i, c) => sheets[i]?.colW[c] || DEFW, rowH: o.rowH, cols: COLS, rows: ROWS }); }
-        catch { say('Open', 'The charts in this file could not be read. The cells were opened without them.'); }
+        catch { link.lossy(); say('Open', 'The charts in this file could not be read. The cells were opened without them.'); }
         r.bySheet.forEach((cs, i) => { if (sheets[i]) sheets[i].charts = cs.map(ch => ({ ...ch, x: ch.x + o.x0, y: ch.y + o.y0 })); });
         const n = r.skipped.length;
-        if (n) say('Open', `${n} chart${n > 1 ? 's were' : ' was'} not opened: ${[...new Set(r.skipped)].join('; ')}.`);
+        if (n) { link.lossy(); say('Open', `${n} chart${n > 1 ? 's were' : ' was'} not opened: ${[...new Set(r.skipped)].join('; ')}.`); }
         try { extra = await macroPartsOf(new Uint8Array(f.buffer), wb); }
-        catch { say('Open', 'The macros in this file could not be read. The cells were opened without them.'); }
+        catch { link.lossy(); say('Open', 'The macros in this file could not be read. The cells were opened without them.'); }
       }
     }
-    if (extra.dropped) say('Macros', `${extra.dropped} macro(s) in this file could not be read and were left out.`);
+    if (extra.dropped) { link.lossy(); say('Macros', `${extra.dropped} macro(s) in this file could not be read and were left out.`); }
     noRec('Opening a file'); snapshot(true);
     book = { ...blankBook(), name: baseName(f.name), sheets, macros: extra.macros, ...(extra.vba ? Object.fromEntries(['codeNames', ...VBA_KEYS].map(k => [k, extra[k]])) : {}) }; // plain books stay as before
     link.unlink(); // a file opened any other way than File › Open is not linked; Open links it again after this
