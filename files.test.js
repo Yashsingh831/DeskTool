@@ -98,6 +98,34 @@ const tmpLeft = () => fs.readdirSync(dir).filter(n => n.includes('.desk-tmp-'));
   fs.writeFileSync(p('bad.json'), '{not json');
   assert.deepStrictEqual(new F.Recent(p('bad.json')).list(), []);
 
+  // Recent: malformed entries are dropped, not fatal
+  fs.writeFileSync(p('mal.json'), JSON.stringify([{ key: 'k', path: 5, app: 'grid' }, { key: 'k2', path: p('ok.xlsx'), app: 'grid' }, null, { key: 3, path: 'x', app: 'grid' }, { key: 'k4', path: 'y' }]));
+  const mal = new F.Recent(p('mal.json'));
+  assert.deepStrictEqual(mal.list().map(e => e.key), ['k2']);
+  assert.ok(mal.add(p('new.xlsx'), 'grid'));
+  // Recent is written atomically: valid JSON, no temp file left
+  assert.strictEqual(JSON.parse(fs.readFileSync(p('mal.json'), 'utf8')).length, 2);
+
+  // saveAsPath: an appended extension must not land on an existing file the dialog never asked about
+  fs.writeFileSync(p('exists.xlsx'), 'x');
+  assert.strictEqual(await F.saveAsPath('grid', p('fresh'), 'xlsx'), p('fresh.xlsx'));
+  assert.strictEqual(await F.saveAsPath('grid', p('exists.xlsx'), 'xlsx'), p('exists.xlsx')); // the dialog asked about this one
+  await assert.rejects(F.saveAsPath('grid', p('exists'), 'xlsx'), /A file with that name already exists\./);
+  fs.writeFileSync(p('plan.json.grid.json'), 'x');
+  await assert.rejects(F.saveAsPath('grid', p('plan.json'), 'grid.json'), /already exists/);
+
+  // writeAtomic retries a rename briefly held by antivirus or the indexer
+  const realRename = fs.promises.rename;
+  let fails = 2;
+  fs.promises.rename = (...a) => fails-- > 0 ? Promise.reject(Object.assign(new Error('busy'), { code: 'EPERM' })) : realRename(...a);
+  await F.writeAtomic(p('retry.xlsx'), Buffer.from('ok'));
+  assert.strictEqual(fs.readFileSync(p('retry.xlsx'), 'utf8'), 'ok');
+  fs.promises.rename = () => Promise.reject(Object.assign(new Error('busy'), { code: 'EBUSY' }));
+  await assert.rejects(F.writeAtomic(p('retry.xlsx'), Buffer.from('new')), { code: 'EBUSY' });
+  fs.promises.rename = realRename;
+  assert.strictEqual(fs.readFileSync(p('retry.xlsx'), 'utf8'), 'ok');
+  assert.deepStrictEqual(tmpLeft(), []);
+
   // saveLinked
   fs.writeFileSync(p('l.xlsx'), 'mine');
   const link = { path: p('l.xlsx'), stamp: await F.stamp(p('l.xlsx')) };

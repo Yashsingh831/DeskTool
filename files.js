@@ -29,6 +29,16 @@ async function stamp(p) {
   catch (e) { if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return null; throw e; }
 }
 
+// Windows antivirus or the indexer can hold a new file for a moment; retry for about 100 ms.
+async function renameRetry(from, to) {
+  for (let i = 0; ; i++) {
+    try { return await fsp.rename(from, to); } catch (e) {
+      if (i >= 4 || !['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) throw e;
+      await new Promise(r => setTimeout(r, 25));
+    }
+  }
+}
+
 // Writes a temp file in the same folder, then renames it over the target, so a crash never leaves half a file.
 async function writeAtomic(p, bytes) {
   const tmp = path.join(path.dirname(p), '.' + path.basename(p) + '.desk-tmp-' + crypto.randomBytes(6).toString('hex'));
@@ -36,7 +46,7 @@ async function writeAtomic(p, bytes) {
     // Rename would replace a read-only file on some systems; honour the read-only flag everywhere.
     if (await stamp(p)) await fsp.access(p, fs.constants.W_OK);
     await fsp.writeFile(tmp, bytes, { flag: 'wx' });
-    await fsp.rename(tmp, p);
+    await renameRetry(tmp, p);
   } catch (e) {
     await fsp.unlink(tmp).catch(() => {});
     throw e;
@@ -69,15 +79,28 @@ async function saveLinked(link, bytes) {
   return link.stamp;
 }
 
+// The dialog only asked about replacing the path the user chose; an extension added here must not hit an existing file.
+async function saveAsPath(app, p, ext) {
+  if (linkable(app, path.basename(p))?.ext === ext) return p;
+  p += '.' + ext;
+  if (await stamp(p) || fs.existsSync(p)) throw new Error('A file with that name already exists.');
+  return p;
+}
+
 const samePath = (a, b) => process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
 
 class Recent {
   constructor(file) {
     this.file = file;
-    try { const v = JSON.parse(fs.readFileSync(file, 'utf8')); this.items = Array.isArray(v) ? v.filter(e => e && e.key && e.path) : []; }
+    try { const v = JSON.parse(fs.readFileSync(file, 'utf8')); this.items = Array.isArray(v) ? v.filter(e => e && typeof e.key === 'string' && typeof e.path === 'string' && typeof e.app === 'string') : []; }
     catch { this.items = []; }
   }
-  save() { try { fs.writeFileSync(this.file, JSON.stringify(this.items)); } catch {} }
+  // Temp file then rename, so a crash mid-write never empties the list.
+  save() {
+    const tmp = this.file + '.desk-tmp-' + crypto.randomBytes(6).toString('hex');
+    try { fs.writeFileSync(tmp, JSON.stringify(this.items)); fs.renameSync(tmp, this.file); }
+    catch { try { fs.unlinkSync(tmp); } catch {} }
+  }
   // Re-adding a path keeps its key, so a link saved in an autosave still finds it.
   add(p, app) {
     const old = this.items.find(e => samePath(e.path, p));
@@ -170,7 +193,7 @@ function register({ openWindow }) {
         p = r.canceled || !r.filePath ? null : r.filePath;
       }
       if (!p) return null;
-      if (linkable(a, path.basename(p))?.ext !== ext) p += '.' + ext;
+      p = await saveAsPath(a, p, ext);
       await writeAtomic(p, bytes);
       const st = await stamp(p);
       if (id != null) { Object.assign(getLink(e, id), { path: p, stamp: st }); return done(id, getLink(e, id)); }
@@ -231,4 +254,4 @@ function register({ openWindow }) {
   if (process.env.DESK_TEST === '1') ipcMain.handle('files:testNextDialog', (_e, p) => { nextDialog = p == null ? null : String(p); return true; });
 }
 
-module.exports = { linkable, stamp, writeAtomic, copyName, findConflictCopy, saveLinked, Recent, register };
+module.exports = { linkable, stamp, writeAtomic, copyName, findConflictCopy, saveLinked, saveAsPath, Recent, register };
