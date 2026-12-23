@@ -82,6 +82,11 @@ const handDocx = async (p, text) => {
   z.file('word/document.xml', `<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="${W}"><w:body><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:body></w:document>`);
   fs.writeFileSync(p, await z.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }));
 };
+// A real drag of a file onto the middle of element #id (Chromium hands the preload the file's path).
+const drag = async (id, file) => {
+  const [x, y] = await ev(`(() => { const r = document.getElementById(${JSON.stringify(id)}).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
+  for (const type of ['dragEnter', 'dragOver', 'drop']) await cdp('Input.dispatchDragEvent', { type, x, y, data: { items: [], files: [file], dragOperationsMask: 1 } });
+};
 // An open dialog (unsaved work) is answered with its primary button.
 const answerOpen = async () => { if (await ev(`!!document.querySelector('dialog[open] .primary')`)) await ev(`document.querySelector('dialog[open] .primary').click(); 0`); };
 
@@ -501,6 +506,13 @@ async function write() {
   await check('drop .docx: linked', `[link.linked(), document.title]`, [true, `d.docx — ${W}`]);
   await dialog(P('w.docx'));
   await check('…back to w.docx', `openDoc().then(r => [r.linked, document.title])`, [true, `w.docx — ${W}`]);
+  // A real drag onto the page of a clean linked document: opens it without a false "not saved" prompt.
+  await drag('page', P('d.docx'));
+  await waitFor(`document.title === 'd.docx — ${W}' || ${dlgMsg} !== ''`);
+  await check('drag .docx onto a clean page: opens, no prompt, text unchanged by the drop', `[${dlgMsg}, document.title, link.linked(), link.isDirty()]`, ['', `d.docx — ${W}`, true, false]);
+  await closeDialogs();
+  await dialog(P('w.docx'));
+  await check('…back to w.docx', `openDoc().then(r => [r.linked, document.title])`, [true, `w.docx — ${W}`]);
 
   // ---- restart with unsaved work: still linked and unsaved ----
   await edit('four');
@@ -788,17 +800,13 @@ async function show() {
   await check('drop .pptx: linked', `[link.linked(), document.title, ${title0}.includes('again')]`, [true, `s.pptx — ${SH}`, true]);
 
   // ---- real drags (Chromium hands the preload the file's path): a picture goes on the slide, a .pptx opens ----
-  const drag = async file => {
-    const [x, y] = await ev(`(() => { const r = document.getElementById('editor').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
-    for (const type of ['dragEnter', 'dragOver', 'drop']) await cdp('Input.dispatchDragEvent', { type, x, y, data: { items: [], files: [file], dragOperationsMask: 1 } });
-  };
   fs.writeFileSync(P('pic.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64'));
   const pics = `S().els.filter(e => e.type === 'image').length`;
   const pics0 = await ev(pics);
-  await drag(P('pic.png'));
+  await drag('editor', P('pic.png'));
   await waitFor(`${pics} === ${pics0 + 1}`);
   await check('drag a picture onto the slide: inserted, nothing opened', `[${pics}, link.linked(), document.title]`, [pics0 + 1, true, `s.pptx • — ${SH}`]);
-  await drag(P('s.pptx'));
+  await drag('editor', P('s.pptx'));
   await waitFor(`${dlgMsg} !== ''`);
   await check('drag a .pptx onto the slide over unsaved work: asks', dlgMsg, 'Changes you have not saved to a file will be replaced.');
   await answerOpen();
@@ -856,4 +864,18 @@ async function home() {
   await waitFor(`document.title === 'openwith.xlsx — Desk Grid'`);
   await check('second start with a path: opens linked in the Grid window', `[document.title, link.linked(), S().cells.A1]`, ['openwith.xlsx — Desk Grid', true, 'opened with']);
   eq('…still one Grid window', (await pages()).filter(t => t.url.endsWith('grid.html')).length, 1);
+  // A file dropped on the home window opens in its app, and home steps aside as it does for Recent.
+  writeXlsx(P('ondrop.xlsx'), 'dropped on home');
+  require('child_process').spawn(exe, [path.join(__dirname, '..'), '--open=home', '--user-data-dir=' + process.env.DESK_PROFILE], { detached: true, stdio: 'ignore' }).unref();
+  let hOk = false;
+  for (let i = 0; i < 100 && !hOk; i++) { try { await connect('index'); hOk = true; } catch { await sleep(100); } }
+  if (!hOk) throw new Error('no home window');
+  await waitFor(`document.readyState === 'complete'`);
+  await drag('recentList', P('ondrop.xlsx'));
+  let homeClosed = false;
+  for (let i = 0; i < 100 && !homeClosed; i++) { homeClosed = !(await pages()).some(t => t.url.endsWith('index.html')); if (!homeClosed) await sleep(100); }
+  eq('drop on home: home closed', homeClosed, true);
+  ws = grid;
+  await waitFor(`document.title === 'ondrop.xlsx — Desk Grid'`);
+  await check('drop on home: Grid has it linked', `[document.title, link.linked(), S().cells.A1]`, ['ondrop.xlsx — Desk Grid', true, 'dropped on home']);
 }

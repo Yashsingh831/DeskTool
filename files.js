@@ -251,16 +251,19 @@ function register({ openWindow }) {
   // Recent, drop and "Open with" all end here; anything but an absolute path to an existing document is refused.
   async function openPathInApp(p) {
     const a = typeof p === 'string' && path.isAbsolute(p) ? appForPath(p) : null;
-    if (!a || !(await stamp(p).catch(() => null))) return { error: 'This file cannot be opened here.' };
+    let st = null;
+    try { st = a && await stamp(p); } catch (err) { return { error: message(err) }; }
+    if (!st) return { error: 'This file cannot be opened here.' };
     let win = BrowserWindow.getAllWindows().find(w => w.deskApp === a);
     const fresh = !win;
     if (fresh) win = openWindow(a);
+    else { if (win.isMinimized()) win.restore(); win.show(); win.focus(); }
     const send = async () => {
       try { win.webContents.send('file:incoming', await openResult(win.webContents, a, p)); }
       catch (err) { win.webContents.send('file:incoming', { error: message(err) }); }
     };
     if (fresh || win.webContents.isLoading()) win.webContents.once('did-finish-load', send);
-    else { if (win.isMinimized()) win.restore(); win.show(); win.focus(); await send(); }
+    else await send();
     return { ok: true };
   }
 
@@ -278,7 +281,12 @@ function register({ openWindow }) {
   ipcMain.handle('files:setTitle', (e, text) => { winOf(e)?.setTitle(String(text).slice(0, 300)); });
 
   // A file dropped on a window: the preload sends its path; anything that is not a document is ignored.
-  ipcMain.on('files:dropped', (_e, p) => { openPathInApp(p).catch(() => {}); });
+  ipcMain.on('files:dropped', async (e, p) => {
+    const from = winOf(e);
+    if (!from?.deskApp || e.senderFrame !== e.sender.mainFrame) return;
+    const r = await openPathInApp(p).catch(() => null);
+    if (r?.ok && from.deskApp === 'home' && !from.isDestroyed()) from.close(); // the launcher steps aside, as for Recent
+  });
 
   // Checks only (DESK_TEST=1): the path the next open or save dialog returns, and a drop without a real drag. Not there in normal runs.
   if (process.env.DESK_TEST === '1') {

@@ -49,10 +49,11 @@ function openWindow(name) {
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   // A second start focuses that app's window: two windows of one app would share one autosave and link record.
-  let openPathInApp; // set once files are registered
+  let openPathInApp, pending; // set once files are registered; a path from a second start before that
   app.on('second-instance', async (_e, argv) => {
     const p = pathFromArgs(argv);
-    if (p && openPathInApp && (await openPathInApp(p)).ok) return;
+    if (p && !openPathInApp) { pending = p; return; }
+    if (p && (await openPathInApp(p)).ok) return;
     const name = appFromArgs(argv), existing = BrowserWindow.getAllWindows().find(w => w.deskApp === name);
     if (!existing) return openWindow(name);
     if (existing.isMinimized()) existing.restore();
@@ -72,6 +73,7 @@ else {
     session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(['clipboard-read', 'clipboard-sanitized-write', 'fullscreen', 'speaker-selection'].includes(permission)));
     const p = pathFromArgs(process.argv);
     if (!(p && (await openPathInApp(p)).ok)) openWindow(appFromArgs(process.argv));
+    if (pending) openPathInApp(pending);
   });
   app.on('window-all-closed', () => app.quit());
 }
