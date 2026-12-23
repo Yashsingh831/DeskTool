@@ -144,6 +144,62 @@ const CHANGED = 'This file was changed on another device or app.', GONE = 'This 
   await waitFor(`document.title === 'g.grid.json — Desk Grid'`);
   eq('grid.json: saved in place', JSON.parse(fs.readFileSync(P('g.grid.json'), 'utf8')).sheets[0].cells.C1, 'json');
 
+  // ---- concurrent saves: Ctrl+S key repeat runs one save at a time; no false bar after our own save ----
+  await edit('C2', 'twice');
+  await check('two saves at once: one runs', `(async () => { const p = Promise.all([save(), save()]); window.dispatchEvent(new Event('focus')); const r = await p; await new Promise(q => setTimeout(q, 300)); return [r.filter(Boolean).length, ${barText}, document.title]; })()`, [1, '', 'g.grid.json — Desk Grid']);
+
+  // ---- a clean Reload whose load fails keeps the stale book from overwriting the other version ----
+  fs.writeFileSync(P('g.grid.json'), '{"sheets":5}');
+  await focusWin();
+  await waitFor(`${barText} !== ''`);
+  await barClick('Reload');
+  await waitFor(`${dlgMsg} !== ''`);
+  await check('bad reload: the error is shown', dlgMsg, 'Could not open the file: This is not a Grid file.');
+  await closeDialogs();
+  await check('bad reload: bar still up', barText, CHANGED);
+  await ctrlS();
+  await sleep(500);
+  eq('bad reload + Ctrl+S: the other version is intact', fs.readFileSync(P('g.grid.json'), 'utf8'), '{"sheets":5}');
+  await check('bad reload + Ctrl+S: bar, still unsaved state kept', barText, CHANGED);
+
+  // ---- an unlinked open forgets the last link's format ----
+  await dialog(P('c.csv'));
+  await check('csv after a Grid file: unlinked', `openBook().then(r => r.linked)`, false);
+  await dialog(P('c2'));
+  await ctrlS();
+  await waitFor(`document.title === 'c2.xlsx — Desk Grid'`);
+  eq('csv after a Grid file: Save asks for .xlsx', [fs.existsSync(P('c2.xlsx')), fs.existsSync(P('c2.grid.json'))], [true, false]);
+
+  // ---- a linked .xlsx whose book has macros from Excel: Ctrl+S asks first ----
+  const ASK = "This workbook has macros from Excel. An .xlsx file can't keep them. Save as .xlsm instead?";
+  await ev(`book.vba = 'AAAA'; 0`);
+  await edit('D2', 'vba');
+  await ev(`wrap.focus(); 0`); await press('s', 2);
+  await waitFor(`${dlgMsg} !== ''`);
+  await check('vba in a linked .xlsx: the .xlsm prompt', dlgMsg, ASK);
+  const c2Before = fs.readFileSync(P('c2.xlsx'));
+  await dialog(P('sentinel2.xlsx'));
+  await ev(`[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent === 'Save as .xlsx without macros').click(); 0`);
+  await waitFor(`document.title === 'c2.xlsx — Desk Grid'`);
+  eq('…without macros: saved in place, no dialog', [Buffer.compare(fs.readFileSync(P('c2.xlsx')), c2Before) !== 0, fs.existsSync(P('sentinel2.xlsx'))], [true, false]);
+  await ev(`wrap.focus(); 0`); await press('s', 2);
+  await waitFor(`${dlgMsg} !== ''`);
+  await dialog(P('c2m'));
+  await ev(`document.querySelector('dialog[open] .primary').click(); 0`);
+  await waitFor(`document.title === 'c2m.xlsm — Desk Grid'`);
+  eq('…Save as .xlsm: asked where, wrote an .xlsm', fs.existsSync(P('c2m.xlsm')), true);
+  await ev(`delete book.vba; 0`);
+
+  // ---- New forgets the last link's format ----
+  await dialog(P('g2.grid.json'));
+  await ev(`save('json')`);
+  await ev(`window.__new = newBook(); 0`);
+  await waitFor(`!!document.querySelector('dialog[open] .primary')`);
+  await ev(`document.querySelector('dialog[open] .primary').click(); 0`);
+  await ev(`__new`);
+  await dialog(P('nb'));
+  await check('New after a Grid file: Save asks for .xlsx', `save().then(ok => [ok, document.title])`, [true, 'nb.xlsx — Desk Grid']);
+
   // ---- conflict copy notice ----
   writeXlsx(P('r.xlsx'), 'r');
   writeXlsx(P(`r-${os.hostname()}.xlsx`), 'other');

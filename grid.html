@@ -1111,7 +1111,8 @@ const XLSXFMT = f => { if (!f?.n) return f?.dec != null ? (f.dec ? '0.' + '0'.re
 // Save (no kind) writes to the linked file, or asks where: .xlsm when the book has macros from Excel, else .xlsx.
 // Save as .xlsx/.xlsm/Grid file asks where and links to the new file; .csv and PDF stay unlinked exports.
 async function save(kind) {
-  if (!kind) return link.save({});
+  const inPlace = !kind;
+  if (inPlace) { if (!(book.vba && link.ext() === 'xlsx')) return link.save({}); kind = 'xlsx'; } // a linked .xlsx would drop the macros: ask first
   const name = docname.value || 'Book';
   if (kind === 'pdf') return printSheet();
   if (kind === 'csv') {
@@ -1124,7 +1125,7 @@ async function save(kind) {
     if (!r) return;
     if (!r.other) kind = 'xlsm';
   }
-  return link.save({ as: true, ext: kind === 'json' ? 'grid.json' : kind });
+  return link.save(inPlace && kind === 'xlsx' ? {} : { as: true, ext: kind === 'json' ? 'grid.json' : kind });
 }
 // The bytes of a linked or saved file: the Grid file is the book's JSON, .xlsx/.xlsm come from xlsxBytes.
 async function fileBytes(ext) {
@@ -1289,7 +1290,7 @@ async function openBuffer(name, buffer) {
     link.unlink(); // a file opened any other way than File › Open is not linked; Open links it again after this
     docname.value = book.name; selChart = null; useSheet(0); changed();
     return true;
-  } catch (err) { say('Open', 'Could not open the file: ' + err.message); }
+  } catch (err) { say('Open', 'Could not open the file: ' + err.message); return false; }
 }
 async function newBook() {
   finishAway();

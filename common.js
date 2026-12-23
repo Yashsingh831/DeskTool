@@ -197,6 +197,7 @@ function FileLink({ app, key, docname, load, bytes, defaultExt, accept }) {
   const statusEl = document.getElementById('saved');
   let id = null, name = '', ext = '', rkey = null, stamp = null;
   let unsaved = false, edits = 0, loading = false, keepMine = false, state = 'same', shown = '';
+  let busy = false, ops = 0; // one save, open or reload at a time; ops lets a focus check see it went stale
   const bar = Object.assign(document.createElement('div'), { className: 'filebar', hidden: true });
   bar.setAttribute('role', 'status');
   document.getElementById('ribbon').after(bar);
@@ -215,20 +216,25 @@ function FileLink({ app, key, docname, load, bytes, defaultExt, accept }) {
   function showBar(s) {
     state = s;
     if (s === 'same') { bar.hidden = true; return; }
-    const btns = s === 'gone' ? [['Save as', () => write({})]] : [['Reload', reload], ['Keep mine', () => { keepMine = true; showBar('same'); }]];
+    const btns = s === 'gone' ? [['Save as', () => saveNow({})]] : [['Reload', reloadNow], ['Keep mine', () => { keepMine = true; showBar('same'); }]];
     bar.replaceChildren(Object.assign(document.createElement('span'), { textContent: s === 'gone' ? 'This file was moved or deleted.' : 'This file was changed on another device or app.' }),
-      ...btns.map(([label, fn]) => Object.assign(document.createElement('button'), { type: 'button', textContent: label, onclick: fn })));
+      ...btns.map(([label, fn]) => Object.assign(document.createElement('button'), { type: 'button', textContent: label, onclick: fn, disabled: busy })));
     bar.hidden = false;
   }
   function linkTo(r, e, k) { id = r.id; name = r.name; ext = e; rkey = k; stamp = { size: r.size, mtimeMs: r.mtimeMs }; }
   function settled() { unsaved = false; keepMine = false; showBar('same'); persist(); title(); }
-  function unlink() { id = rkey = null; keepMine = false; showBar('same'); persist(); title(); }
+  function unlink() { id = rkey = null; ext = ''; keepMine = false; showBar('same'); persist(); title(); }
+  const exclusive = fn => async (...a) => {
+    if (busy) return false;
+    busy = true; ops++; bar.querySelectorAll('button').forEach(b => (b.disabled = true));
+    try { return await fn(...a); } finally { busy = false; ops++; bar.querySelectorAll('button').forEach(b => (b.disabled = false)); }
+  };
   async function loadQuiet(n, buffer) { loading = true; try { return await load(n, buffer); } finally { loading = false; } }
 
   // An opened file (dialog, home page recent list or browser picker): load it, then link it when its format allows.
   async function adopt(r) {
     if (!(await loadQuiet(r.name, r.buffer))) return null;
-    if (r.id) linkTo(r, r.ext, r.key); else id = rkey = null;
+    if (r.id) linkTo(r, r.ext, r.key); else { id = rkey = null; ext = ''; }
     settled();
     if (r.conflictCopy) say('Open', `Another version of this file was kept next to it: ${r.conflictCopy}.`);
     return { name: r.name, buffer: r.buffer, linked: !!r.id };
@@ -260,30 +266,31 @@ function FileLink({ app, key, docname, load, bytes, defaultExt, accept }) {
     return true;
   }
 
-  // Reload: unsaved work goes to "(my copy)" first. That save links this document to the copy, so the
-  // original gets a fresh link through its recent key before it is read again.
+  // Reload: unsaved work goes to "(my copy)" first (that save links this document to the copy). The original
+  // is read through a fresh link from its recent key, so the current link keeps its old stamp until the load
+  // succeeds: if it fails, a Save still sees the file as changed and never writes over it.
   async function reload() {
-    const origKey = rkey;
-    let lid = id;
-    if (unsaved) {
-      if (!(await write({ copy: true }))) return;
-      const rl = await files.relink(origKey, 0, 0);
-      if (!rl || rl.error) return say('Reload', `Could not reload the file: ${rl?.error || 'it is no longer in the recent list.'} Your changes are in ${name}.`);
-      lid = rl.id;
-    }
-    const r = await files.reload(lid);
-    if (r?.conflict === 'gone' && lid === id) return showBar('gone');
-    if (!r || r.error || r.conflict) return say('Reload', `Could not reload the file: ${r?.error || 'This file was moved or deleted.'}${lid !== id ? ` Your changes are in ${name}.` : ''}`);
-    if (!(await loadQuiet(r.name, r.buffer))) return;
-    linkTo({ ...r, id: lid }, r.ext, origKey);
+    const origKey = rkey, copied = unsaved;
+    if (copied && !(await write({ copy: true }))) return;
+    const kept = copied ? ` Your changes are in ${name}.` : '';
+    const rl = await files.relink(origKey, 0, 0);
+    if (!rl || rl.error) return say('Reload', `Could not reload the file: ${rl?.error || 'it is no longer in the recent list.'}${kept}`);
+    const r = await files.reload(rl.id);
+    if (r?.conflict === 'gone' && !copied) return showBar('gone');
+    if (!r || r.error || r.conflict) return say('Reload', `Could not reload the file: ${r?.error || 'This file was moved or deleted.'}${kept}`);
+    if (!(await loadQuiet(r.name, r.buffer))) return; // load said why; the bar and the old stamp stay
+    linkTo({ ...r, id: rl.id }, r.ext, origKey);
     settled();
   }
+  // A cancelled browser picker never settles, so the browser's open stays outside the guard.
+  const saveNow = exclusive(write), reloadNow = exclusive(reload), openNow = files ? exclusive(open) : open, adoptNow = exclusive(adopt);
 
   if (files) {
-    files.onIncoming(f => { if (f.error) say('Open', f.error); else adopt(f); });
+    files.onIncoming(f => { if (f.error) say('Open', f.error); else adoptNow(f); });
     addEventListener('focus', async () => {
-      if (!id || loading) return;
-      const s = await files.check(id);
+      if (!id || busy) return;
+      const was = id, at = ops, s = await files.check(id);
+      if (busy || id !== was || ops !== at) return; // a save, open or reload ran meanwhile: the answer is stale
       if (s === 'gone' || (s === 'changed' && !keepMine)) showBar(s);
     });
     let saved = null;
@@ -300,8 +307,9 @@ function FileLink({ app, key, docname, load, bytes, defaultExt, accept }) {
   title();
 
   return {
-    open, unlink,
-    save: ({ as = false, ext: e } = {}) => write({ as, ext: e }),
+    open: openNow, unlink,
+    save: ({ as = false, ext: e } = {}) => saveNow({ as, ext: e }),
+    ext: () => ext,
     dirty() { if (loading) return; edits++; if (!unsaved) { unsaved = true; persist(); } title(); },
     linked: () => !!id,
     isDirty: () => unsaved,
