@@ -46,7 +46,13 @@ function openWindow(name) {
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  app.on('second-instance', (_e, argv) => openWindow(appFromArgs(argv)));
+  // A second start focuses that app's window: two windows of one app would share one autosave and link record.
+  app.on('second-instance', (_e, argv) => {
+    const name = appFromArgs(argv), existing = BrowserWindow.getAllWindows().find(w => w.deskApp === name);
+    if (!existing) return openWindow(name);
+    if (existing.isMinimized()) existing.restore();
+    existing.show(); existing.focus();
+  });
   app.whenReady().then(() => {
     require('./ai').register();
     require('./files').register({ openWindow });

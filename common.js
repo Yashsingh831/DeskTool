@@ -193,7 +193,9 @@ const confirmBox = async (title, message, ok = 'OK') => !!(await ask(title, [], 
    defaultExt (a string or a function) is the format a first Save asks for; accept is the browser picker's list;
    onSave, if given, is the app's own Save (with its prompts), which the moved-or-deleted bar's Save as runs.
    load calls lossy() when the file had parts it could not keep: the first save over that file asks first.
-   The link is kept under <key>.link, never inside the document, so undo and the autosave never carry it. */
+   The link is kept under <key>.link, never inside the document, so undo and the autosave never carry it.
+   The app calls autosaved(ok) right after each autosave of KEY: the record is written only then, so it always
+   describes the autosaved document; it is removed at once when the document stops being the linked file's. */
 function FileLink({ app, key, docname, load, bytes, defaultExt, accept, onSave }) {
   const files = window.deskFiles, LK = key + '.link', appTitle = 'Desk ' + app[0].toUpperCase() + app.slice(1);
   const statusEl = document.getElementById('saved');
@@ -201,6 +203,8 @@ function FileLink({ app, key, docname, load, bytes, defaultExt, accept, onSave }
   let unsaved = false, edits = 0, loading = false, keepMine = false, state = 'same', shown = '';
   let lossy = false, loadLossy = false; // the linked file has parts the document lacks; what the running load reported
   let busy = false, ops = 0; // one save, open or reload at a time; ops lets a focus check see it went stale
+  let ident = 0; // bumped when the document stops being the one linked (open, reload, unlink): a save in flight drops its result
+  let autoGen = 0, held = null; // edits at the last good autosave (-1: unknown); a record kept through a failed startup relink
   const bar = Object.assign(document.createElement('div'), { className: 'filebar', hidden: true });
   bar.setAttribute('role', 'status');
   document.getElementById('ribbon').after(bar);
@@ -210,11 +214,15 @@ function FileLink({ app, key, docname, load, bytes, defaultExt, accept, onSave }
     if (t === shown) return;
     shown = t; document.title = t; files?.setTitle(t);
   }
-  function persist() {
-    try {
-      if (id && rkey) localStorage.setItem(LK, JSON.stringify({ key: rkey, size: stamp.size, mtimeMs: stamp.mtimeMs, dirty: unsaved, lossy }));
-      else localStorage.removeItem(LK);
-    } catch {} // a full localStorage only loses the link, never the document
+  function writeRecord() {
+    try { localStorage.setItem(LK, JSON.stringify({ key: rkey, size: stamp.size, mtimeMs: stamp.mtimeMs, dirty: unsaved, lossy })); }
+    catch { dropRecord(); } // a full localStorage only loses the link, never the document
+  }
+  function dropRecord() { autoGen = -1; held = null; try { localStorage.removeItem(LK); } catch {} }
+  function autosaved(ok) {
+    if (!ok) return dropRecord();
+    autoGen = edits;
+    if (id && rkey) writeRecord(); else if (!held) dropRecord();
   }
   function showBar(s) {
     state = s;
@@ -225,8 +233,8 @@ function FileLink({ app, key, docname, load, bytes, defaultExt, accept, onSave }
     bar.hidden = false;
   }
   function linkTo(r, e, k) { id = r.id; name = r.name; ext = e; rkey = k; stamp = { size: r.size, mtimeMs: r.mtimeMs }; }
-  function settled() { unsaved = false; keepMine = false; showBar('same'); persist(); title(); }
-  function unlink() { id = rkey = null; ext = ''; keepMine = false; lossy = false; showBar('same'); persist(); title(); }
+  function settled() { ident++; unsaved = false; keepMine = false; showBar('same'); dropRecord(); title(); }
+  function unlink() { ident++; id = rkey = null; ext = ''; keepMine = false; lossy = false; showBar('same'); dropRecord(); title(); }
   const exclusive = fn => async (...a) => {
     if (busy) return false;
     busy = true; ops++; bar.querySelectorAll('button').forEach(b => (b.disabled = true));
@@ -253,10 +261,11 @@ function FileLink({ app, key, docname, load, bytes, defaultExt, accept, onSave }
 
   // Save in place; Save as, a first save or a gone file ask where; Keep mine (or copy) writes "<name> (my copy)".
   async function write({ as = false, ext: want, copy = false }) {
-    let dialog = as || !id || state === 'gone';
+    const lid = id, idn = ident, stale = () => ident !== idn; // New, undo past an Open or a Reload while this waits
+    let dialog = as || !lid || state === 'gone';
     if (!dialog && lossy && !copy && !keepMine) { // a save over the file would remove what Desk could not open
       const a = await ask('Save', [], { message: "This file has parts Desk couldn't open. Saving over it will remove them.", ok: 'Save over it', other: 'Save as a new file' });
-      if (!a) return false;
+      if (!a || stale()) return false;
       if (a.other) dialog = true;
     }
     const e = dialog ? want || ext || (typeof defaultExt === 'function' ? defaultExt() : defaultExt) : ext;
@@ -264,13 +273,15 @@ function FileLink({ app, key, docname, load, bytes, defaultExt, accept, onSave }
     const gen = edits; // an edit made while the bytes are built is not in the file
     let data;
     try { data = await bytes(e); } catch (err) { say('Save', 'Could not save the file: ' + err.message); return false; }
+    if (stale()) return false;
     if (!files) { download(base + '.' + e, new Blob([data])); if (statusEl) statusEl.textContent = 'Saved to Downloads'; return true; }
-    const r = await files.save({ id, name: base, ext: e, buffer: data, as: dialog, copy: !dialog && (copy || keepMine) });
-    if (!r) return false;
+    const r = await files.save({ id: lid, name: base, ext: e, buffer: data, as: dialog, copy: !dialog && (copy || keepMine) });
+    if (!r || stale()) return false;
     if (r.error) { say('Save', 'Could not save the file: ' + r.error); return false; }
     if (r.conflict) { showBar(r.conflict); return false; }
     linkTo(r, e, r.key);
-    unsaved = edits !== gen; keepMine = false; lossy = false; showBar('same'); persist(); title();
+    unsaved = edits !== gen; keepMine = false; lossy = false; showBar('same'); title();
+    if (autoGen === gen) writeRecord(); else dropRecord(); // the record may name this file only once the autosave holds what it has
     if (statusEl) statusEl.textContent = 'Saved to ' + r.name;
     return true;
   }
@@ -296,7 +307,11 @@ function FileLink({ app, key, docname, load, bytes, defaultExt, accept, onSave }
   const saveNow = exclusive(write), reloadNow = exclusive(reload), openNow = files ? exclusive(open) : open, adoptNow = exclusive(adopt);
 
   if (files) {
-    files.onIncoming(f => { if (f.error) say('Open', f.error); else adoptNow(f); });
+    files.onIncoming(async f => {
+      if (f.error) return say('Open', f.error);
+      if (unsaved && !(await confirmBox('Open', 'Changes you have not saved to a file will be replaced.', 'Open'))) return;
+      adoptNow(f);
+    });
     addEventListener('focus', async () => {
       if (!id || busy) return;
       const was = id, at = ops, s = await files.check(id);
@@ -307,10 +322,11 @@ function FileLink({ app, key, docname, load, bytes, defaultExt, accept, onSave }
     try { saved = JSON.parse(localStorage.getItem(LK)); } catch {}
     if (saved?.key) files.relink(saved.key, saved.size, saved.mtimeMs).then(r => {
       if (id) return; // a file was opened meanwhile
-      if (!r || r.error) return unlink(); // no longer in the recent list
+      if (!r) return unlink(); // no longer in the recent list
+      if (r.error) { held = saved; return; } // could not look now (busy, locked): keep the record for the next start
       linkTo({ ...r, size: saved.size, mtimeMs: saved.mtimeMs }, r.ext, saved.key);
       unsaved ||= !!saved.dirty; lossy = !!saved.lossy;
-      persist(); title();
+      title();
       if (r.state !== 'same') showBar(r.state);
     });
   }
@@ -320,7 +336,8 @@ function FileLink({ app, key, docname, load, bytes, defaultExt, accept, onSave }
     open: openNow, unlink,
     save: ({ as = false, ext: e } = {}) => saveNow({ as, ext: e }),
     ext: () => ext,
-    dirty() { if (loading) return; edits++; if (!unsaved) { unsaved = true; persist(); } title(); },
+    dirty() { if (loading) return; edits++; unsaved = true; title(); },
+    autosaved,
     linked: () => !!id,
     lossy() { if (loading) loadLossy = true; }, // from load: this file had parts the document could not keep
     isDirty: () => unsaved,

@@ -137,6 +137,7 @@ async function grid() {
   await waitFor(`S().cells.A1 === 'changed while closed'`);
   const kept = P('t (my copy) (my copy).xlsx');
   eq('restart Reload: unsaved work kept in a (my copy) first', fs.existsSync(kept) && cellOf(kept, 'B1'), 'unsaved work');
+  await sleep(800); // the link record comes back with the autosave of the reloaded book
   await check('restart Reload: disk version, linked to the original', `[S().cells.B1 ?? null, document.title, ${barText}, JSON.parse(localStorage.getItem('desk.grid.link')).dirty]`, [null, 't (my copy).xlsx — Desk Grid', '', false]);
 
   // ---- deleted file: bar on focus, Save goes to the dialog ----
@@ -284,6 +285,56 @@ async function grid() {
   await ev(`__new`);
   await check('New: unlinked', `[link.linked(), localStorage.getItem('desk.grid.link')]`, [false, null]);
 
+  // ---- R9: the link record is written only with a successful autosave of the same document ----
+  await edit('A1', 'X');
+  await sleep(800);
+  writeXlsx(P('b.xlsx'), 'B');
+  await ev(`window.__si = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { if (k === 'desk.grid') throw new Error('full'); return __si.call(this, k, v); }; 0`);
+  await dialog(P('b.xlsx'));
+  await ev(`openBook().then(() => 0)`);
+  await sleep(800); // the autosave of b fails
+  await ev(`Storage.prototype.setItem = __si; 0`);
+  await reload();
+  await check('failed autosave + restart: X shown, not linked to b.xlsx', `[S().cells.A1, link.linked(), localStorage.getItem('desk.grid.link')]`, ['X', false, null]);
+  await dialog(P('s.xlsx'));
+  await ctrlS();
+  await waitFor(`document.title === 's.xlsx — Desk Grid'`);
+  await sleep(800);
+  await edit('A9', 'late');
+  const [rec, hasLate] = await ev(`save().then(() => [JSON.parse(localStorage.getItem('desk.grid.link')), JSON.parse(localStorage.getItem('desk.grid')).sheets[0].cells.A9 === 'late'])`);
+  eq('save before the autosave: the record never gets ahead of the autosaved book', !rec || hasLate || rec.mtimeMs !== fs.statSync(P('s.xlsx')).mtimeMs, true);
+  await sleep(800);
+  await check('…and the autosave then writes it', `!!JSON.parse(localStorage.getItem('desk.grid.link'))`, true);
+
+  // ---- a save in progress when New runs: no dialog, the new book is not linked ----
+  await edit('A2', 'more');
+  const sBytes = fs.readFileSync(P('s.xlsx'));
+  await ev(`window.__fb = fileBytes; window.fileBytes = async e => { await new Promise(r => setTimeout(r, 700)); return __fb(e); }; 0`);
+  await dialog(P('sentinel3.xlsx'));
+  await ev(`window.__s = save(); 0`);
+  await confirmNew('newBook');
+  await check('save during New: dropped', `__s`, false);
+  await ev(`window.fileBytes = __fb; 0`);
+  await sleep(300);
+  eq('save during New: no dialog, s.xlsx untouched', [fs.existsSync(P('sentinel3.xlsx')), Buffer.compare(fs.readFileSync(P('s.xlsx')), sBytes)], [false, 0]);
+  await check('save during New: the new book is unlinked', `[link.linked(), document.title]`, [false, 'Book1 • — Desk Grid']);
+
+  // ---- a Recent click asks before replacing unsaved work ----
+  await edit('A1', 'dirty');
+  const recentKey = `deskFiles.recent().then(l => l.find(e => e.name === 's.xlsx').key)`;
+  await ev(`${recentKey}.then(k => deskFiles.openRecent(k)).then(() => 0)`);
+  await waitFor(`${dlgMsg} !== ''`);
+  await check('recent over unsaved work: asks', dlgMsg, 'Changes you have not saved to a file will be replaced.');
+  await ev(`[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent === 'Cancel').click(); 0`);
+  await sleep(300);
+  await check('…Cancel keeps the work', `[S().cells.A1, link.linked()]`, ['dirty', false]);
+  await ev(`${recentKey}.then(k => deskFiles.openRecent(k)).then(() => 0)`);
+  await waitFor(`${dlgMsg} !== ''`);
+  await ev(`document.querySelector('dialog[open] .primary').click(); 0`);
+  await waitFor(`document.title === 's.xlsx — Desk Grid'`);
+  await check('…Open opens it linked', `[S().cells.A1, link.linked()]`, ['X', true]);
+
+  await confirmNew('newBook');
   await sleep(800);
   await reload();
 }
@@ -392,6 +443,7 @@ async function write() {
   // ---- a file with parts Write can't show: the first save over it asks ----
   await ctrlS();
   await waitFor(`document.title === 'as.docx — ${W}'`);
+  await sleep(800); // one operation at a time: an Open during that save would be refused
   const lossyDocx = async () => { fs.copyFileSync(P('as.docx'), P('lossy.docx')); await zipReplace(P('lossy.docx'), DOC, '<w:sectPr', '<w:p><w:r><w:rPr><w:b/><w:rPrChange w:id="1" w:author="Ann" w:date="2026-03-04T05:06:00Z"><w:rPr/></w:rPrChange></w:rPr><w:t>bold text</w:t></w:r></w:p><w:sectPr'); };
   await lossyDocx();
   await dialog(P('lossy.docx'));
@@ -606,4 +658,8 @@ async function home() {
   ws = grid;
   await waitFor(`document.title === 't.xlsx — Desk Grid'`);
   await check('home: Grid has t.xlsx linked', `[link.linked(), document.title]`, [true, 't.xlsx — Desk Grid']);
+  // A second start of the same app focuses its window instead of opening another (they would share one autosave).
+  require('child_process').spawn(exe, [path.join(__dirname, '..'), '--open=grid', '--user-data-dir=' + process.env.DESK_PROFILE], { detached: true, stdio: 'ignore' }).unref();
+  await sleep(3000);
+  eq('second start: still one Grid window', (await (await fetch(`http://127.0.0.1:${PORT}/json`)).json()).filter(t => t.type === 'page' && t.url.endsWith('grid.html')).length, 1);
 }

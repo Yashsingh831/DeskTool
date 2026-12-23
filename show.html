@@ -256,8 +256,8 @@ function persist() {
   link.dirty();
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
-    try { localStorage.setItem(KEY, JSON.stringify(deck)); if (!link.linked() || link.isDirty()) $('saved').textContent = 'Saved on this computer'; } // keeps "Saved to <file>" after a save
-    catch { $('saved').textContent = 'Too large to autosave (pictures) — use File › Save'; }
+    try { localStorage.setItem(KEY, JSON.stringify(deck)); link.autosaved(true); if (!link.linked() || link.isDirty()) $('saved').textContent = 'Saved on this computer'; } // keeps "Saved to <file>" after a save
+    catch { link.autosaved(false); $('saved').textContent = 'Too large to autosave (pictures) — use File › Save'; }
   }, 500);
 }
 function changed() { renderAll(); persist(); }

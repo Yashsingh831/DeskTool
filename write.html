@@ -239,8 +239,8 @@ function autosave() {
   link?.dirty();
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
-    try { localStorage.setItem(KEY, JSON.stringify({ name: docname.value, html: templateHTML(page), header: hdr.innerHTML, footer: ftr.innerHTML, layout, sources: citeSources, citeStyle, wordStyle: citeWordKeep?.style === citeStyle ? citeWordKeep.word : null })); if (!link?.linked() || link.isDirty()) document.getElementById('saved').textContent = 'Saved on this computer'; } // keeps "Saved to <file>" after a save
-    catch { document.getElementById('saved').textContent = 'Too large to autosave — use File › Save'; }
+    try { localStorage.setItem(KEY, JSON.stringify({ name: docname.value, html: templateHTML(page), header: hdr.innerHTML, footer: ftr.innerHTML, layout, sources: citeSources, citeStyle, wordStyle: citeWordKeep?.style === citeStyle ? citeWordKeep.word : null })); link?.autosaved(true); if (!link?.linked() || link.isDirty()) document.getElementById('saved').textContent = 'Saved on this computer'; } // keeps "Saved to <file>" after a save
+    catch { link?.autosaved(false); document.getElementById('saved').textContent = 'Too large to autosave — use File › Save'; }
   }, 600);
 }
 

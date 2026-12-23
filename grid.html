@@ -318,8 +318,8 @@ function changed() {
   $('vbaBar').hidden = !book.vba;
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
-    try { localStorage.setItem(KEY, JSON.stringify(book)); if (!link.linked() || link.isDirty()) $('saved').textContent = 'Saved on this computer'; showVbaBar(false); } // keeps "Saved to <file>" after a save
-    catch { $('saved').textContent = 'Too large to autosave — use File › Save'; showVbaBar(true); }
+    try { localStorage.setItem(KEY, JSON.stringify(book)); link.autosaved(true); if (!link.linked() || link.isDirty()) $('saved').textContent = 'Saved on this computer'; showVbaBar(false); } // keeps "Saved to <file>" after a save
+    catch { link.autosaved(false); $('saved').textContent = 'Too large to autosave — use File › Save'; showVbaBar(true); }
   }, 500);
 }
 const VBA_BAR = 'This workbook contains macros from Excel. Desk keeps them when you save as .xlsm, but never runs them.';
