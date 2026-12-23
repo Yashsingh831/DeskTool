@@ -141,6 +141,15 @@ for (const st of ['apa', 'mla', 'chicago', 'ieee']) {
   assert.strictEqual(r.bib.entries.length, 1, st); // placeholder left out, uncited walker listed
 }
 assert.strictEqual(C.format('mla', [], []).bib.heading, 'Works Cited');
+// Never an empty part: author and year hidden leaves the pages, else the title, else the tag; a missing source keeps its pages.
+const cite1 = (st, srcs, c) => j(C.format(st, srcs, [c]).cites[0]);
+assert.strictEqual(cite1('apa', [walker], { tags: ['Wal17'], hide: 'ay', pages: '23' }), '(p. 23)');
+assert.strictEqual(cite1('apa', [walker], { tags: ['Wal17'], hide: 'ay' }), '(*Why We Sleep*)');
+assert.strictEqual(cite1('apa', [walker], { tags: ['Wal17'], hide: 'ayt' }), '(Wal17)');
+assert.strictEqual(cite1('apa', [walker], { tags: ['Nope1', 'Wal17'], hide: 'ay', pages: '23' }), '(Nope1, p. 23; *Why We Sleep*)');
+assert.strictEqual(cite1('mla', [walker], { tags: ['Wal17'], hide: 'a' }), '(*Why We Sleep*)');
+assert.strictEqual(cite1('chicago', [walker], { tags: ['Wal17'], hide: 'ay', pages: '5' }), '(5)');
+for (const st of ['apa', 'mla', 'chicago']) assert.ok(!/\(\)|; \)|\(; |; ;/.test(cite1(st, [walker, smith], { tags: ['Wal17', smith.tag, 'Nope1'], hide: 'ayt' })), st);
 assert.strictEqual(C.format('apa', [], []).bib.heading, 'References');
 
 // ---- every type, every stage-1 style ----

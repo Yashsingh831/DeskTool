@@ -576,7 +576,11 @@ function ownEdit(fn) {
 // Undoes (back) or redoes recorded mutations; each step swaps in the value it held, so the list replays either way.
 function replay(steps, back) {
   for (const s of back ? [...steps].reverse() : steps) {
-    if (s.add) { (back ? s.add : s.rem).forEach(n => n.remove()); (back ? s.rem : s.add).forEach(n => s.t.insertBefore(n, s.next)); }
+    if (s.add) {
+      const out = back ? s.add : s.rem, put = back ? s.rem : s.add;
+      if (s.t.closest?.(CITE + ',' + BIB) && (out.some(n => n.parentNode !== s.t) || (s.next && s.next.parentNode !== s.t))) continue; // a citation or bibliography rendered again since: ownHistory renders it after the replay
+      out.forEach(n => n.remove()); put.forEach(n => s.t.insertBefore(n, s.next));
+    }
     else if (s.a) { const v = s.t.getAttribute(s.a); s.v == null ? s.t.removeAttribute(s.a) : s.t.setAttribute(s.a, s.v); s.v = v; }
     else { const v = s.t.data; s.t.data = s.v; s.v = v; }
   }
@@ -592,6 +596,10 @@ function ownHistory(redo) {
   if (redo && e.native) document.execCommand('redo');
   replay(e.steps, !redo);
   if (!redo && e.native) document.execCommand('undo');
+  // Citations and the bibliography as the restored style and citations give them (a refresh since the step may have
+  // replaced nodes it holds); before the signature, so the step stays ours.
+  if (page.dataset.cstyle) citeStyle = page.dataset.cstyle;
+  refreshCitations(); updateState();
   e.sig = docSig(); (redo ? ownUndo : ownRedo).push(e);
   setCaret(redo ? e.after : e.sel); changed();
   return true;
@@ -632,7 +640,8 @@ function markDeleted(r, back) {
 function markInserted(r, text) {
   const d = inMark(r.startContainer, 'del');
   if (d) { const q = document.createRange(); q.setStart(d, 0); q.setEnd(r.startContainer, r.startOffset); q.toString() ? r.setStartAfter(d) : r.setStartBefore(d); r.collapse(true); }
-  (typeof text === 'string' ? text.split(/\r?\n/) : [text]).forEach((line, i) => {
+  (typeof text === 'string' ? text.split(/\r?\n/) : Array.isArray(text) ? text : [text]).forEach((line, i) => {
+    if (line.nodeType === 11 && !line.hasChildNodes()) line = ''; // an empty line of a pasted fragment
     if (i && !splitBlock(r)) { const br = document.createElement('br'); r.insertNode(br); r.setStartAfter(br); r.collapse(true); }
     if (!line) return;
     if (!mine(inMark(r.startContainer, 'ins'), 'INS')) {
@@ -644,8 +653,8 @@ function markInserted(r, text) {
       else { const ins = stamp(document.createElement('ins')); r.insertNode(ins); r.setStart(ins, 0); }
       r.collapse(true);
     }
-    const t = typeof line === 'string' ? document.createTextNode(line) : line, ins = (r.insertNode(t), t.parentNode.closest('ins'));
-    r.setStartAfter(t); r.collapse(true); stamp(ins); ins.normalize();
+    const t = typeof line === 'string' ? document.createTextNode(line) : line, last = t.nodeType === 11 ? t.lastChild : t, ins = (r.insertNode(t), last.parentNode.closest('ins'));
+    r.setStartAfter(last); r.collapse(true); stamp(ins); ins.normalize();
   });
   return putCaret(r);
 }
@@ -676,11 +685,30 @@ function trackInput(e) {
   // Cancelled first: if a tracked edit fails, the browser's must not remove the text for real.
   if (t.startsWith('delete')) return e.preventDefault(), trackEdit(r, '', /Backward/.test(t)), true;
   if (/^insert(Paragraph|LineBreak)$/.test(t)) { if (r.collapsed) return false; e.preventDefault(); trackEdit(r, ''); document.execCommand(t); return true; }
+  const html = /^insertFrom(Paste|Drop)$/.test(t) && e.dataTransfer?.getData('text/html');
+  if (html && /class="?cite\b/.test(html)) { e.preventDefault(); trackEdit(r, citeLines(html)); return true; } // citations stay live
   const text = e.data ?? e.dataTransfer?.getData('text/plain');
   if (!/^insert(Text|ReplacementText|FromPaste|FromDrop|FromYank)$/.test(t) || !text) return false;
   if (t === 'insertText' && r.collapsed && !inMark(r.startContainer, 'del') && mine(inMark(r.startContainer, 'ins'), 'INS')) return false; // typing on in your insertion: the browser's own, one undo step a word
   e.preventDefault(); trackEdit(r, text);
   return true;
+}
+// Pasted HTML with citations, for a tracked paste: lines (one per block or line break) of text and live citations;
+// other formatting goes, as in a tracked text paste.
+function citeLines(html) {
+  const tp = document.createElement('template'); tp.innerHTML = cleanHtml(html); // inert
+  fixCites([tp.content]);
+  const lines = [document.createDocumentFragment()], nl = () => lines.push(document.createDocumentFragment());
+  const walk = n => n.childNodes.forEach(c => {
+    if (c.nodeType === 3) lines.at(-1).append(c.data);
+    else if (c.nodeType !== 1) return;
+    else if (c.matches(CITE)) lines.at(-1).append(c.cloneNode(true));
+    else if (c.tagName === 'BR') nl();
+    else { const blk = BLOCKS.test(c.tagName); if (blk && lines.at(-1).hasChildNodes()) nl(); walk(c); if (blk) nl(); }
+  });
+  walk(tp.content);
+  while (lines.length > 1 && !lines.at(-1).hasChildNodes()) lines.pop();
+  return lines;
 }
 // Accept keeps insertions as plain text and drops deletions; Reject the reverse. The change at the cursor, the
 // changes the selection touches, or all of them; one undo step.
@@ -823,14 +851,17 @@ function citeEl(tags, pages, hide) {
 }
 function bibEl() { const b = document.createElement('div'); b.className = 'bib'; b.contentEditable = 'false'; return b; }
 const citeOf = c => ({ tags: (c.dataset.tags || '').split(/\s+/).filter(Boolean), pages: c.dataset.pages || '', hide: c.dataset.hide || '' });
-// What a render depends on in the page: every citation's data, in order, and whether there is a bibliography.
-const citeKeyNow = () => [...page.querySelectorAll(CITE)].map(c => [c.dataset.tags, c.dataset.pages, c.dataset.hide].join('/')).join('|') + (page.querySelector(BIB) ? '#' : '');
+// What a render depends on in the page: the style, every citation's data, in order, and whether there is a bibliography.
+const citeKeyNow = () => citeStyle + ':' + [...page.querySelectorAll(CITE)].map(c => [c.dataset.tags, c.dataset.pages, c.dataset.hide].join('/')).join('|') + (page.querySelector(BIB) ? '#' : '');
 // el's content as the segments {t, i?}; written only when it differs (so an undone step's text stays as it was). 1 if written.
 function setSegs(el, segs) {
   const t = document.createElement('span');
   for (const s of segs) t.append(s.i ? Object.assign(document.createElement('i'), { textContent: s.t }) : s.t);
   if (t.innerHTML === el.innerHTML) return 0;
-  el.replaceChildren(...t.childNodes); return 1;
+  // Same shape (text / <i>text</i> in the same order): the same nodes get the new text, so an undo step holding them stays valid.
+  const a = [...el.childNodes], b = [...t.childNodes], txt = n => (n.nodeType === 3 ? n : n.childNodes.length === 1 && n.firstChild.nodeType === 3 ? n.firstChild : null);
+  if (a.length === b.length && a.every((n, i) => n.nodeName === b[i].nodeName && txt(n))) { a.forEach((n, i) => { const x = txt(n); if (x.data !== b[i].textContent) x.data = b[i].textContent; }); return 1; }
+  el.replaceChildren(...b); return 1;
 }
 function refreshCitations() {
   const cs = [...page.querySelectorAll(CITE)], r = Cite.format(citeStyle, citeSources, cs.map(citeOf)), bib = page.querySelector(BIB);
@@ -870,7 +901,7 @@ function setCiteData(sources, style) {
 // already outside the pasted roots wins; a pasted one stays as plain text).
 function fixCites(roots) {
   for (const r of roots) for (const c of r.querySelectorAll(CITE)) {
-    const tags = (c.dataset.tags || '').split(/\s+/).filter(t => Cite.TAG_RE.test(t));
+    const tags = (c.dataset.tags || '').split(/\s+/).filter(t => Cite.TAG_RE.test(t)).slice(0, 50);
     if (!tags.length) { c.replaceWith(...c.childNodes); continue; }
     c.dataset.tags = tags.join(' ');
     const hide = (c.dataset.hide || '').replace(/[^ayt]/g, ''), pages = cleanCiteText(c.dataset.pages);
@@ -1562,7 +1593,11 @@ page.addEventListener('input', e => {
   }
   changed();
 });
-[hdr, ftr].forEach(el => el.addEventListener('input', e => { countHistory(e); hfChanged(); })); // the body's layout does not depend on them
+[hdr, ftr].forEach(el => el.addEventListener('input', e => {
+  countHistory(e);
+  if (/^insertFrom(Paste|Drop)$/.test(e.inputType)) el.querySelectorAll(CITE + ',' + BIB).forEach(c => c.replaceWith(...c.childNodes)); // citations live in the body only: pasted here, they are text
+  hfChanged();
+})); // the body's layout does not depend on them
 // Gaps near an edit come out before the browser works out the edit, which it does before beforeinput: Backspace/Delete
 // at a page edge reach real text, and the edit sees only whole text nodes, never a piece a gap split off (normalize
 // detaches those, so an edit recorded against one could not be undone). Undo and redo get every text node whole.

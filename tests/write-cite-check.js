@@ -234,6 +234,59 @@ window.T = {
     await check('plain HTML save and .txt give the text', `T.capture(() => save('txt')).then(t => [templateHTML(page, true).includes('class="cite"'), templateHTML(page, true).includes('See (Walker, 2017).'), t.includes('See (Walker, 2017).')])`, [false, true, true]);
   });
 
+  // Fix round 1.
+  await step('style undo after a native edit', async () => {
+    await ev(ieeeDoc); // APA, 2 citations and a bibliography
+    const good = `T.settle().then(() => { const r = Cite.format(citeStyle, citeSources, [...page.querySelectorAll('span.cite')].map(citeOf));
+      const j = s => s.map(x => x.t).join(''); return [citeStyle, T.cites().join('|') === r.cites.map(j).join('|'), JSON.stringify(T.bib()) === JSON.stringify([r.bib.heading, ...r.bib.entries.map(j)])]; })`;
+    await ev(`setCiteStyle('ieee'); T.settle()`);
+    await check('style undo: after the style change', good, ['ieee', true, true]);
+    await ev(`T.caretAfter(page.querySelector('span.cite'))`);
+    await press('Backspace');
+    await check('style undo: after Backspace', good, ['ieee', true, true]);
+    await press('z', 1, CTRL);
+    await check('style undo: first Ctrl+Z', good, ['ieee', true, true]);
+    await press('z', 1, CTRL);
+    await check('style undo: second Ctrl+Z', good, ['apa', true, true]);
+    await press('y', 1, CTRL);
+    await check('style undo: Ctrl+Y', good, ['ieee', true, true]);
+    await check('style undo: the autosave matches', `T.stored().then(s => { const h = JSON.parse(s).html; return [h.includes('[1]'), h.includes('(Walker'), h.includes('[2][2]')]; })`, [true, false, false]);
+  });
+
+  await step('tracked paste of a citation', async () => {
+    await ev(`T.open('<p>A .</p><p>B .</p><p>end</p>', ${J([WALKER, SMITH])}, 'ieee').then(async () => {
+      await T.caretAt(page.querySelectorAll('p')[0].firstChild, 2); insertCitation(['Smi20']); await T.settle();
+      await T.caretAt(page.querySelectorAll('p')[1].firstChild, 2); insertCitation(['Wal17']); await T.settle();
+      await T.caretAt(page.querySelectorAll('p')[2].firstChild, 3); insertBibliography(); await T.settle();
+      const r = document.createRange(); r.selectNode(page.querySelectorAll('span.cite')[1]); getSelection().removeAllRanges(); getSelection().addRange(r); await T.frames(1); })`);
+    await press('c', 1, CTRL);
+    await ev(`setTracking(true).then(() => T.caretAt(page.querySelector('p').firstChild, 0))`);
+    await press('v', 1, CTRL);
+    await check('tracked paste keeps a live citation in an insertion', `T.settle().then(() => { const c = page.querySelector('ins > span.cite'); return [!!c && c.getAttribute('contenteditable'), c?.dataset.tags, T.cites(), T.bib().slice(1).map(t => t.slice(0, 11))]; })`,
+      ['false', 'Wal17', ['[1]', '[2]', '[1]'], ['[1] M. Walk', '[2] A. Smit']]);
+    await press('z', 1, CTRL);
+    await check('tracked paste: one Ctrl+Z', `T.settle().then(() => [page.querySelectorAll('ins').length, T.cites(), T.bib().slice(1).map(t => t.slice(0, 11))])`, [0, ['[1]', '[2]'], ['[1] A. Smit', '[2] M. Walk']]);
+    await ev(`setTracking(false)`);
+  });
+
+  await step('citation pasted into the header', async () => {
+    await ev(`T.open('<p>See .</p>', ${J([WALKER])}).then(() => ${atP}).then(() => { insertCitation(['Wal17']); return T.settle(); }).then(() => T.selectNode(page.querySelector('p')))`);
+    await press('c', 1, CTRL);
+    await ev(`(async () => { hdr.focus(); const r = document.createRange(); r.selectNodeContents(hdr); r.collapse(true); getSelection().removeAllRanges(); getSelection().addRange(r); await T.frames(1); })()`);
+    await press('v', 1, CTRL);
+    await check('a citation pasted into the header is text', `T.settle().then(() => [hdr.querySelectorAll('span.cite, div.bib').length, hdr.textContent.includes('(Walker, 2017)')])`, [0, true]);
+  });
+
+  await step('tags per citation capped', async () => {
+    await check('tags per citation capped at 50', `T.open('<p><span class="cite" data-tags="' + Array.from({ length: 70 }, (_, i) => 'T' + i).join(' ') + '">x</span></p>').then(() => page.querySelector('span.cite').dataset.tags.split(' ').length)`, 50);
+  });
+
+  await step('a bibliography entry taller than a page', async () => {
+    const huge = { tag: 'Big1', type: 'Book', roles: { Author: { people: Array.from({ length: 20 }, (_, i) => ({ last: ('Longname' + i + ' ').repeat(40), first: 'A', middle: '' })) } }, fields: { Title: 'Big', Year: '2001' } };
+    await ev(`T.open('<p>Intro</p><p>after</p>', ${J([huge])}).then(() => T.caretAt(page.querySelector('p').firstChild, 5)).then(() => { insertBibliography(); return T.settle(); })`);
+    await check('a bibliography entry taller than a page splits', `(() => { const p = page.querySelector('div.bib > p'); return [p.getBoundingClientRect().height > pager.textH, p.querySelectorAll('.pg').length > 0, pager.pages() > 1]; })()`, [true, true, true]);
+  });
+
   await step('mail merge outputs', async () => {
     await ev(`(async () => { const p = window.pickFile; window.pickFile = async () => ({ name: 'p.csv', buffer: new TextEncoder().encode('Name\\r\\nAnn\\r\\n').buffer }); try { await selectRecipients(); } finally { window.pickFile = p; } })()`);
     await ev(`T.open('<p>Dear «Name», see .</p><p>end</p>', ${J([WALKER])}).then(() => T.caretAt(page.querySelector('p').lastChild, 6)).then(() => { insertCitation(['Wal17']); return T.settle(); }).then(() => T.caretAt(page.querySelectorAll('p')[1].firstChild, 3)).then(() => { insertBibliography(); return T.settle(); })`);

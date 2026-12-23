@@ -394,6 +394,7 @@
 
     const citeOut = cites.map(c => {
       const o = new Out();
+      if (st.kind !== 'numbered') o.add('(');
       c.tags.forEach((t, k) => {
         const s = byTag.get(t), x = s && info.get(s), pages = k === 0 ? c.pages : '';
         if (st.kind === 'numbered') {
@@ -402,12 +403,16 @@
           return;
         }
         if (k) o.add('; ');
-        if (!x) return o.add(t);
+        if (!x) return o.add(t + (pages ? ', ' + pp(pages) : ''));
         const l = lead(s), h = c.hide;
         const name = l ? (h.includes('a') ? '' : R.cite(l, s)) : (h.includes('t') ? [] : titleSegs(s));
-        o.addSegs(R.inCite(name, h.includes('y') ? '' : x.year, pages));
+        // Never an empty part: what is left when author and year are hidden is the pages, else the title, else the tag.
+        const part = new Out().addSegs(R.inCite(name, h.includes('y') ? '' : x.year, pages));
+        if (!part.s.length && !h.includes('t')) part.addSegs(titleSegs(s));
+        if (!part.s.length) part.add(t);
+        o.addSegs(part.s);
       });
-      if (st.kind !== 'numbered') { o.s.unshift({ t: '(' }); o.s = new Out().addSegs(o.s).add(')').s; }
+      if (st.kind !== 'numbered') o.add(')');
       else if (!o.s.length) o.add('()');
       return o.s;
     });

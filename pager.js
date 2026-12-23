@@ -93,7 +93,7 @@ const Pager = {
       if (/^(UL|OL|BLOCKQUOTE|DIV)$/.test(b.tagName) && b.children.length) {
         for (const c of b.children) if (!isGap(c) && y(c.getBoundingClientRect().bottom) > lim()) return breakBlock(c);
       }
-      if (b.parentElement?.classList.contains('bib')) return push(b); // a bibliography entry moves to the next sheet whole
+      if (b.parentElement?.classList.contains('bib') && push(b)) return true; // a bibliography entry moves to the next sheet whole; one taller than a sheet splits by lines
       const ls = lines(b);
       let i = ls.findIndex(l => l.bottom > lim());
       if (i < 0) return false;                       // only padding/margin crosses
