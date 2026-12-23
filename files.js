@@ -24,6 +24,12 @@ function splitName(file) {
   return m ? [m[1], m[2]] : [name, ''];
 }
 
+// The app a dropped or "Open with" file opens in; .json only as .grid.json/.show.json.
+function appForPath(p) {
+  const ext = splitName(String(p))[1].toLowerCase();
+  return Object.keys(OPEN_EXTS).find(a => LINKABLE[a].includes(ext) || (ext !== 'json' && OPEN_EXTS[a].includes(ext))) || null;
+}
+
 async function stamp(p) {
   try { const s = await fsp.stat(p); return s.isFile() ? { size: s.size, mtimeMs: s.mtimeMs } : null; }
   catch (e) { if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return null; throw e; }
@@ -241,19 +247,29 @@ function register({ openWindow }) {
 
   ipcMain.handle('files:recent', () => recent.list());
 
+  // Opens a file in its app's window (made if needed), as file:incoming, so the page asks before replacing unsaved work.
+  // Recent, drop and "Open with" all end here; anything but an absolute path to an existing document is refused.
+  async function openPathInApp(p) {
+    const a = typeof p === 'string' && path.isAbsolute(p) ? appForPath(p) : null;
+    if (!a || !(await stamp(p).catch(() => null))) return { error: 'This file cannot be opened here.' };
+    let win = BrowserWindow.getAllWindows().find(w => w.deskApp === a);
+    const fresh = !win;
+    if (fresh) win = openWindow(a);
+    const send = async () => {
+      try { win.webContents.send('file:incoming', await openResult(win.webContents, a, p)); }
+      catch (err) { win.webContents.send('file:incoming', { error: message(err) }); }
+    };
+    if (fresh || win.webContents.isLoading()) win.webContents.once('did-finish-load', send);
+    else { if (win.isMinimized()) win.restore(); win.show(); win.focus(); await send(); }
+    return { ok: true };
+  }
+
   ipcMain.handle('files:openRecent', guard(async (e, key) => {
     const entry = await liveRecent(recent, key);
     if (entry === 'gone') return { error: 'gone' };
     if (!entry || !LINKABLE[entry.app]) return { error: 'This file is no longer in the recent list.' };
-    let win = BrowserWindow.getAllWindows().find(w => w.deskApp === entry.app);
-    const fresh = !win;
-    if (fresh) win = openWindow(entry.app);
-    const send = async () => {
-      try { win.webContents.send('file:incoming', await openResult(win.webContents, entry.app, entry.path)); }
-      catch (err) { win.webContents.send('file:incoming', { error: message(err) }); }
-    };
-    if (fresh || win.webContents.isLoading()) win.webContents.once('did-finish-load', send);
-    else { win.show(); win.focus(); await send(); }
+    const r = await openPathInApp(entry.path);
+    if (r.error) return r;
     const home = winOf(e);
     if (home?.deskApp === 'home') home.close(); // the launcher steps aside, as it does for an app card
     return { ok: true };
@@ -261,8 +277,15 @@ function register({ openWindow }) {
 
   ipcMain.handle('files:setTitle', (e, text) => { winOf(e)?.setTitle(String(text).slice(0, 300)); });
 
-  // Checks only (DESK_TEST=1): the path the next open or save dialog returns. Not there in normal runs.
-  if (process.env.DESK_TEST === '1') ipcMain.handle('files:testNextDialog', (_e, p) => { nextDialog = p == null ? null : String(p); return true; });
+  // A file dropped on a window: the preload sends its path; anything that is not a document is ignored.
+  ipcMain.on('files:dropped', (_e, p) => { openPathInApp(p).catch(() => {}); });
+
+  // Checks only (DESK_TEST=1): the path the next open or save dialog returns, and a drop without a real drag. Not there in normal runs.
+  if (process.env.DESK_TEST === '1') {
+    ipcMain.handle('files:testNextDialog', (_e, p) => { nextDialog = p == null ? null : String(p); return true; });
+    ipcMain.handle('files:testOpenPath', (_e, p) => openPathInApp(p));
+  }
+  return { openPathInApp };
 }
 
-module.exports = { linkable, stamp, writeAtomic, copyName, findConflictCopy, saveLinked, saveAsPath, Recent, liveRecent, register };
+module.exports = { linkable, appForPath, stamp, writeAtomic, copyName, findConflictCopy, saveLinked, saveAsPath, Recent, liveRecent, register };

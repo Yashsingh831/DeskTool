@@ -53,6 +53,12 @@
         ]
       }
     ],
+    "fileAssociations": [
+      { "ext": "docx", "name": "Desk.docx", "description": "Document", "icon": "icons/write.ico", "role": "Editor" },
+      { "ext": "xlsx", "name": "Desk.xlsx", "description": "Workbook", "icon": "icons/grid.ico", "role": "Editor" },
+      { "ext": "xlsm", "name": "Desk.xlsm", "description": "Workbook with macros", "icon": "icons/grid.ico", "role": "Editor" },
+      { "ext": "pptx", "name": "Desk.pptx", "description": "Presentation", "icon": "icons/show.ico", "role": "Editor" }
+    ],
     "win": {
       "target": "nsis",
       "icon": "icons/index.ico"

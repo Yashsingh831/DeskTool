@@ -20,6 +20,19 @@ const tmpLeft = () => fs.readdirSync(dir).filter(n => n.includes('.desk-tmp-'));
   assert.strictEqual(F.linkable('show', 'a.grid.json'), null);
   assert.strictEqual(F.linkable('home', 'a.docx'), null);
 
+  // appForPath: the app a dropped or "Open with" file opens in
+  assert.strictEqual(F.appForPath('C:\\d\\a.docx'), 'write');
+  assert.strictEqual(F.appForPath('B.XLSX'), 'grid');
+  assert.strictEqual(F.appForPath('x.grid.json'), 'grid');
+  assert.strictEqual(F.appForPath('x.show.json'), 'show');
+  assert.strictEqual(F.appForPath('x.pptx'), 'show');
+  assert.strictEqual(F.appForPath('x.csv'), 'grid');
+  assert.strictEqual(F.appForPath('x.json'), null);
+  assert.strictEqual(F.appForPath('x.write.json'), null);
+  assert.strictEqual(F.appForPath('x.png'), null);
+  assert.strictEqual(F.appForPath('.docx'), null);
+  assert.strictEqual(F.appForPath('noext'), null);
+
   // writeAtomic
   await F.writeAtomic(p('w.docx'), Buffer.from('hello'));
   assert.strictEqual(fs.readFileSync(p('w.docx'), 'utf8'), 'hello');

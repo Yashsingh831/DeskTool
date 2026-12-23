@@ -1352,7 +1352,8 @@ document.addEventListener('paste', async e => {
 });
 // Drop picture files onto the slide.
 editor.addEventListener('dragover', e => e.preventDefault());
-editor.addEventListener('drop', e => { e.preventDefault(); const f = [...e.dataTransfer.files].find(f => f.type.startsWith('image/')); if (f) { const r = new FileReader(); r.onload = () => insertImage(r.result); r.readAsDataURL(f); } });
+// A dropped picture goes on the slide; other dropped files are left to the window (a document opens).
+editor.addEventListener('drop', e => { const f = [...e.dataTransfer.files].find(f => f.type.startsWith('image/')); if (!f && e.dataTransfer.files.length) return; e.preventDefault(); if (f) { const r = new FileReader(); r.onload = () => insertImage(r.result); r.readAsDataURL(f); } });
 addEventListener('resize', fitEditor);
 
 /* ---------- start ---------- */

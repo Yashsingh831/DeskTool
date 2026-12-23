@@ -1,5 +1,5 @@
 // Desk desktop app: each of Write, Grid and Show opens in its own window.
-// Start one directly with:  Desk.exe --open=write | grid | show
+// Start one directly with:  Desk.exe --open=write | grid | show   or open a document:  Desk.exe <path>
 const { app, BrowserWindow, shell, session } = require('electron');
 const path = require('path');
 
@@ -11,6 +11,8 @@ const APPS = {
 };
 const iconPath = name => path.join(app.isPackaged ? process.resourcesPath : __dirname, 'icons', APPS[name].icon + '.ico');
 const appFromArgs = argv => { const a = argv.find(x => x.startsWith('--open=')); const n = a && a.slice(7); return APPS[n] ? n : 'home'; };
+// A document path on the command line ("Open with", double-click): not a switch, absolute, and of a type an app opens.
+const pathFromArgs = argv => argv.find(x => !x.startsWith('-') && path.isAbsolute(x) && require('./files').appForPath(x));
 const appForFile = file => Object.keys(APPS).find(k => APPS[k].page === file);
 const isWeb = url => /^(https?:|mailto:)/i.test(url);
 
@@ -47,15 +49,18 @@ function openWindow(name) {
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   // A second start focuses that app's window: two windows of one app would share one autosave and link record.
-  app.on('second-instance', (_e, argv) => {
+  let openPathInApp; // set once files are registered
+  app.on('second-instance', async (_e, argv) => {
+    const p = pathFromArgs(argv);
+    if (p && openPathInApp && (await openPathInApp(p)).ok) return;
     const name = appFromArgs(argv), existing = BrowserWindow.getAllWindows().find(w => w.deskApp === name);
     if (!existing) return openWindow(name);
     if (existing.isMinimized()) existing.restore();
     existing.show(); existing.focus();
   });
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
     require('./ai').register();
-    require('./files').register({ openWindow });
+    ({ openPathInApp } = require('./files').register({ openWindow }));
     // Checks only (tests/write-pages-check.js, DESK_TEST=1): the page as Save as PDF makes it. Not there in normal runs.
     if (process.env.DESK_TEST === '1') require('electron').ipcMain.handle('test:pdf', e => e.sender.printToPDF({ preferCSSPageSize: true, printBackground: true }).then(b => b.toString('base64')));
     app.setAppUserModelId('Desk');
@@ -65,7 +70,8 @@ else {
     });
     // Never let pages ask for camera, location and similar permissions.
     session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(['clipboard-read', 'clipboard-sanitized-write', 'fullscreen', 'speaker-selection'].includes(permission)));
-    openWindow(appFromArgs(process.argv));
+    const p = pathFromArgs(process.argv);
+    if (!(p && (await openPathInApp(p)).ok)) openWindow(appFromArgs(process.argv));
   });
   app.on('window-all-closed', () => app.quit());
 }

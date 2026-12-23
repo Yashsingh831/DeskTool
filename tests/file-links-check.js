@@ -1,5 +1,5 @@
 // Drives a running Desk window (--remote-debugging-port=9223) over CDP: linked files (save in place, the
-// changed-elsewhere bar, Reload, Keep mine, restart, a deleted file, unlinked formats, conflict copies).
+// changed-elsewhere bar, Reload, Keep mine, restart, a deleted file, unlinked formats, conflict copies, drop and "Open with").
 // DESTRUCTIVE: replaces the open document, reloads the page, writes files into a temp folder.
 // Only run it against a dev app started with DESK_TEST=1 and a throwaway profile, never the installed Desk:
 //   DESK_TEST=1 electron . --open=grid --remote-debugging-port=9223 --user-data-dir=<scratch dir>
@@ -72,6 +72,18 @@ const handXlsx = async (p, { sheetTail = '', wbTail = '', extra = {} } = {}) => 
   fs.writeFileSync(p, await z.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }));
 };
 const KEEP_START = "Desk can't keep these parts of this file: ";
+// Drop and "Open with" both end in openPathInApp; checks reach it through the DESK_TEST hook (a real drop's path is out of reach of CDP).
+const openPath = p => ev(`deskTest.openPath(${JSON.stringify(p)})`);
+const pages = async () => (await (await fetch(`http://127.0.0.1:${PORT}/json`)).json()).filter(t => t.type === 'page');
+const handDocx = async (p, text) => {
+  const z = new JSZip(), W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+  z.file('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
+  z.file('_rels/.rels', '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>');
+  z.file('word/document.xml', `<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="${W}"><w:body><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:body></w:document>`);
+  fs.writeFileSync(p, await z.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }));
+};
+// An open dialog (unsaved work) is answered with its primary button.
+const answerOpen = async () => { if (await ev(`!!document.querySelector('dialog[open] .primary')`)) await ev(`document.querySelector('dialog[open] .primary').click(); 0`); };
 
 async function connect(app) {
   const tabs = await (await fetch(`http://127.0.0.1:${PORT}/json`)).json();
@@ -376,6 +388,41 @@ async function grid() {
   await sleep(400);
   eq('dropped parts + Cancel: the file is untouched', Buffer.compare(fs.readFileSync(P('dv.xlsx')), dvBytes), 0);
 
+  // ---- drop / "Open with": bad paths do nothing; a file opens like a Recent click ----
+  const n0 = (await pages()).length;
+  writeXlsx(P('dropped.xlsx'), 'dropped');
+  fs.writeFileSync(P('pic.png'), 'x');
+  eq('openPath: a relative path, a folder, a picture, a missing file, a non-string are refused', (await Promise.all(['dropped.xlsx', DIR, P('pic.png'), P('none.xlsx'), 42].map(openPath))).map(r => !!r?.error), [true, true, true, true, true]);
+  await sleep(500);
+  eq('…and open no window', (await pages()).length, n0);
+  await edit('A1', 'unsaved');
+  await openPath(P('dropped.xlsx'));
+  await waitFor(`${dlgMsg} !== ''`);
+  await check('drop over unsaved work: asks', dlgMsg, 'Changes you have not saved to a file will be replaced.');
+  await ev(`document.querySelector('dialog[open] .primary').click(); 0`);
+  await waitFor(`document.title === 'dropped.xlsx — Desk Grid'`);
+  await check('drop: opens linked', `[S().cells.A1, link.linked()]`, ['dropped', true]);
+  await edit('A2', 'in place');
+  await dialog(P('sentinel4.xlsx'));
+  await ctrlS();
+  await waitFor(`document.title === 'dropped.xlsx — Desk Grid'`);
+  eq('drop + Ctrl+S: saved in place, no dialog', [cellOf(P('dropped.xlsx'), 'A2'), fs.existsSync(P('sentinel4.xlsx'))], ['in place', false]);
+  // A .docx sent from the Grid window opens in Write.
+  await handDocx(P('fromgrid.docx'), 'hello from grid');
+  const gridWs = ws;
+  eq('drop .docx on Grid: accepted', await openPath(P('fromgrid.docx')), { ok: true });
+  let wOk = false;
+  for (let i = 0; i < 100 && !wOk; i++) { try { await connect('write'); wOk = true; } catch { await sleep(100); } }
+  if (wOk) {
+    await waitFor(`typeof link === 'object' && link !== null && (document.title === 'fromgrid.docx — Desk Write' || !!document.querySelector('dialog[open] .primary'))`);
+    await answerOpen();
+    await waitFor(`document.title === 'fromgrid.docx — Desk Write'`);
+    await check('drop .docx on Grid: Write has it linked', `[document.title, link.linked(), pager.cleanText(page).includes('hello from grid')]`, ['fromgrid.docx — Desk Write', true, true]);
+    await cdp('Page.close');
+  } else eq('drop .docx on Grid: a Write window opens', false, true);
+  ws = gridWs;
+  await sleep(500);
+
   await confirmNew('newBook');
   await sleep(800);
   await reload();
@@ -444,6 +491,16 @@ async function write() {
   // ---- Open a .docx: linked ----
   await dialog(P('w.docx'));
   await check('open .docx: linked', `openDoc().then(r => [r.linked, link.linked(), document.title])`, [true, true, `w.docx — ${W}`]);
+
+  // ---- a .docx dropped (or opened with Desk): linked ----
+  fs.copyFileSync(P('w.docx'), P('d.docx'));
+  eq('drop .docx: accepted', await openPath(P('d.docx')), { ok: true });
+  await waitFor(`document.title === 'd.docx — ${W}' || !!document.querySelector('dialog[open] .primary')`);
+  await answerOpen();
+  await waitFor(`document.title === 'd.docx — ${W}'`);
+  await check('drop .docx: linked', `[link.linked(), document.title]`, [true, `d.docx — ${W}`]);
+  await dialog(P('w.docx'));
+  await check('…back to w.docx', `openDoc().then(r => [r.linked, document.title])`, [true, `w.docx — ${W}`]);
 
   // ---- restart with unsaved work: still linked and unsaved ----
   await edit('four');
@@ -723,6 +780,32 @@ async function show() {
   await check('New: unlinked', `[link.linked(), localStorage.getItem('desk.show.link')]`, [false, null]);
   await check('New: undo past it keeps the link cleared', `(restore(undoStack, redoStack), [link.linked(), ${title0}])`, [false, 'again']);
 
+  // ---- a .pptx dropped (or opened with Desk): asks over the unsaved deck, then linked ----
+  eq('drop .pptx: accepted', await openPath(P('s.pptx')), { ok: true });
+  await waitFor(`document.title === 's.pptx — ${SH}' || !!document.querySelector('dialog[open] .primary')`);
+  await answerOpen();
+  await waitFor(`document.title === 's.pptx — ${SH}'`);
+  await check('drop .pptx: linked', `[link.linked(), document.title, ${title0}.includes('again')]`, [true, `s.pptx — ${SH}`, true]);
+
+  // ---- real drags (Chromium hands the preload the file's path): a picture goes on the slide, a .pptx opens ----
+  const drag = async file => {
+    const [x, y] = await ev(`(() => { const r = document.getElementById('editor').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
+    for (const type of ['dragEnter', 'dragOver', 'drop']) await cdp('Input.dispatchDragEvent', { type, x, y, data: { items: [], files: [file], dragOperationsMask: 1 } });
+  };
+  fs.writeFileSync(P('pic.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64'));
+  const pics = `S().els.filter(e => e.type === 'image').length`;
+  const pics0 = await ev(pics);
+  await drag(P('pic.png'));
+  await waitFor(`${pics} === ${pics0 + 1}`);
+  await check('drag a picture onto the slide: inserted, nothing opened', `[${pics}, link.linked(), document.title]`, [pics0 + 1, true, `s.pptx • — ${SH}`]);
+  await drag(P('s.pptx'));
+  await waitFor(`${dlgMsg} !== ''`);
+  await check('drag a .pptx onto the slide over unsaved work: asks', dlgMsg, 'Changes you have not saved to a file will be replaced.');
+  await answerOpen();
+  await waitFor(`document.title === 's.pptx — ${SH}'`);
+  await check('…Open: the file, linked, without the picture', `[link.linked(), ${pics}]`, [true, pics0]);
+  await confirmNew('newDeck');
+
   await sleep(800);
   await reload();
 }
@@ -767,4 +850,10 @@ async function home() {
   require('child_process').spawn(exe, [path.join(__dirname, '..'), '--open=grid', '--user-data-dir=' + process.env.DESK_PROFILE], { detached: true, stdio: 'ignore' }).unref();
   await sleep(3000);
   eq('second start: still one Grid window', (await (await fetch(`http://127.0.0.1:${PORT}/json`)).json()).filter(t => t.type === 'page' && t.url.endsWith('grid.html')).length, 1);
+  // "Open with" while Grid is open: a second start with a path opens it in that window, not a new one.
+  writeXlsx(P('openwith.xlsx'), 'opened with');
+  require('child_process').spawn(exe, [path.join(__dirname, '..'), P('openwith.xlsx'), '--user-data-dir=' + process.env.DESK_PROFILE], { detached: true, stdio: 'ignore' }).unref();
+  await waitFor(`document.title === 'openwith.xlsx — Desk Grid'`);
+  await check('second start with a path: opens linked in the Grid window', `[document.title, link.linked(), S().cells.A1]`, ['openwith.xlsx — Desk Grid', true, 'opened with']);
+  eq('…still one Grid window', (await pages()).filter(t => t.url.endsWith('grid.html')).length, 1);
 }

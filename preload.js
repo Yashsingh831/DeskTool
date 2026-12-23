@@ -1,5 +1,5 @@
 // The only bridge between Desk pages and the main process: a few Claude calls and linked files (and, for the checks only, a PDF and a dialog result).
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 contextBridge.exposeInMainWorld('deskAI', {
   ask: req => ipcRenderer.invoke('ai:ask', req),
   cancel: id => ipcRenderer.invoke('ai:cancel', id),
@@ -24,4 +24,16 @@ contextBridge.exposeInMainWorld('deskFiles', {
   onIncoming: fn => ipcRenderer.on('file:incoming', (_e, f) => fn(f)),
   setTitle: text => ipcRenderer.invoke('files:setTitle', text),
 });
-if (process.env.DESK_TEST === '1') contextBridge.exposeInMainWorld('deskTest', { pdf: () => ipcRenderer.invoke('test:pdf'), nextDialog: p => ipcRenderer.invoke('files:testNextDialog', p) });
+// A file dropped where the page did not take it (Show's slide takes pictures) opens in its app. The path goes
+// straight to main, which ignores anything that is not a document; the page never sees it.
+addEventListener('dragover', e => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); });
+addEventListener('drop', e => {
+  const f = e.dataTransfer?.files[0];
+  if (e.defaultPrevented || !f) return;
+  let p = '';
+  try { p = webUtils.getPathForFile(f); } catch {}
+  if (!p) return; // a file with no place on disk (an image dragged inside the page)
+  e.preventDefault();
+  ipcRenderer.send('files:dropped', p);
+});
+if (process.env.DESK_TEST === '1') contextBridge.exposeInMainWorld('deskTest', { pdf: () => ipcRenderer.invoke('test:pdf'), nextDialog: p => ipcRenderer.invoke('files:testNextDialog', p), openPath: p => ipcRenderer.invoke('files:testOpenPath', p) });
