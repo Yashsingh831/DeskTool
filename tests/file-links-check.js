@@ -351,7 +351,7 @@ async function grid() {
 
   // ---- parts Grid's import drops: named on open, and the first save over the file asks ----
   const askOnSave = async () => { await ctrlS(); await waitFor(`${dlgMsg} !== ''`); return ev(`[${dlgMsg}, ${dlgButtons}]`); };
-  await handXlsx(P('plain.xlsx'));
+  await handXlsx(P('plain.xlsx'), { wbTail: '<definedNames><definedName name="_xlfn.XLOOKUP" hidden="1">#NAME?</definedName></definedNames>' }); // a newer function's name: Excel's own
   await dialog(P('plain.xlsx'));
   await ev(`openBook()`); await sleep(300);
   await check('plain .xlsx (bold, fill, number format, merge, width): opens with no message', `[link.linked(), ${dlgMsg}, S().cells.A1]`, [true, '', '1.5']);
@@ -360,7 +360,7 @@ async function grid() {
   await waitFor(`document.title === 'plain.xlsx — Desk Grid'`);
   eq('plain .xlsx + Ctrl+S: saved in place, no prompt', [await ev(dlgMsg), cellOf(P('plain.xlsx'), 'A3')], ['', 'p']);
   await handXlsx(P('dv.xlsx'), {
-    sheetTail: '<conditionalFormatting sqref="A1"><cfRule type="cellIs" dxfId="0" priority="1" operator="greaterThan"><formula>1</formula></cfRule></conditionalFormatting><dataValidations count="1"><dataValidation type="list" sqref="A2"><formula1>"a,b"</formula1></dataValidation></dataValidations>',
+    sheetTail: '<autoFilter ref="A1:A2"/><conditionalFormatting sqref="A1"><cfRule type="cellIs" dxfId="0" priority="1" operator="greaterThan"><formula>1</formula></cfRule></conditionalFormatting><dataValidations count="1"><dataValidation type="list" sqref="A2"><formula1>"a,b"</formula1></dataValidation></dataValidations>',
     wbTail: '<definedNames><definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">Sheet1!$A$1:$A$2</definedName><definedName name="Rate">Sheet1!$A$1</definedName></definedNames>',
     extra: { 'xl/pivotTables/pivotTable1.xml': '<pivotTableDefinition/>' },
   });
@@ -368,7 +368,7 @@ async function grid() {
   await dialog(P('dv.xlsx'));
   await ev(`openBook()`);
   await waitFor(`${dlgMsg} !== ''`);
-  await check('dropped parts: named on open', dlgMsg, KEEP_START + 'conditional formatting, data validation, named ranges, pivot tables. Saving over it will remove them.');
+  await check('dropped parts: named on open', dlgMsg, KEEP_START + 'conditional formatting, data validation, filters, named ranges, pivot tables. Saving over it will remove them.');
   await closeDialogs();
   await edit('A3', 'd');
   eq('dropped parts + Ctrl+S: asks first', await askOnSave(), [LOSSY, ['Cancel', 'Save as a new file', 'Save over it']]);
@@ -563,6 +563,18 @@ async function write() {
   await dlgClick('Cancel');
   await sleep(400);
   eq('text box + Cancel: the file is untouched', Buffer.compare(fs.readFileSync(P('box.docx')), boxBytes), 0);
+  await confirmNew('newDoc');
+  await sleep(800);
+  fs.copyFileSync(P('as.docx'), P('hdr.docx'));
+  { const z = await JSZip.loadAsync(fs.readFileSync(P('hdr.docx'))), rels = 'word/_rels/document.xml.rels';
+    z.file('word/header1.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>Their header</w:t></w:r></w:p></w:hdr>');
+    z.file(rels, (await z.file(rels).async('string')).replace('</Relationships>', '<Relationship Id="rIdHdr" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/></Relationships>'));
+    fs.writeFileSync(P('hdr.docx'), await z.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })); }
+  await dialog(P('hdr.docx'));
+  await ev(`openDoc()`);
+  await waitFor(`${dlgMsg} !== ''`);
+  await check('header: named on open', dlgMsg, KEEP_START + 'headers and footers. Saving over it will remove them.');
+  await closeDialogs();
   await confirmNew('newDoc');
 
   // ---- a draft restored after a restart (never saved, so not "unsaved"): a Recent click still asks ----

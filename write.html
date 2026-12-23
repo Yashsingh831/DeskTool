@@ -1194,6 +1194,7 @@ async function docxRevisions(buffer) {
 async function docxLost(zip) {
   const read = async p => (await zip.file(p)?.async('string')) || '';
   const doc = await read('word/document.xml'), rels = await read('word/_rels/document.xml.rels');
+  const hfText = async () => (await Promise.all(zip.file(/^word\/(header|footer)\d*\.xml$/).map(f => f.async('string')))).some(x => /<w:t\b[^>]*>[^<]/.test(x));
   const notes = async (p, tag) => new RegExp(`<w:${tag}\\b[^>]*w:id="[1-9]`).test(await read(p)); // ids -1 and 0: Word's separators
   return [
     [/\/chart"/.test(rels), 'charts'],
@@ -1203,6 +1204,7 @@ async function docxLost(zip) {
     [await notes('word/endnotes.xml', 'endnote'), 'endnotes'],
     [/<m:oMath\b/.test(doc), 'equations'],
     [await notes('word/footnotes.xml', 'footnote'), 'footnotes'],
+    [await hfText(), 'headers and footers'], // mammoth never reads them; the save writes Desk's own (empty ones don't count)
     [/<w:txbxContent\b/.test(doc), 'text boxes'],
   ].filter(([found]) => found).map(([, name]) => name);
 }
