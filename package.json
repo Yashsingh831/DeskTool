@@ -8,7 +8,7 @@
   "scripts": {
     "vendor": "node vendor.js",
     "start": "npm run vendor && electron .",
-    "test": "node formula.test.js && node diagram.test.js && node merge.test.js && node citations.test.js && node macros.test.js",
+    "test": "node formula.test.js && node diagram.test.js && node merge.test.js && node citations.test.js && node macros.test.js && node files.test.js",
     "dist": "npm run vendor && electron-builder --win nsis"
   },
   "devDependencies": {
@@ -29,6 +29,7 @@
     "files": [
       "main.js",
       "ai.js",
+      "files.js",
       "preload.js",
       "*.html",
       "common.js",

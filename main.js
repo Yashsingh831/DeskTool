@@ -25,7 +25,7 @@ function openWindow(name) {
   if (process.platform === 'win32') win.setAppDetails({ appId: 'Desk.' + name, appIconPath: iconPath(name), relaunchCommand: `"${process.execPath}" ${app.isPackaged ? '' : `"${__dirname}" `}--open=${name}`, relaunchDisplayName: APPS[name].title });
   win.loadFile(path.join(__dirname, APPS[name].page));
   win.once('ready-to-show', () => { if (name !== 'home') win.maximize(); win.show(); });
-  win.on('page-title-updated', e => e.preventDefault());
+  win.on('page-title-updated', e => e.preventDefault()); // pages set the title through files:setTitle
 
   // Links in documents open in the normal web browser; app links open a new app window.
   win.webContents.setWindowOpenHandler(({ url }) => { if (isWeb(url)) shell.openExternal(url); return { action: 'deny' }; });
@@ -49,6 +49,7 @@ else {
   app.on('second-instance', (_e, argv) => openWindow(appFromArgs(argv)));
   app.whenReady().then(() => {
     require('./ai').register();
+    require('./files').register({ openWindow });
     // Checks only (tests/write-pages-check.js, DESK_TEST=1): the page as Save as PDF makes it. Not there in normal runs.
     if (process.env.DESK_TEST === '1') require('electron').ipcMain.handle('test:pdf', e => e.sender.printToPDF({ preferCSSPageSize: true, printBackground: true }).then(b => b.toString('base64')));
     app.setAppUserModelId('Desk');
