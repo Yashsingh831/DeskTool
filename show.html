@@ -1186,7 +1186,7 @@ async function openDeckBytes(fileName, buffer) {
     return true;
   } catch (err) { say('Open', 'Could not open the file: ' + err.message); return false; }
 }
-async function newDeck() { if (!(await confirmBox('New presentation', 'Start a new presentation? Anything you have not saved to a file will be replaced (you can still undo).', 'New presentation'))) return; snapshot(WHOLE + freeze()); deck = blankDeck(); docname.value = deck.name; current = 0; selId = null; changed(); link.unlink(); }
+async function newDeck() { if (!(await confirmBox('New presentation', 'Start a new presentation? Anything you have not saved to a file will be replaced (you can still undo).', 'New presentation'))) return; snapshot(WHOLE + freeze()); deck = blankDeck(); docname.value = deck.name; current = 0; selId = null; changed(); link.unlink(true); }
 const fillPrint = () => ($('printAll').innerHTML = deck.slides.filter(s => !s.hidden).map(s => slideHTML(s)).join(''));
 // Save (no kind) writes to the linked file, or asks where; Save as .pptx or Show file asks and links to the new file. PDF is an export.
 async function save(kind) {

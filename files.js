@@ -125,7 +125,7 @@ class Recent {
 async function liveRecent(recent, key) {
   const entry = typeof key === 'string' && recent.entry(key);
   if (!entry) return null;
-  if (!fs.existsSync(path.parse(entry.path).root)) return { error: "The drive this file is on isn't available." }; // unplugged or unmapped: the file may be back later
+  if (!(await fsp.access(path.parse(entry.path).root).then(() => true, () => false))) return { error: "The drive this file is on isn't available." }; // unplugged or unmapped: the file may be back later
   if (!(await stamp(entry.path))) { recent.remove(key); return 'gone'; }
   return entry;
 }

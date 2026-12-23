@@ -1320,7 +1320,7 @@ async function openBuffer(name, buffer) {
 async function newBook() {
   finishAway();
   if (book.sheets.some(s => Object.keys(s.cells).length) && !(await confirmBox('New workbook', 'Start a new workbook? Anything you have not saved to a file will be replaced (you can still undo).', 'New workbook'))) return;
-  noRec('New workbook'); snapshot(true); book = blankBook(); docname.value = book.name; selChart = null; useSheet(0); changed(); link.unlink(); // last: a new book is not unsaved
+  noRec('New workbook'); snapshot(true); book = blankBook(); docname.value = book.name; selChart = null; useSheet(0); changed(); link.unlink(true); // last: a new book is not unsaved
 }
 function printSheet() {
   const sh = S(), [mc, mr] = usedRange(sh);

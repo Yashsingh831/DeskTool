@@ -1311,7 +1311,7 @@ function citeMarkers(d, nonce) {
 async function newDoc() {
   if (mergeBusy()) return;
   if (page.innerText.trim() && !(await confirmBox('New document', 'Start a new document? Anything you have not saved to a file will be replaced.', 'New document'))) return;
-  load({}); link.unlink(); // after load: it leaves the page dirty
+  load({}); link.unlink(true); // after load: it leaves the page dirty
 }
 
 // Builds a real .docx from the page with the "docx" library.

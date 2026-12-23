@@ -58,15 +58,16 @@ async function showRecent() {
     b.onclick = async () => {
       const msg = document.getElementById('recentMsg');
       msg.textContent = '';
-      b.disabled = true; // a second click while it opens would open it twice
+      const all = [...box.children]; // a second click, on any entry, while one opens would open twice
+      all.forEach(x => { x.disabled = true; });
       const r = await window.deskFiles.openRecent(it.key);
-      b.disabled = false;
+      all.forEach(x => { x.disabled = false; });
       if (r && r.error === 'gone') {
         msg.textContent = 'This file is no longer there.';
         const next = b.nextElementSibling || b.previousElementSibling; b.remove();
         if (next) next.focus(); else document.getElementById('recent').hidden = true;
       }
-      else if (r && r.error) msg.textContent = r.error;
+      else if (r && r.error) { msg.textContent = r.error; b.focus(); }
     };
     box.append(b);
   }
