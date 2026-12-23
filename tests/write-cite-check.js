@@ -498,6 +498,16 @@ window.T = {
     await check('at most 2,000 sources are read', `[citeSources.length, T.dialogs()]`, [2000, ['A document can have up to 2,000 sources: 5 more were left out.']]);
   });
 
+  // Fix round 2.
+  await step('a table inside an inline element in a cell', async () => {
+    for (const [name, cell] of [['inline-block', 'Label <div style="display:inline-block"><table><tr><td>INNER</td></tr></table></div>'], ['inline-table', 'Label <table style="display:inline-table"><tr><td>INNER</td></tr></table>']]) {
+      await ev(`T.open(${J('<table><tr><td>' + cell + '</td></tr></table><p>after</p>')})`);
+      await ev(reopen);
+      await check(`${name} table in a cell survives save and reopen`, `__z.file('word/document.xml').async('string').then(x => { const d = T.xml(x), tcs = [...d.getElementsByTagName('w:tc')];
+        return [x.includes('INNER'), tcs.every(tc => [...tc.children].at(-1).nodeName === 'w:p'), page.textContent.includes('INNER'), page.textContent.includes('Label'), T.dialogs()]; })`, [true, true, true, true, []]);
+    }
+  });
+
   console.log(fails ? `\n${fails} FAILED` : '\nall citation checks OK');
   process.exit(fails ? 1 : 0);
 })().catch(e => { console.log('FAIL ' + e.message); process.exit(1); });

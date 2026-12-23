@@ -1352,7 +1352,8 @@ function docxKit(rec, imgs, cites) {
   const H = { H1: D.HeadingLevel.HEADING_1, H2: D.HeadingLevel.HEADING_2, H3: D.HeadingLevel.HEADING_3, H4: D.HeadingLevel.HEADING_4 };
   // Two or more inline nodes side by side (text and a citation in a table cell) make one paragraph; a single one is
   // written as before.
-  const inline = n => n.nodeType === 3 || (n.nodeType === 1 && n.tagName !== 'BR' && !pager.isGap(n) && getComputedStyle(n).display.startsWith('inline'));
+  // Not an element that is or holds a table or list (inline-block, inline-table): runs() skips those, blocks() writes them.
+  const inline = n => n.nodeType === 3 || (n.nodeType === 1 && n.tagName !== 'BR' && !pager.isGap(n) && !n.matches('table,ul,ol') && !n.querySelector('table,ul,ol') && getComputedStyle(n).display.startsWith('inline'));
   function blocks(root, level = 0, listType = null) {
     const out = [], kids = [...root.childNodes];
     for (let i = 0; i < kids.length; i++) {
