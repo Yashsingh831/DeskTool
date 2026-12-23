@@ -1868,7 +1868,7 @@ document.execCommand('defaultParagraphSeparator', false, 'p');
 let stored = null; try { stored = JSON.parse(localStorage.getItem(KEY)); } catch {}
 let link = null; // made after the autosave is loaded: loading it is no edit
 load(stored || {});
-link = FileLink({ app: 'write', key: KEY, docname, load: openBytes, bytes: async () => new Uint8Array(await (await docxBlob()).arrayBuffer()), defaultExt: 'docx', accept: '.docx,.html,.htm,.txt,.doc,.md,.rtf' });
+link = FileLink({ app: 'write', key: KEY, docname, load: openBytes, bytes: async () => new Uint8Array(await (await docxBlob()).arrayBuffer()), defaultExt: 'docx', accept: '.docx,.html,.htm,.txt,.doc,.md,.rtf', hasContent: () => page.innerText.trim() !== '' });
 
 /* ---------- Claude ---------- */
 const claudeCtx = () => { const t = selText().trim(); if (t) return { label: `selected text (${t.split(/\s+/).length} words)`, text: t }; const all = withNames(() => pager.cleanText(page)).trim(); return { label: `the whole document (${all ? all.split(/\s+/).length : 0} words)`, text: all }; };

@@ -497,6 +497,19 @@ async function write() {
   await confirmNew('newDoc');
   await check('New: unlinked', `[link.linked(), localStorage.getItem('desk.write.link')]`, [false, null]);
 
+  // ---- a draft restored after a restart (never saved, so not "unsaved"): a Recent click still asks ----
+  await edit('draft');
+  await sleep(900);
+  await reload();
+  await check('draft restored: unlinked, clean, has the text', `[link.linked(), link.isDirty(), page.innerText.includes('draft')]`, [false, false, true]);
+  await ev(`deskFiles.recent().then(l => deskFiles.openRecent(l.find(e => e.name === 'as.docx').key)).then(() => 0)`);
+  await waitFor(`${dlgMsg} !== ''`);
+  await check('draft + Recent: asks', dlgMsg, 'Changes you have not saved to a file will be replaced.');
+  await ev(`[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent === 'Cancel').click(); 0`);
+  await sleep(400);
+  await check('…Cancel keeps the draft', `[page.innerText.includes('draft'), link.linked()]`, [true, false]);
+
+  await confirmNew('newDoc');
   await sleep(900);
   await reload();
 }

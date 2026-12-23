@@ -191,12 +191,14 @@ const confirmBox = async (title, message, ok = 'OK') => !!(await ask(title, [], 
    opened from or first saved to (installed app only; the browser keeps pickFile and downloads).
    load(name, buffer) opens like Open and resolves truthy on success; bytes(ext) gives the file's bytes;
    defaultExt (a string or a function) is the format a first Save asks for; accept is the browser picker's list;
-   onSave, if given, is the app's own Save (with its prompts), which the moved-or-deleted bar's Save as runs.
+   onSave, if given, is the app's own Save (with its prompts), which the moved-or-deleted bar's Save as runs;
+   hasContent(), if given, says an unlinked document has text worth asking about before a Recent file replaces it
+   (an app whose open cannot be undone passes it).
    load calls lossy() when the file had parts it could not keep: the first save over that file asks first.
    The link is kept under <key>.link, never inside the document, so undo and the autosave never carry it.
    The app calls autosaved(ok) right after each autosave of KEY: the record is written only then, so it always
    describes the autosaved document; it is removed at once when the document stops being the linked file's. */
-function FileLink({ app, key, docname, load, bytes, defaultExt, accept, onSave }) {
+function FileLink({ app, key, docname, load, bytes, defaultExt, accept, onSave, hasContent }) {
   const files = window.deskFiles, LK = key + '.link', appTitle = 'Desk ' + app[0].toUpperCase() + app.slice(1);
   const statusEl = document.getElementById('saved');
   let id = null, name = '', ext = '', rkey = null, stamp = null;
@@ -309,7 +311,7 @@ function FileLink({ app, key, docname, load, bytes, defaultExt, accept, onSave }
   if (files) {
     files.onIncoming(async f => {
       if (f.error) return say('Open', f.error);
-      if (unsaved && !(await confirmBox('Open', 'Changes you have not saved to a file will be replaced.', 'Open'))) return;
+      if ((unsaved || (!id && hasContent?.())) && !(await confirmBox('Open', 'Changes you have not saved to a file will be replaced.', 'Open'))) return;
       adoptNow(f);
     });
     addEventListener('focus', async () => {
