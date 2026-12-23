@@ -309,7 +309,7 @@ let saveTimer;
 const bookJson = () => JSON.stringify({ ...book, macros: undefined, ...Object.fromEntries(VBA_KEYS.map(k => [k, undefined])) });
 function swapBook(next) { const old = book; book = next; if (Object.hasOwn(next, 'macros')) return; for (const k of ['macros', ...VBA_KEYS]) if (old[k] !== undefined) book[k] = old[k]; }
 function snapshot(full) { if (running) return; undoStack.push(full ? JSON.stringify(book) : bookJson()); if (undoStack.length > 100) undoStack.shift(); redoStack.length = 0; }
-function restore(from, to) { finishAway(); if (!from.length) return; if (recording) note(UNDO_NOTE); const next = JSON.parse(from.pop()); to.push(Object.hasOwn(next, 'macros') ? JSON.stringify(book) : bookJson()); swapBook(next); const sel = [anchor, cur]; useSheet(Math.min(book.active, book.sheets.length - 1)); [anchor, cur] = sel; docname.value = book.name; changed(); }
+function restore(from, to) { finishAway(); if (!from.length) return; if (recording) note(UNDO_NOTE); const next = JSON.parse(from.pop()); to.push(Object.hasOwn(next, 'macros') ? JSON.stringify(book) : bookJson()); swapBook(next); if (Object.hasOwn(next, 'macros')) link.unlink(); /* undo past an Open, Reload or New: that book is not the linked file's */ const sel = [anchor, cur]; useSheet(Math.min(book.active, book.sheets.length - 1)); [anchor, cur] = sel; docname.value = book.name; changed(); }
 function changed() {
   if (running) return engine.reset(); // a macro run renders once, at its end
   book.name = docname.value;
@@ -1627,7 +1627,7 @@ showVbaBar(false);
 book.view = { grid: true, heads: true, zoom: 100, formulas: false, ...(book.view || {}) };
 docname.value = book.name;
 // bytes is late-bound so the checks can wrap fileBytes
-const link = FileLink({ app: 'grid', key: KEY, docname, load: openBuffer, bytes: ext => fileBytes(ext), defaultExt: () => book.vba ? 'xlsm' : 'xlsx', accept: '.xlsx,.xlsm,.xls,.ods,.csv,.json' });
+const link = FileLink({ app: 'grid', key: KEY, docname, load: (n, b) => (finishAway(), openBuffer(n, b)), bytes: ext => fileBytes(ext), defaultExt: () => book.vba ? 'xlsm' : 'xlsx', accept: '.xlsx,.xlsm,.xls,.ods,.csv,.json' });
 useSheet(Math.min(book.active || 0, book.sheets.length - 1));
 setZoom(book.view.zoom);
 wrap.focus();

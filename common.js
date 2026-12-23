@@ -246,10 +246,10 @@ function FileLink({ app, key, docname, load, bytes, defaultExt, accept }) {
     const dialog = as || !id || state === 'gone';
     const e = dialog ? want || ext || (typeof defaultExt === 'function' ? defaultExt() : defaultExt) : ext;
     const base = (docname.value || 'Untitled').replace(/[\\/:*?"<>|]/g, '-').slice(0, 200);
+    const gen = edits; // an edit made while the bytes are built is not in the file
     let data;
     try { data = await bytes(e); } catch (err) { say('Save', 'Could not save the file: ' + err.message); return false; }
     if (!files) { download(base + '.' + e, new Blob([data])); if (statusEl) statusEl.textContent = 'Saved to Downloads'; return true; }
-    const gen = edits;
     const r = await files.save({ id, name: base, ext: e, buffer: data, as: dialog, copy: !dialog && (copy || keepMine) });
     if (!r) return false;
     if (r.error) { say('Save', 'Could not save the file: ' + r.error); return false; }

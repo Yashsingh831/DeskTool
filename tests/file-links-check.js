@@ -154,6 +154,33 @@ const CHANGED = 'This file was changed on another device or app.', GONE = 'This 
   await closeDialogs();
   await check('conflict copy: still opened and linked', `__open.then(r => [r.linked, S().cells.A1, document.title])`, [true, 'r', 'r.xlsx — Desk Grid']);
 
+  // ---- undo past an Open or a Reload unlinks: Save must not write the older book over the file ----
+  const rBytes = fs.readFileSync(P('r.xlsx'));
+  await ev(`wrap.focus(); 0`); await press('z', 2);
+  await dialog(P('undo-open.xlsx'));
+  await ctrlS();
+  await waitFor(`document.title === 'undo-open.xlsx — Desk Grid'`);
+  eq('undo Open + Ctrl+S: dialog, r.xlsx untouched', [fs.existsSync(P('undo-open.xlsx')), Buffer.compare(fs.readFileSync(P('r.xlsx')), rBytes)], [true, 0]);
+  await dialog(P('r.xlsx'));
+  await ev(`openBook()`);
+  await closeDialogs(); // the conflict-copy notice again
+  writeXlsx(P('r.xlsx'), 'r reloaded', 8);
+  const r2Bytes = fs.readFileSync(P('r.xlsx'));
+  await focusWin();
+  await waitFor(`${barText} !== ''`);
+  await barClick('Reload');
+  await waitFor(`S().cells.A1 === 'r reloaded'`);
+  await ev(`wrap.focus(); 0`); await press('z', 2);
+  await check('undo Reload: older book back, unlinked', `[S().cells.A1, link.linked()]`, ['r', false]);
+  await dialog(P('undo-reload.xlsx'));
+  await ctrlS();
+  await waitFor(`document.title === 'undo-reload.xlsx — Desk Grid'`);
+  eq('undo Reload + Ctrl+S: dialog, r.xlsx keeps the disk version', [fs.existsSync(P('undo-reload.xlsx')), Buffer.compare(fs.readFileSync(P('r.xlsx')), r2Bytes)], [true, 0]);
+
+  // ---- a macro run marks the document unsaved ----
+  await ev(`book.macros = [{ name: 'M', relative: false, origin: 'A1', steps: [{ op: 'select', ref: 'D1' }, { op: 'type', raw: 'm' }] }]; 0`);
+  await check('macro run: unsaved', `Promise.resolve(runMacro('M')).then(r => [r.ok, link.isDirty(), document.title])`, [true, true, 'undo-reload.xlsx • — Desk Grid']);
+
   // ---- New workbook clears the link ----
   await ev(`window.__new = newBook(); 0`);
   await waitFor(`!!document.querySelector('dialog[open] .primary')`);
