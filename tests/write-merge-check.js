@@ -65,7 +65,7 @@ window.T = {
     // A message dialog stays open (and its promise pending) until closed: stop waiting once one shows.
     try { await Promise.race([selectRecipients(), new Promise(r => { const t = setInterval(() => document.querySelector('dialog.dlg[open]') && (clearInterval(t), r()), 20); })]); } finally { window.pickFile = p; }
   },
-  async openFile(name, text) { const p = window.pickFile; window.pickFile = async () => ({ name, buffer: new TextEncoder().encode(text).buffer }); try { await openDoc(); } finally { window.pickFile = p; } await T.settle(); },
+  async openFile(name, text) { await openBytes(name, new TextEncoder().encode(text).buffer); await T.settle(); },
   chips: () => [...page.querySelectorAll('.mf')].map(m => [m.dataset.field, m.textContent, m.getAttribute('contenteditable')]),
   status() { ribbon.show('Mailings'); return ribbon.el('mstatus').textContent; },
   dialogs() { const m = [...document.querySelectorAll('dialog.dlg[open]')].map(d => d.querySelector('.msg')?.textContent || ''); document.querySelectorAll('dialog.dlg').forEach(d => d.close()); return m; },
@@ -292,7 +292,7 @@ window.T = {
   const fld = n => `(x => (x.match(/<w:fldSimple[^>]*${n}[^>]*>[\\s\\S]*?<\\/w:fldSimple>/) || [''])[0])`;
   await step('template docx has MERGEFIELD', async () => {
     await ev(`T.recips('people.csv', ${JSON.stringify(PEOPLE)}).then(() => T.open('<p>Dear «First name», <b>«City»</b> <ins data-author="X" data-date="2026-01-01T00:00:00Z">«Zip»</ins> <a href="https://example.test/">«City»</a></p>')).then(() => setPreview(true, 1))
-      .then(() => T.capture(() => save('docx'))).then(b => { window.__tdocx = b; setPreview(false); })`);
+      .then(() => docxBlob()).then(b => { window.__tdocx = b; setPreview(false); })`);
     const xml = `T.docXml(() => Promise.resolve(__tdocx).then(b => (window.download('x', b))))`;
     await check('template docx has MERGEFIELD', `${xml}.then(x => [x.includes('MERGEFIELD'), x.includes('MERGEFIELD &quot;First name&quot;') || x.includes('MERGEFIELD "First name"'), x.includes('«First name»'), ${fld('First name')}(x).includes('«First name»')])`, [true, true, true, true]);
     await check('a bold field run is bold', `${xml}.then(x => ${fld('City')}(x).includes('<w:b/>'))`, true);
@@ -303,12 +303,12 @@ window.T = {
   await step('other simple fields open as before', async () => {
     await check('other simple fields open as before', `(async () => { await loadScript('vendor/docx.umd.js'); const D = docx;
       const b = await D.Packer.toBlob(new D.Document({ sections: [{ children: [new D.Paragraph({ children: [new D.TextRun('a '), new D.SimpleField(' DATE ', 'cached date'), new D.TextRun(' '), new D.SimpleMailMergeField('City')] })] }] }));
-      const p = window.pickFile; window.pickFile = async () => ({ name: 'f.docx', buffer: await b.arrayBuffer() }); try { await openDoc(); } finally { window.pickFile = p; } await T.settle();
+      await openBytes('f.docx', await b.arrayBuffer()); await T.settle();
       return [page.textContent.includes('cached date'), T.chips().map(c => c[0])]; })()`, [false, ['City']]);
   });
 
   await step('docx reopen gives chips', async () => {
-    await ev(`(async () => { const p = window.pickFile; window.pickFile = async () => ({ name: 'letter.docx', buffer: await __tdocx.arrayBuffer() }); try { await openDoc(); } finally { window.pickFile = p; } await T.settle(); })()`);
+    await ev(`(async () => { await openBytes('letter.docx', await __tdocx.arrayBuffer()); await T.settle(); })()`);
     await check('docx reopen gives chips', `[!!page.querySelector('.mf[data-field="First name"]'), !!page.querySelector('.mf[data-field="City"]')]`, [true, true]);
   });
 

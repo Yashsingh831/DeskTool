@@ -312,7 +312,7 @@ window.T = {
   await check('copy across a table gap row', `(async () => { const g = page.querySelector('tr.pg'), a = g.previousElementSibling.cells[0].firstChild, b = g.nextElementSibling.cells[0].firstChild; const h = await T.copyHtml(T.span(a, 0, b, 3)); return [h.includes('<table'), /class="[^"]*\\bpg\\b/.test(h), h.includes(b.data.slice(0, 3))]; })()`, [true, false, true]);
   await check('.docx has no gap paragraphs', `(async () => {
     await loadScript('vendor/jszip.min.js'); await T.open(T.bigDoc(10));
-    const paras = async () => { const b = await T.capture(() => saveDocx()); const x = await (await JSZip.loadAsync(b)).file('word/document.xml').async('string'); return (x.match(/<w:p[ >]/g) || []).length; };
+    const paras = async () => { const b = await docxBlob(); const x = await (await JSZip.loadAsync(b)).file('word/document.xml').async('string'); return (x.match(/<w:p[ >]/g) || []).length; };
     const paged = await paras(); setWeb(true); await T.settle(); const web = await paras(); setWeb(false); await T.settle();
     return [page.querySelectorAll('.pg').length > 0, paged === web];
   })()`, [true, true]);
@@ -418,7 +418,7 @@ window.T = {
     try {
       pager.cleanText = r => (seen.push(pager.pending), ct(r));
       const p1 = force(); wordCount(); document.querySelector('dialog[open]')?.close();
-      const p2 = force(); pager.isGap = g => (first ??= pager.pending, ig(g)); await T.capture(() => save('docx')); pager.isGap = ig;
+      const p2 = force(); pager.isGap = g => (first ??= pager.pending, ig(g)); await docxBlob(); pager.isGap = ig;
       const p3 = force(); dispatchEvent(new Event('beforeprint')); const p4 = pager.pending;
       return [p1, seen[0], p2, first, p3, p4, T.textInGaps()];
     } finally { pager.cleanText = ct; pager.isGap = ig; dispatchEvent(new Event('afterprint')); await T.settle(); }
@@ -634,7 +634,7 @@ window.T = {
   } catch (e) { fails++; console.log(`FAIL 150 sheets print ${size} ${orient} — ${e.message.split('\n')[0]}`); }
   await check('.docx fields', `(async () => {
     load({ html: T.bigDoc(3), footer: 'Confidential' }); await T.settle(); insertPageNumber('bottom', 'right', 'pageof'); setLayout('firstPage', true); setLayout('startAt', 5); await T.settle();
-    await loadScript('vendor/jszip.min.js'); const z = await JSZip.loadAsync(await T.capture(() => saveDocx()));
+    await loadScript('vendor/jszip.min.js'); const z = await JSZip.loadAsync(await docxBlob());
     const feet = await Promise.all(Object.keys(z.files).filter(f => /^word\\/footer\\d*\\.xml$/.test(f)).map(f => z.file(f).async('string')));
     const doc = await z.file('word/document.xml').async('string'), sp = doc.slice(doc.lastIndexOf('<w:sectPr'));
     const f = feet.find(x => x.includes('Confidential')) || '', paras = f.match(/<w:p[ >][\\s\\S]*?<\\/w:p>/g) || [];

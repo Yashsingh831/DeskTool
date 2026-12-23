@@ -378,8 +378,8 @@ const pptxChecks = async () => {
           'ppt/charts/chart2.xml': chartXml('<c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:ser><c:tx><c:v>Empty</c:v></c:tx></c:ser></c:barChart>'),
           'ppt/charts/chart3.xml': chartXml('<c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>' + ser('Bars', ['X', 'Y'], [5, 6]) + '</c:barChart><c:lineChart>' + ser('Line', ['X', 'Y'], [7, 8]) + '</c:lineChart>'),
           'ppt/media/big.mp4': new Uint8Array(1000) });
-      const pf = pickFile, cap = MEDIA_MAX;
-      try { pickFile = async () => ({ name: 'parts.pptx', buffer: buf }); MEDIA_MAX = 500; await openDeck(); } finally { pickFile = pf; MEDIA_MAX = cap; }
+      const cap = MEDIA_MAX;
+      try { MEDIA_MAX = 500; await openDeckBytes('parts.pptx', buf); } finally { MEDIA_MAX = cap; }
       const msgs = ${closeDialogs};
       return { msgs, charts: S().els.filter(e => e.type === 'chart').map(e => e.chart), media: S().els.filter(e => MEDIA[e.type] || e.type === 'image').length, flag: 'skipped' in deck };
     })()`);
@@ -411,8 +411,7 @@ const pptxChecks = async () => {
       const newer = '<mc:AlternateContent><mc:Choice Requires="cx1"><p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="6" name="W"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="6096000" cy="3429000"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/drawing/2014/chartex"><cx:chart r:id="rId3"/></a:graphicData></a:graphic></p:graphicFrame></mc:Choice><mc:Fallback>' + text('Fallback') + '</mc:Fallback></mc:AlternateContent>';
       const bars = chartXml('<c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>' + ser('Bars', ['X', 'Y'], [5, 6]) + '</c:barChart>');
       const buf = await mkPptx([text('First') + group + newer + frame('rId4'), text('Second')], [['rId2', 'chart', '../charts/chart1.xml'], ['rId3', 'chart', '../charts/chartEx1.xml'], ['rId4', 'chart', '../charts/chart2.xml']], { 'ppt/charts/chart1.xml': bars, 'ppt/charts/chart2.xml': bars, 'ppt/charts/chartEx1.xml': '<cx:chartSpace xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex"/>' });
-      const pf = pickFile;
-      try { pickFile = async () => ({ name: 'grouped.pptx', buffer: buf }); await openDeck(); } finally { pickFile = pf; }
+      await openDeckBytes('grouped.pptx', buf);
       const msgs = ${closeDialogs};
       return { msgs, slides: deck.slides.map(s => s.els.map(e => e.type === 'chart' ? 'chart ' + e.chart.series[0]?.name : e.html.replace(/<[^>]+>/g, ''))) };
     })()`);

@@ -236,9 +236,10 @@ function changed() {
   autosave();
 }
 function autosave() {
+  link?.dirty();
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
-    try { localStorage.setItem(KEY, JSON.stringify({ name: docname.value, html: templateHTML(page), header: hdr.innerHTML, footer: ftr.innerHTML, layout, sources: citeSources, citeStyle, wordStyle: citeWordKeep?.style === citeStyle ? citeWordKeep.word : null })); document.getElementById('saved').textContent = 'Saved on this computer'; }
+    try { localStorage.setItem(KEY, JSON.stringify({ name: docname.value, html: templateHTML(page), header: hdr.innerHTML, footer: ftr.innerHTML, layout, sources: citeSources, citeStyle, wordStyle: citeWordKeep?.style === citeStyle ? citeWordKeep.word : null })); if (!link?.linked() || link.isDirty()) document.getElementById('saved').textContent = 'Saved on this computer'; } // keeps "Saved to <file>" after a save
     catch { document.getElementById('saved').textContent = 'Too large to autosave — use File › Save'; }
   }, 600);
 }
@@ -1103,8 +1104,12 @@ const DOCXLIB = 'vendor/docx.umd.js';
 
 async function openDoc() {
   if (mergeBusy()) return;
-  const f = await pickFile('.docx,.html,.htm,.txt,.doc,.md,.rtf', 'buffer');
-  const name = baseName(f.name);
+  return link.open();
+}
+// Opens a file's bytes (Open, Reload, a recent file); true when it opened.
+async function openBytes(fileName, buffer) {
+  if (mergeBusy()) return false;
+  const f = { name: fileName, buffer }, name = baseName(fileName);
   try {
     if (/\.docx$/i.test(f.name)) {
       await loadScript(MAMMOTH);
@@ -1115,13 +1120,14 @@ async function openDoc() {
       load({ name, html: tc.mark(cleanHtml(r.value)), sources: c?.sources, citeStyle: id || 'apa', wordStyle: c && !id ? c.word : null });
       if (c?.dropped) say('Sources', `A document can have up to ${Cite.MAX_SOURCES.toLocaleString('en')} sources: ${c.dropped} more were left out.`);
       if (tc.other) say('Open', 'This file has tracked changes Write cannot show as changes, such as formatting changes, moved text, or added or removed paragraph breaks and table rows. They appear without change marks, and saving does not keep them as tracked changes.');
-      return;
+      return true;
     }
     const text = new TextDecoder().decode(f.buffer);
-    if (/\.(txt|md)$/i.test(f.name)) return load({ name, html: text.split(/\r?\n/).map(l => `<p>${escapeHtml(l) || '<br>'}</p>`).join('') });
-    if (/\.(doc|rtf)$/i.test(f.name) && !/<html/i.test(text)) return say('Open', 'Old .doc and .rtf files are not supported. Open them in Word Online or LibreOffice and save as .docx first.');
+    if (/\.(txt|md)$/i.test(f.name)) { load({ name, html: text.split(/\r?\n/).map(l => `<p>${escapeHtml(l) || '<br>'}</p>`).join('') }); return true; }
+    if (/\.(doc|rtf)$/i.test(f.name) && !/<html/i.test(text)) { say('Open', 'Old .doc and .rtf files are not supported. Open them in Word Online or LibreOffice and save as .docx first.'); return false; }
     load({ name, html: cleanHtml(text) });
-  } catch (err) { say('Open', 'Could not open the file: ' + err.message); }
+    return true;
+  } catch (err) { say('Open', 'Could not open the file: ' + err.message); return false; }
 }
 
 // Mammoth accepts insertions and drops deletions, so before it runs each run inside a w:ins/w:del gets the character
@@ -1280,16 +1286,15 @@ function citeMarkers(d, nonce) {
 async function newDoc() {
   if (mergeBusy()) return;
   if (page.innerText.trim() && !(await confirmBox('New document', 'Start a new document? Anything you have not saved to a file will be replaced.', 'New document'))) return;
-  load({});
+  load({}); link.unlink();
 }
 
 // Builds a real .docx from the page with the "docx" library.
-async function saveDocx() {
-  try { await loadScript(DOCXLIB); } catch (err) { return say('Save', err.message + '\nYou can still save as .doc from the File tab.'); }
+async function docxBlob() {
+  try { await loadScript(DOCXLIB); } catch (err) { throw new Error(err.message + '\nYou can still save as .doc from the File tab.'); }
   paginateNow();
   const cites = citeMarks(), kit = docxKit(undefined, undefined, cites);
-  download((docname.value || 'Document') + '.docx', await citeZip(await window.docx.Packer.toBlob(docxDoc([docxSection(kit, docxChildren(page, kit), layout.startAt)])), cites));
-  document.getElementById('saved').textContent = 'Saved to Downloads';
+  return citeZip(await window.docx.Packer.toBlob(docxDoc([docxSection(kit, docxChildren(page, kit), layout.startAt)])), cites);
 }
 const plainMarks = f => { document.body.classList.add('plainmarks'); try { return f(); } finally { document.body.classList.remove('plainmarks'); } };
 // The body's Word paragraphs, from the page (or any element laid out like it).
@@ -1544,10 +1549,12 @@ async function printMerged() {
   finally { clearTimeout(timer); wait.abort(); document.body.classList.remove('mprint'); box.textContent = ''; css.textContent = was; mergeEnd(); }
 }
 
+// Save (no kind) writes to the linked file, or asks where; Save as .docx asks and links to the new file. The rest are exports.
 function save(kind) {
+  if (!kind) return link.save();
+  if (kind === 'docx') return link.save({ as: true, ext: 'docx' });
   const name = docname.value || 'Document';
   const body = templateHTML(page, true);
-  if (kind === 'docx') return saveDocx().catch(err => say('Save', 'Could not create the .docx: ' + err.message));
   if (kind === 'pdf') return window.print();
   if (kind === 'txt') return download(name + '.txt', withNames(() => pager.cleanText(page)), 'text/plain');
   const head = `<meta charset="utf-8"><title>${escapeHtml(name)}</title>`;
@@ -1578,7 +1585,7 @@ const ribbon = buildRibbon(document.getElementById('ribbon'), [
     { name: 'Document', items: [
       { label: 'New', icon: '📄', big: true, title: 'New document (Ctrl+N)', on: newDoc },
       { label: 'Open', icon: '📂', big: true, title: 'Open .docx, .html, .txt (Ctrl+O)', on: openDoc },
-      { label: 'Save', icon: '💾', big: true, title: 'Save as Word document .docx (Ctrl+S)', on: () => save('docx') },
+      { label: 'Save', icon: '💾', big: true, title: 'Save as Word document .docx (Ctrl+S)', on: () => save() },
       { t: 'menu', label: 'Save as', icon: '📑', big: true, items: [['Word document (.docx)', () => save('docx')], ['Word 97–2003 (.doc)', () => save('doc')], ['PDF (print to PDF)', () => save('pdf')], ['Web page (.html)', () => save('html')], ['Plain text (.txt)', () => save('txt')]] },
       { label: 'Print', icon: '🖨', big: true, title: 'Ctrl+P', on: () => window.print() },
     ] },
@@ -1823,7 +1830,7 @@ addEventListener('afterprint', () => { if (!printing) return; printing = false; 
 page.addEventListener('load', () => repaginate({ full: true }), true); // images change height when they finish loading
 document.fonts.addEventListener('loadingdone', () => repaginate({ full: true }));
 docname.addEventListener('input', changed);
-document.getElementById('qaSave').onclick = () => save('docx');
+document.getElementById('qaSave').onclick = () => save();
 document.getElementById('qaUndo').onclick = () => exec('undo');
 document.getElementById('qaRedo').onclick = () => exec('redo');
 document.getElementById('readBtn').onclick = toggleRead;
@@ -1850,7 +1857,7 @@ document.addEventListener('keydown', e => {
   if ((k === 'z' || k === 'y') && !e.altKey && [page, hdr, ftr].includes(document.activeElement) && ownHistory(k === 'y' || e.shiftKey)) return e.preventDefault();
   if (e.shiftKey && (e.key === '>' || e.key === '.')) { e.preventDefault(); return growFont(1); }
   if (e.shiftKey && (e.key === '<' || e.key === ',')) { e.preventDefault(); return growFont(-1); }
-  const map = { s: () => save('docx'), p: () => window.print(), h: () => findReplace(true), f: () => findReplace(false), k: insertLink, e: () => exec('justifyCenter'), l: () => exec('justifyLeft'), r: () => exec('justifyRight'), j: () => exec('justifyFull'), o: openDoc, n: newDoc };
+  const map = { s: () => save(), p: () => window.print(), h: () => findReplace(true), f: () => findReplace(false), k: insertLink, e: () => exec('justifyCenter'), l: () => exec('justifyLeft'), r: () => exec('justifyRight'), j: () => exec('justifyFull'), o: openDoc, n: newDoc };
   if (map[k] && !e.shiftKey && !e.altKey) { e.preventDefault(); map[k](); }
 });
 
@@ -1858,7 +1865,9 @@ document.addEventListener('keydown', e => {
 document.execCommand('styleWithCSS', false, true);
 document.execCommand('defaultParagraphSeparator', false, 'p');
 let stored = null; try { stored = JSON.parse(localStorage.getItem(KEY)); } catch {}
+let link = null; // made after the autosave is loaded: loading it is no edit
 load(stored || {});
+link = FileLink({ app: 'write', key: KEY, docname, load: openBytes, bytes: async () => new Uint8Array(await (await docxBlob()).arrayBuffer()), defaultExt: 'docx', accept: '.docx,.html,.htm,.txt,.doc,.md,.rtf' });
 
 /* ---------- Claude ---------- */
 const claudeCtx = () => { const t = selText().trim(); if (t) return { label: `selected text (${t.split(/\s+/).length} words)`, text: t }; const all = withNames(() => pager.cleanText(page)).trim(); return { label: `the whole document (${all ? all.split(/\s+/).length : 0} words)`, text: all }; };

@@ -242,12 +242,21 @@ const internIds = new Map(), interned = [];
 const freeze = () => JSON.stringify(deck, (k, v) => (typeof v === 'string' && (v.startsWith('\0') || (v.length > 1000 && v.startsWith('data:'))) ? (internIds.has(v) || internIds.set(v, interned.push(v) - 1), '\0img:' + internIds.get(v)) : v)); // strings starting \0 go through the table too, so a token is never ambiguous
 const thaw = j => JSON.parse(j, (k, v) => (typeof v === 'string' && v.startsWith('\0img:') ? interned[+v.slice(5)] : v));
 function snapshot(s = freeze()) { undoStack.push(s); if (undoStack.length > 40) undoStack.shift(); redoStack.length = 0; }
-function restore(from, to) { if (!from.length) return; to.push(freeze()); deck = thaw(from.pop()); current = Math.min(current, deck.slides.length - 1); docname.value = deck.name; selId = editingId = null; renderAll(); persist(); }
+// A snapshot taken by Open, Reload or New starts with WHOLE: undoing or redoing past it leaves the linked file's deck.
+const WHOLE = '\u0001';
+function restore(from, to) {
+  if (!from.length) return;
+  const s = from.pop(), whole = s[0] === WHOLE;
+  to.push((whole ? WHOLE : '') + freeze()); deck = thaw(whole ? s.slice(1) : s);
+  if (whole) link.unlink(); // that deck is not the linked file's
+  current = Math.min(current, deck.slides.length - 1); docname.value = deck.name; selId = editingId = null; renderAll(); persist();
+}
 function persist() {
   deck.name = docname.value;
+  link.dirty();
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
-    try { localStorage.setItem(KEY, JSON.stringify(deck)); $('saved').textContent = 'Saved on this computer'; }
+    try { localStorage.setItem(KEY, JSON.stringify(deck)); if (!link.linked() || link.isDirty()) $('saved').textContent = 'Saved on this computer'; } // keeps "Saved to <file>" after a save
     catch { $('saved').textContent = 'Too large to autosave (pictures) — use File › Save'; }
   }, 500);
 }
@@ -281,10 +290,10 @@ function startEditing(id) {
 }
 function stopEditing() {
   if (!editingId) return;
-  const d = editor.querySelector(`.el[data-id="${editingId}"]`), e = findEl(editingId);
+  const d = editor.querySelector(`.el[data-id="${editingId}"]`), e = findEl(editingId), was = e?.html;
   if (d && e) { const txt = d.querySelector('.txt'); txt.contentEditable = 'false'; d.classList.remove('editing'); if (!txt.innerText.trim() && !txt.querySelector('img,table')) txt.innerHTML = ''; e.html = txt.innerHTML; }
   editingId = null;
-  refreshThumb(); persist();
+  refreshThumb(); if (e?.html !== was) persist(); // clicking into a box and out is no edit
 }
 editor.addEventListener('input', e => { const d = e.target.closest('.el'); const el = d && findEl(d.dataset.id); if (el) { el.html = d.querySelector('.txt').innerHTML; refreshThumb(); persist(); } });
 
@@ -677,12 +686,14 @@ const hex6 = c => { if (/^#[0-9a-f]{6}$/i.test(c)) return c.slice(1).toUpperCase
 // 'transparent' (No fill) or anything hex6 can't read saves as no fill: pptxgenjs then writes <a:noFill/>.
 const solidFill = c => (c && hex6(c) ? { color: hex6(c) } : undefined);
 
-async function savePptx() {
-  try { await loadScript(PPTXGEN); } catch (err) { return say('Save', err.message + '\nYou can still save as a Show file or PDF.'); }
-  const left = [], bytes = await pptxBytes(left);
-  download((docname.value || 'Presentation') + '.pptx', bytes, 'application/vnd.openxmlformats-officedocument.presentationml.presentation');
-  $('saved').textContent = 'Saved to Downloads';
-  if (left.length) say('Save', 'Saved, but some parts could not go into the .pptx:\n' + left.map(x => '• ' + x).join('\n'));
+// The bytes of a linked or saved file: the Show file is deckJson(), .pptx comes from pptxBytes. pptxLeft: what the
+// last .pptx could not hold, said once the save is done.
+let pptxLeft = [];
+async function fileBytes(ext) {
+  if (ext === 'show.json') return new TextEncoder().encode(await deckJson());
+  try { await loadScript(PPTXGEN); } catch (err) { throw new Error(err.message + '\nYou can still save as a Show file or PDF.'); }
+  pptxLeft = [];
+  return pptxBytes(pptxLeft);
 }
 const PPTX_CHARTS = { col: ['bar', { barDir: 'col' }], stacked: ['bar', { barDir: 'col', barGrouping: 'stacked' }], bar: ['bar', { barDir: 'bar' }], line: ['line'], area: ['area'], scatter: ['scatter'], pie: ['pie'], doughnut: ['doughnut'] };
 const PPTX_PALETTE = Array.from({ length: CHART_MAX.rows }, (_, i) => CHART_PALETTE[i % CHART_PALETTE.length].slice(1)); // pie colours go per category
@@ -1153,8 +1164,10 @@ async function deckJson() {
   }
   return JSON.stringify(out);
 }
-async function openDeck() {
-  const f = await pickFile('.pptx,.json', 'buffer');
+async function openDeck() { return link.open(); }
+// Opens a file's bytes (Open, Reload, a recent file); true when it opened.
+async function openDeckBytes(fileName, buffer) {
+  const f = { name: fileName, buffer };
   try {
     let d;
     if (/\.pptx$/i.test(f.name)) {
@@ -1169,17 +1182,21 @@ async function openDeck() {
       if (left.length) say('Open', 'Left out, larger than 200 MB: ' + left.join(', '));
     }
     if (!Object.hasOwn(THEMES, d.theme)) d.theme = 'office';
-    snapshot(); deck = d; docname.value = deck.name; current = 0; selId = null; changed();
-  } catch (err) { say('Open', 'Could not open the file: ' + err.message); }
+    snapshot(WHOLE + freeze()); deck = d; docname.value = deck.name; current = 0; selId = null; changed();
+    return true;
+  } catch (err) { say('Open', 'Could not open the file: ' + err.message); return false; }
 }
-async function newDeck() { if (!(await confirmBox('New presentation', 'Start a new presentation? Anything you have not saved to a file will be replaced (you can still undo).', 'New presentation'))) return; snapshot(); deck = blankDeck(); docname.value = deck.name; current = 0; selId = null; changed(); }
+async function newDeck() { if (!(await confirmBox('New presentation', 'Start a new presentation? Anything you have not saved to a file will be replaced (you can still undo).', 'New presentation'))) return; snapshot(WHOLE + freeze()); deck = blankDeck(); docname.value = deck.name; current = 0; selId = null; link.unlink(); changed(); }
 const fillPrint = () => ($('printAll').innerHTML = deck.slides.filter(s => !s.hidden).map(s => slideHTML(s)).join(''));
-function save(kind) {
+// Save (no kind) writes to the linked file, or asks where; Save as .pptx or Show file asks and links to the new file. PDF is an export.
+async function save(kind) {
   stopEditing();
-  const name = docname.value || 'Presentation';
-  if (kind === 'pptx') return savePptx().catch(err => say('Save', 'Could not create the .pptx: ' + err.message));
-  if (kind === 'json') return deckJson().then(t => download(name + '.show.json', t, 'application/json'), err => say('Save', 'Could not create the Show file: ' + err.message));
   if (kind === 'pdf') { fillPrint(); return window.print(); }
+  pptxLeft = [];
+  const ok = await link.save(kind ? { as: true, ext: kind === 'json' ? 'show.json' : kind } : {});
+  if (ok && pptxLeft.length) say('Save', 'Saved, but some parts could not go into the .pptx:\n' + pptxLeft.map(x => '• ' + x).join('\n'));
+  pptxLeft = [];
+  return ok;
 }
 
 /* ---------- ribbon ---------- */
@@ -1193,7 +1210,7 @@ const ribbon = buildRibbon($('ribbon'), [
     { name: 'Presentation', items: [
       { label: 'New', icon: '📄', big: true, on: newDeck },
       { label: 'Open', icon: '📂', big: true, title: 'Open .pptx or .show.json (Ctrl+O)', on: openDeck },
-      { label: 'Save', icon: '💾', big: true, title: 'Save as PowerPoint .pptx (Ctrl+S)', on: () => save('pptx') },
+      { label: 'Save', icon: '💾', big: true, title: 'Save as PowerPoint .pptx (Ctrl+S)', on: () => save() },
       { t: 'menu', label: 'Save as', icon: '📑', big: true, items: [['PowerPoint presentation (.pptx)', () => save('pptx')], ['PDF (print to PDF)', () => save('pdf')], ['Show file, keeps everything (.show.json)', () => save('json')]] },
       { label: 'Print', icon: '🖨', big: true, on: () => save('pdf') },
     ] },
@@ -1306,7 +1323,7 @@ document.addEventListener('keydown', e => {
   const inText = !!editingId || ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName);
   if (k === 'F5') { e.preventDefault(); return startShow(e.shiftKey ? current : 0); }
   if (ctrl && !e.shiftKey) {
-    const map = { s: () => save('pptx'), o: openDeck, m: () => addSlide(), p: () => save('pdf') };
+    const map = { s: () => save(), o: openDeck, m: () => addSlide(), p: () => save('pdf') };
     if (!inText) Object.assign(map, { z: () => restore(undoStack, redoStack), y: () => restore(redoStack, undoStack), d: () => { if (selId) { copyEl(); pasteEl(); } else dupSlide(); }, c: copyEl, x: () => { copyEl(); delSel(); }, a: () => {} });
     const fn = map[k.toLowerCase()];
     if (fn && !(k.toLowerCase() === 'v')) { e.preventDefault(); return fn(); }
@@ -1339,7 +1356,7 @@ editor.addEventListener('drop', e => { e.preventDefault(); const f = [...e.dataT
 addEventListener('resize', fitEditor);
 
 /* ---------- start ---------- */
-$('qaSave').onclick = () => save('pptx');
+$('qaSave').onclick = () => save();
 $('qaUndo').onclick = () => restore(undoStack, redoStack);
 $('qaRedo').onclick = () => restore(redoStack, undoStack);
 $('qaPlay').onclick = () => startShow(0);
@@ -1358,6 +1375,8 @@ if (!Object.hasOwn(THEMES, deck.theme)) deck.theme = 'office';
 deck.size = deck.size === '4:3' ? '4:3' : '16:9';
 docname.value = deck.name;
 renderAll();
+// bytes is late-bound so the checks can wrap fileBytes
+const link = FileLink({ app: 'show', key: KEY, docname, load: openDeckBytes, bytes: ext => fileBytes(ext), defaultExt: 'pptx', accept: '.pptx,.json', onSave: () => save() });
 $('ribbon').addEventListener('tabchange', syncRibbon);
 // Another Show window shares the store and may still need clips this deck doesn't (its undo, or a deck too big to autosave):
 // only a window that gets the lock prunes, and it keeps the lock while it lives.

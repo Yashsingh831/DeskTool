@@ -83,8 +83,8 @@ window.T = {
     for (const [n, v] of Object.entries(files)) z.file(n, v);
     return z.generateAsync({ type: 'arraybuffer' });
   },
-  async openDocx(buf) { const p = window.pickFile; window.pickFile = async () => ({ name: 'f.docx', buffer: buf }); try { await openDoc(); } finally { window.pickFile = p; } await T.settle(); },
-  async saveBuf() { return (await T.capture(() => saveDocx())).arrayBuffer(); },
+  async openDocx(buf) { await openBytes('f.docx', buf); await T.settle(); },
+  async saveBuf() { return (await docxBlob()).arrayBuffer(); },
   async zip(buf) { await loadScript('vendor/jszip.min.js'); return JSZip.loadAsync(buf); },
   xml: s => new DOMParser().parseFromString(s, 'application/xml'),
   state: () => [[...page.querySelectorAll('span.cite')].map(c => [c.dataset.tags, c.dataset.pages || '', c.dataset.hide || '', c.textContent]), JSON.stringify(citeSources), citeStyle, T.bib()],
@@ -378,7 +378,7 @@ window.T = {
     const all = { Title: 'Title Of Work', Year: '2019', Month: 'March', Day: '4', City: 'Boston', Publisher: 'Pub', JournalName: 'Journal', PeriodicalTitle: 'Periodical', BookTitle: 'Book Title', Volume: '3', Issue: '2', Pages: '10-20', Edition: '2nd', URL: 'https://example.org/x', YearAccessed: '2020', MonthAccessed: 'May', DayAccessed: '1', Medium: 'DVD', Institution: 'Inst', ConferenceName: 'Conf', ReportType: 'Tech. Rep.', InternetSiteTitle: 'Site', ProductionCompany: 'Studio', Country: 'US', PatentNumber: '1234567', CaseNumber: '347 U.S. 483', Court: 'Supreme Court', AbbreviatedCaseNumber: '347 U.S. 483', Comments: 'c' };
     await check('.docx: every type, field and role comes back', `(async () => { const srcs = Cite.SOURCE_TYPES.map((t, i) => Cite.cleanSource({ tag: 'X' + i, type: t.id, fields: Object.fromEntries(t.fields.map(f => [f, ${J(all)}[f]])),
         roles: Object.fromEntries(t.roles.map((r, k) => [r, k === 1 ? { corporate: r + ' Inc.' } : { people: [{ last: r + 'son', first: 'Pat', middle: 'Q' }, { last: 'Two', first: '', middle: '' }] }])) }));
-      await T.open('<p>x</p>', srcs); const before = JSON.stringify(citeSources); await T.open('<p>x</p>').then(async () => T.openDocx(await (await T.capture(() => { load({ html: '<p>x</p>', sources: srcs }); return saveDocx(); })).arrayBuffer()));
+      await T.open('<p>x</p>', srcs); const before = JSON.stringify(citeSources); await T.open('<p>x</p>').then(async () => T.openDocx(await (await (load({ html: '<p>x</p>', sources: srcs }), docxBlob())).arrayBuffer()));
       return [citeSources.length, JSON.stringify(citeSources) === before]; })()`, [17, true]);
   });
 

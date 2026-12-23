@@ -51,7 +51,7 @@ window.T = {
     z.file('word/document.xml', x + '<w:document xmlns:w="' + R + 'wordprocessingml/2006/main" xmlns:r="' + R + 'officeDocument/2006/relationships"><w:body>' + body + '</w:body></w:document>');
     return z.generateAsync({ type: 'arraybuffer' });
   },
-  async openBytes(buffer) { const p = window.pickFile; window.pickFile = async () => ({ name: 't.docx', buffer }); try { await openDoc(); } finally { window.pickFile = p; } await T.settle(); },
+  async openBytes(buffer) { await openBytes('t.docx', buffer); await T.settle(); },
   // The open message dialogs' texts; closes them.
   dialogs() { const m = [...document.querySelectorAll('dialog.dlg')].map(d => d.querySelector('.msg')?.textContent || ''); document.querySelectorAll('dialog.dlg').forEach(d => d.close()); return m; },
   revs: () => [...page.querySelectorAll('ins,del')].map(m => [m.tagName.toLowerCase(), m.textContent, m.dataset.author, (m.dataset.date || '').slice(0, 16), m.parentElement.tagName, new RegExp('^' + (m.tagName === 'INS' ? 'Inserted' : 'Deleted') + ' by ' + m.dataset.author + ', .').test(m.title)]),
@@ -229,7 +229,7 @@ const restored = () => `T.settle().then(() => [pager.cleanHTML(page) === __befor
   const rev = (k, a, d) => `<w:${k} w:id="${a.length}" w:author="${a}" w:date="${d}:00Z">`;
   await step('docx round trip', async () => {
     await ev(`T.open('<p>a<ins data-author="Ann" data-date="2026-01-02T03:04:05.678Z">bb</ins>c<del data-author="Bob" data-date="2026-02-03T04:05:06.000Z">d<b>d</b></del>e</p>', false)`);
-    await check('docx round trip', `T.capture(() => save('docx')).then(async b => { window.__docx = await b.arrayBuffer(); await T.openBytes(__docx); return [T.txt(), T.revs(), T.dialogs()]; })`,
+    await check('docx round trip', `docxBlob().then(async b => { window.__docx = await b.arrayBuffer(); await T.openBytes(__docx); return [T.txt(), T.revs(), T.dialogs()]; })`,
       ['abbcdde', [['ins', 'bb', 'Ann', '2026-01-02T03:04', 'P', true], ['del', 'dd', 'Bob', '2026-02-03T04:05', 'P', true]], []]);
     // The <b> splits the deletion into two runs: two w:del, one revision each.
     await check('docx xml', `JSZip.loadAsync(__docx).then(z => z.file('word/document.xml').async('string')).then(x => [(x.match(/<w:ins /g) || []).length, (x.match(/<w:del /g) || []).length, (x.match(/<w:ins [^>]*w:author="Ann"/g) || []).length, (x.match(/<w:del [^>]*w:author="Bob"/g) || []).length, [...x.matchAll(/<w:delText[^>]*>([^<]*)/g)].map(m => m[1]).join(''), /1a7f37|cf222e|<w:u |<w:strike\\/>|<w:strike w:val="true"/.test(x)])`,
