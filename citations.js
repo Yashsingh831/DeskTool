@@ -452,6 +452,7 @@
   const WORD_FIELD = { Country: 'CountryRegion', ReportType: 'ThesisType' };
   const xesc = v => str(v).replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '') // unpaired surrogates: not allowed in XML
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+  const cap = v => str(v).slice(0, 200); // a file's own style names, written back
   const el = (name, inner) => '<b:' + name + '>' + inner + '</b:' + name + '>';
   // The b:Sources document (customXml item) for sources in styleId; word ({selected, name, version}) overrides the style's values.
   function sourcesXml(sources, styleId, word) {
@@ -467,7 +468,7 @@
       const fields = FIELDS.map(k => { const v = fv(s, k); return v ? el(WORD_FIELD[k] || k, xesc(v)) : ''; }).join('');
       return el('Source', el('Tag', xesc(s.tag)) + el('SourceType', own(TYPE, s.type) ? s.type : 'Misc') + (s.placeholder ? '' : (roles ? el('Author', roles) : '') + fields)); // a placeholder: a tag, as Word's
     });
-    return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<b:Sources xmlns:b="' + NS + '" xmlns="' + NS + '" SelectedStyle="' + xesc(w.selected) + '" StyleName="' + xesc(w.name) + '" Version="' + xesc(w.version || '') + '">' + out.join('') + '</b:Sources>';
+    return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<b:Sources xmlns:b="' + NS + '" xmlns="' + NS + '" SelectedStyle="' + xesc(cap(w.selected)) + '" StyleName="' + xesc(cap(w.name)) + '" Version="' + xesc(cap(w.version)) + '">' + out.join('') + '</b:Sources>';
   }
 
   const api = { MAX_SOURCES, MAX_FIELD, TAG_RE, STYLES, SOURCE_TYPES, WORD_STYLES, WORD_FIELD, FIELDS, ROLES, cleanSource, makeTag, format, styleFromWord, sourcesXml };

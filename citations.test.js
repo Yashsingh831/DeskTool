@@ -268,5 +268,6 @@ for (const role of ['Author', 'Editor', 'Translator', 'Performer', 'Director', '
 // An unknown style keeps the file's own values; a style not in the list throws.
 assert.ok(C.sourcesXml([], 'apa', { selected: '\\House.xsl', name: 'H&H', version: '' }).includes('SelectedStyle="\\House.xsl" StyleName="H&amp;H" Version=""'));
 assert.throws(() => C.sourcesXml([], 'nope'), /Unknown citation style/);
+assert.ok(C.sourcesXml([], 'apa', { selected: 'x'.repeat(300), name: 'n'.repeat(300), version: 'v'.repeat(300) }).includes('SelectedStyle="' + 'x'.repeat(200) + '" StyleName="' + 'n'.repeat(200) + '" Version="' + 'v'.repeat(200) + '"'));
 
 console.log('citations tests passed');

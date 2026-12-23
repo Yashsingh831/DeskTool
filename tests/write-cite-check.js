@@ -457,6 +457,47 @@ window.T = {
     await check('merged .docx has no markers or sources part', `T.capture(() => mergedDocx()).then(T.zip).then(async z => { const x = await z.file('word/document.xml').async('string'); return [x.includes('DeskCite'), x.includes('\\uE000'), x.includes('CITATION'), Object.keys(z.files).some(n => n.startsWith('customXml')), x.includes('(Walker, 2017)')]; })`, [false, false, false, false, true]);
   });
 
+  // Fix round 1.
+  const reopen = `T.saveBuf().then(async b => { window.__buf = b; window.__z = await T.zip(b); await T.open('<p>x</p>'); await T.openDocx(b); })`;
+  await step('citation in a table cell', async () => {
+    await ev(`T.open('<p>x</p>', ${J([WALKER])}).then(() => T.caretAt(page.querySelector('p').firstChild, 1)).then(() => { insertTable(); return T.askOk({}); }).then(() => T.caretAt(page.querySelector('td'), 0))`);
+    await typeKeys('cell ');
+    await ev(`T.settle().then(() => { insertCitation(['Wal17']); return T.settle(); })`);
+    await check('table cell: citation before saving', `[page.querySelector('td').textContent.replace(/\u00a0/g, ' '), !!page.querySelector('td span.cite')]`, ['cell (Walker, 2017)', true]);
+    await ev(reopen);
+    await check('table cell: a live citation after a round trip', `__z.file('word/document.xml').async('string').then(x => { const d = T.xml(x), tc = d.getElementsByTagName('w:tc')[0]; return [tc.getElementsByTagName('w:citation').length, tc.getElementsByTagName('w:p').length, page.querySelector('td')?.textContent.replace(/\u00a0/g, ' '), page.querySelector('td span.cite')?.dataset.tags, T.dialogs()]; })`,
+      [1, 1, 'cell (Walker, 2017)', 'Wal17', []]);
+  });
+
+  await step('marker characters in field data and other parts', async () => {
+    await ev(openX(P(R('A '), `<w:fldSimple w:instr=" CITATION Wal17 \\p &quot;x\uE001y\uE000z&quot; \\l 1033 ">${R('(s)')}</w:fldSimple>`, R(' B')), { 'customXml/item1.xml': SRC(BOOK('Wal17', 'Walker', 'Matthew', 'Why we sleep', '2017')) }));
+    await check('marker characters in an instruction keep the citation', `[page.querySelector('span.cite')?.dataset.tags, page.querySelector('span.cite')?.dataset.pages, page.querySelector('p').textContent.includes(' B'), T.dialogs()]`, ['Wal17', 'x\uE001y\uE000z', true, []]);
+    const fnRels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdFn" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/></Relationships>';
+    const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+    const fn = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:footnotes ${W}><w:footnote w:type="separator" w:id="-1"><w:p/></w:footnote><w:footnote w:type="continuationSeparator" w:id="0"><w:p/></w:footnote><w:footnote w:id="1"><w:p>${R('note \uE000keep me\uE001 end')}</w:p></w:footnote></w:footnotes>`;
+    await ev(`T.docx(${J(P(R('See'), '<w:r><w:footnoteReference w:id="1"/></w:r>', R(' and '), WCITE(' CITATION Wal17 \\l 1033 ', 'x')))}, { 'word/footnotes.xml': ${J(fn)}, 'word/_rels/document.xml.rels': ${J(fnRels)} }).then(T.openDocx)`);
+    await check('private-use text outside the body is kept', `[page.textContent.includes('note keep me end'), T.cites(), T.dialogs()]`, [true, ['(Wal17)'], []]);
+  });
+
+  await step('unknown Word style survives autosave', async () => {
+    await ev(openX(P(WCITE(' CITATION Wal17 \\l 1033 ', 'x')), { 'customXml/item1.xml': SRC(BOOK('Wal17', 'Walker', 'Matthew', 'Why we sleep', '2017'), 'SelectedStyle="\\House.xsl" StyleName="House" Version="3"') }));
+    await check('unknown style: autosaved, reloaded, saved unchanged', `T.stored().then(s => { load(JSON.parse(s)); return T.settle(); }).then(() => T.saveBuf()).then(T.zip).then(z => z.file('customXml/item1.xml').async('string')).then(s => { const r = T.xml(s).documentElement; return [citeStyle, r.getAttribute('SelectedStyle'), r.getAttribute('StyleName')]; })`, ['apa', '\\House.xsl', 'House']);
+    const long = 'L'.repeat(500);
+    await ev(openX(P(WCITE(' CITATION Wal17 \\l 1033 ', 'x')), { 'customXml/item1.xml': SRC(BOOK('Wal17', 'Walker', 'Matthew', 'Why we sleep', '2017'), `SelectedStyle="\\${long}.xsl" StyleName="${long}" Version="${long}"`) }));
+    await check('unknown style: written back at most 200 characters each', `T.saveBuf().then(T.zip).then(z => z.file('customXml/item1.xml').async('string')).then(s => { const r = T.xml(s).documentElement; return ['SelectedStyle', 'StyleName', 'Version'].map(a => r.getAttribute(a).length); })`, [200, 200, 200]);
+  });
+
+  await step('minor .docx cases', async () => {
+    await ev(`T.open('<p>See <a href="https://example.org">link <span class="cite" data-tags="Wal17"></span></a>.</p>', ${J([WALKER])})`);
+    await check('a citation in a link saves as a field', `T.saveBuf().then(T.zip).then(z => z.file('word/document.xml').async('string')).then(x => [T.xml(x).getElementsByTagName('w:citation').length, x.includes('w:hyperlink')])`, [1, true]);
+    await ev(`T.open('<p>x</p><div class="bib"></div><p>y</p>')`);
+    await ev(reopen);
+    await check('a bibliography with no sources round-trips', `[T.bib(), page.querySelectorAll('div.bib').length, T.dialogs()]`, [['References', 'There are no sources in the document.'], 1, []]);
+    const many = Array.from({ length: 2005 }, (_, i) => BOOK('S' + i, 'A', 'B', 'T', '2001')).join('');
+    await ev(openX(P(R('x')), { 'customXml/item1.xml': SRC(many) }));
+    await check('at most 2,000 sources are read', `[citeSources.length, T.dialogs()]`, [2000, ['A document can have up to 2,000 sources: 5 more were left out.']]);
+  });
+
   console.log(fails ? `\n${fails} FAILED` : '\nall citation checks OK');
   process.exit(fails ? 1 : 0);
 })().catch(e => { console.log('FAIL ' + e.message); process.exit(1); });

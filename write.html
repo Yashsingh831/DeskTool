@@ -238,7 +238,7 @@ function changed() {
 function autosave() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
-    try { localStorage.setItem(KEY, JSON.stringify({ name: docname.value, html: templateHTML(page), header: hdr.innerHTML, footer: ftr.innerHTML, layout, sources: citeSources, citeStyle })); document.getElementById('saved').textContent = 'Saved on this computer'; }
+    try { localStorage.setItem(KEY, JSON.stringify({ name: docname.value, html: templateHTML(page), header: hdr.innerHTML, footer: ftr.innerHTML, layout, sources: citeSources, citeStyle, wordStyle: citeWordKeep?.style === citeStyle ? citeWordKeep.word : null })); document.getElementById('saved').textContent = 'Saved on this computer'; }
     catch { document.getElementById('saved').textContent = 'Too large to autosave — use File › Save'; }
   }, 600);
 }
@@ -1113,6 +1113,7 @@ async function openDoc() {
       // The file's style: Desk's edition of its family; one Desk can't format yet opens in APA and is written back as it was.
       const c = tc.cite, id = c && Cite.styleFromWord(c.word.selected, c.word.name), ok = !!id && !!Cite.STYLES.find(s => s.id === id)?.ready;
       load({ name, html: tc.mark(cleanHtml(r.value)), sources: c?.sources, citeStyle: ok ? id : 'apa', wordStyle: c && !ok ? c.word : null });
+      if (c?.dropped) say('Sources', `A document can have up to ${Cite.MAX_SOURCES.toLocaleString('en')} sources: ${c.dropped} more were left out.`);
       if (tc.other) say('Open', 'This file has tracked changes Write cannot show as changes, such as formatting changes, moved text, or added or removed paragraph breaks and table rows. They appear without change marks, and saving does not keep them as tracked changes.');
       return;
     }
@@ -1190,7 +1191,7 @@ async function docxSources(zip) {
     if (d.getElementsByTagName('parsererror').length || root.localName !== 'Sources' || root.namespaceURI !== BIB_NS) continue;
     const kids = (e, n) => e ? [...e.children].filter(c => c.namespaceURI === BIB_NS && (!n || c.localName === n)) : [];
     const txt = (e, n) => kids(e, n)[0]?.textContent ?? '';
-    const srcs = kids(root, 'Source'), taken = new Set(srcs.map(s => txt(s, 'Tag').trim()).filter(t => Cite.TAG_RE.test(t))), rename = new Map(), sources = [];
+    const all = kids(root, 'Source'), srcs = all.slice(0, Cite.MAX_SOURCES), taken = new Set(srcs.map(s => txt(s, 'Tag').trim()).filter(t => Cite.TAG_RE.test(t))), rename = new Map(), sources = [];
     for (const s of srcs) {
       const fields = {}, roles = {};
       for (const k of Cite.FIELDS) { const v = txt(s, Cite.WORD_FIELD[k] || k) || txt(s, k); if (v) fields[k] = v; }
@@ -1204,7 +1205,7 @@ async function docxSources(zip) {
       const empty = !Object.keys(fields).length && !Object.keys(roles).length; // Word's placeholder: a tag and nothing else
       sources.push({ tag, type: txt(s, 'SourceType').trim(), roles, fields, ...(empty ? { placeholder: true } : {}) });
     }
-    return { sources, rename, taken, word: { selected: root.getAttribute('SelectedStyle') || '', name: root.getAttribute('StyleName') || '', version: root.getAttribute('Version') || '' } };
+    return { sources, rename, taken, dropped: all.length - srcs.length, word: { selected: root.getAttribute('SelectedStyle') || '', name: root.getAttribute('StyleName') || '', version: root.getAttribute('Version') || '' } };
   }
   return null;
 }
@@ -1235,7 +1236,7 @@ function citeFields(x, nonce, cite) {
     if (s.parentNode !== e.parentNode || (para && !isW(s.parentNode, 'body'))) return;
     const r = x.createRange(); r.setStartBefore(s); r.setEndAfter(e); r.deleteContents();
     const w = k => x.createElementNS(W_NS, 'w:' + k), run = w('r'), t = run.appendChild(w('t'));
-    t.textContent = '\uE000' + nonce + JSON.stringify(data) + '\uE001';
+    t.textContent = '\uE000' + nonce + JSON.stringify(data).replace(/[\uE000\uE001]/g, c => '\\u' + c.charCodeAt(0).toString(16)) + '\uE001'; // data may hold them (an instr attribute is not stripped)
     let m = run; if (para) { m = w('p'); m.append(run); }
     r.insertNode(m); n++;
   };
@@ -1266,8 +1267,8 @@ function citeMarkers(d, nonce) {
     const out = [];
     let bib = false;
     for (const part of t.data.split(/(\uE000[^\uE000\uE001]*\uE001)/)) {
-      if (!part.startsWith('\uE000')) { if (part) out.push(part); continue; }
-      let v; try { v = part.startsWith('\uE000' + nonce) && JSON.parse(part.slice(1 + nonce.length, -1)); } catch { v = null; }
+      if (!part.startsWith('\uE000' + nonce)) { const p = part.replace(/[\uE000\uE001]/g, ''); if (p) out.push(p); continue; } // not ours (a footnote's text): text
+      let v; try { v = JSON.parse(part.slice(1 + nonce.length, -1)); } catch { v = null; }
       if (v?.b) bib = true;
       else if (Array.isArray(v?.t)) out.push(citeEl(v.t.map(String), String(v.p || ''), String(v.h || '')));
     }
@@ -1335,7 +1336,7 @@ function docxKit(rec, imgs, cites) {
       else if (n.classList?.contains('fld')) out.push(new D.TextRun({ children: [n.dataset.f !== 'pages' ? D.PageNumber.CURRENT : rec ? D.PageNumber.TOTAL_PAGES_IN_SECTION : D.PageNumber.TOTAL_PAGES], ...look(n) })); // a real page-number field; a merged letter counts its own pages
       else if (n.nodeName === 'BR') out.push(new D.TextRun({ break: 1 }));
       else if (n.nodeName === 'IMG') { const img = imageRun(n); if (img) out.push(img); }
-      else if (n.nodeName === 'A' && /^(https?|mailto):/.test(n.getAttribute('href') || '')) out.push(new D.ExternalHyperlink({ link: n.href, children: n.querySelector('ins,del,' + CHIP) ? runs(n) : [new D.TextRun({ text: n.innerText, style: 'Hyperlink' })] }));
+      else if (n.nodeName === 'A' && /^(https?|mailto):/.test(n.getAttribute('href') || '')) out.push(new D.ExternalHyperlink({ link: n.href, children: n.querySelector('ins,del,' + CHIP + ',' + CITE) ? runs(n) : [new D.TextRun({ text: n.innerText, style: 'Hyperlink' })] }));
       else if (n.nodeType === 1 && !/^(UL|OL|TABLE)$/.test(n.nodeName) && !pager.isGap(n)) out.push(...runs(n));
     });
     if (bib && node === bib.last) out.push(cites.mark('z'));
@@ -1349,9 +1350,20 @@ function docxKit(rec, imgs, cites) {
     return run;
   }
   const H = { H1: D.HeadingLevel.HEADING_1, H2: D.HeadingLevel.HEADING_2, H3: D.HeadingLevel.HEADING_3, H4: D.HeadingLevel.HEADING_4 };
+  // Two or more inline nodes side by side (text and a citation in a table cell) make one paragraph; a single one is
+  // written as before.
+  const inline = n => n.nodeType === 3 || (n.nodeType === 1 && n.tagName !== 'BR' && !pager.isGap(n) && getComputedStyle(n).display.startsWith('inline'));
   function blocks(root, level = 0, listType = null) {
-    const out = [];
-    root.childNodes.forEach(el => {
+    const out = [], kids = [...root.childNodes];
+    for (let i = 0; i < kids.length; i++) {
+      let j = i;
+      while (j < kids.length && inline(kids[j])) j++;
+      const g = kids.slice(i, j);
+      if (g.filter(n => n.nodeType !== 3 || n.nodeValue.trim()).length > 1) { out.push(new D.Paragraph({ children: runs({ childNodes: g }) })); i = j - 1; continue; }
+      one(kids[i]);
+    }
+    return out;
+    function one(el) {
       if (el.nodeType === 3) { if (el.nodeValue.trim()) out.push(new D.Paragraph({ children: [new D.TextRun(el.nodeValue)] })); return; }
       if (el.nodeType !== 1 || pager.isGap(el)) return;
       const tag = el.tagName;
@@ -1372,9 +1384,8 @@ function docxKit(rec, imgs, cites) {
       }
       if (tag === 'DIV' && el.querySelector('p,h1,h2,h3,h4,table,ul,ol,div')) return out.push(...blocks(el, level, listType));
       const cs = getComputedStyle(el), ml = parseFloat(cs.marginLeft) || 0;
-      out.push(new D.Paragraph({ children: runs(el), heading: el.classList.contains('title') ? D.HeadingLevel.TITLE : H[tag], alignment: align(el), indent: tag === 'BLOCKQUOTE' || ml > 0 ? { left: Math.round(ml * 15) || 720 } : undefined, spacing: { line: Math.round((parseFloat(cs.lineHeight) / parseFloat(cs.fontSize) || 1.15) * 240), after: Math.round((parseFloat(cs.marginBottom) || 0) * 15) } }));
-    });
-    return out;
+      out.push(new D.Paragraph({ children: el.matches(CITE) ? runs({ childNodes: [el] }) : runs(el), heading: el.classList.contains('title') ? D.HeadingLevel.TITLE : H[tag], alignment: align(el), indent: tag === 'BLOCKQUOTE' || ml > 0 ? { left: Math.round(ml * 15) || 720 } : undefined, spacing: { line: Math.round((parseFloat(cs.lineHeight) / parseFloat(cs.fontSize) || 1.15) * 240), after: Math.round((parseFloat(cs.marginBottom) || 0) * 15) } }));
+    }
   }
   // Header/footer: one paragraph per line (each block, and the text between blocks), with its own alignment.
   function lines(el) {
