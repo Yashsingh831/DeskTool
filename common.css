@@ -19,9 +19,9 @@ button, select, input, textarea { font: inherit; color: inherit; }
 .ribbon .rtabs button:hover { background: rgba(255,255,255,.15); }
 .ribbon .rtabs button.on { background: #fff; color: var(--brand); font-weight: 600; }
 .ribbon .rtabs button.file { font-weight: 600; }
-.ribbon .panel { display: flex; align-items: stretch; height: 96px; padding: 4px 6px 0; overflow-x: auto; overflow-y: hidden; }
+.ribbon .panel { display: flex; flex-wrap: wrap; align-items: stretch; padding: 4px 6px 0; } /* groups that don't fit beside the others go on a second line: nothing is ever out of sight */
 .ribbon .group { display: flex; flex-direction: column; padding: 0 4px; border-right: 1px solid #e1e4e8; flex-shrink: 0; }
-.ribbon .group .items { flex: 1; display: flex; flex-wrap: wrap; align-content: flex-start; align-items: center; gap: 2px; max-width: var(--w, 300px); }
+.ribbon .group .items { height: 84px; display: flex; flex-wrap: wrap; align-content: flex-start; align-items: center; gap: 2px; max-width: var(--w, 300px); }
 .ribbon .group .gname { text-align: center; font-size: 11px; color: #6e7781; padding: 1px 0 3px; white-space: nowrap; }
 .ribbon .rb { background: none; border: 1px solid transparent; border-radius: 3px; padding: 2px 4px; cursor: pointer; min-width: 26px; height: 26px; white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; }
 .ribbon .rb:hover, .ribbon .rb.open { background: #eef0f3; border-color: #d0d7de; }

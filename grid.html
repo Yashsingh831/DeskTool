@@ -267,7 +267,7 @@ function renderSelection() {
   Object.assign(fill.style, { display: 'block', left: bx.right - 4 + 'px', top: bx.bottom - 4 + 'px' });
   sb.classList.toggle('copy', !!clip && clip.sheet === book.active && clip.ref === selRef() && clip.cut);
   grid.querySelectorAll('th.hl').forEach(th => th.classList.remove('hl'));
-  for (let c = c1; c <= c2; c++) colHead[c - 1]?.classList.add('hl');
+  for (let c = c1; c <= c2; c++) colHead[c]?.classList.add('hl');
   for (let r = r1; r <= Math.min(r2, ROWS); r++) rowEls[r].cells[0].classList.add('hl');
   const k = id(...cur);
   if (document.activeElement !== addr) addr.value = c1 === c2 && r1 === r2 ? k : `${id(c1, r1)}:${id(c2, r2)}`;

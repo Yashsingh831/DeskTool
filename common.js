@@ -69,6 +69,9 @@ function buildRibbon(host, tabs, start = 'Home') {
       grp.lastChild.textContent = g.name;
       g.items.forEach(it => grp.firstChild.appendChild(makeItem(it)));
       panel.appendChild(grp);
+      // A group's width is a wish: with wider fonts, or many big buttons, it grows until nothing is cut off below.
+      const box = grp.firstChild; let w = box.offsetWidth;
+      while (box.scrollHeight > box.clientHeight + 1 && w < 1200) grp.style.setProperty('--w', (w += 20) + 'px');
     });
     host.dispatchEvent(new Event('tabchange'));
   }
