@@ -80,3 +80,7 @@ Nothing is sent to Claude until you ask the panel for something. Only the docume
 
 Desk bundles SheetJS Community Edition (Apache-2.0), mammoth (BSD-2-Clause), docx (MIT), PptxGenJS (MIT),
 JSZip (MIT) and Electron (MIT). Each one's licence comes with its package in `node_modules`.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).
