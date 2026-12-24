@@ -1,19 +1,51 @@
 # Desk
 
-Desk is a desktop office suite for Windows. It has three apps:
+**A free, open-source office suite for Windows. No ads, no telemetry, and an optional Claude panel.**
 
-- **Desk Write** for documents (opens .docx, .doc, .html, .txt, .md and .rtf; saves .docx and PDF)
-- **Desk Grid** for spreadsheets (.xlsx, .xlsm, .csv)
-- **Desk Show** for presentations (.pptx)
+[![Download for Windows](https://img.shields.io/badge/Download-Windows%20installer-2b579a?style=for-the-badge)](https://github.com/Yashsingh831/DeskTool/releases/latest)
+[![MIT licence](https://img.shields.io/badge/Licence-MIT-2f855a?style=for-the-badge)](LICENSE)
+
+![Typing in Desk Write, changing a number in Desk Grid so its chart updates, and paging through slides in Desk Show](docs/images/demo.gif)
+
+> [!WARNING]
+> **Try Desk on copies of your files first.** Desk saves over the file you opened, and it can't keep everything from
+> Microsoft Office files. In particular, Desk Grid drops fonts, fill colours, borders and alignment when it opens an
+> Excel file, and doesn't warn you about those. See [KNOWN_ISSUES.md](KNOWN_ISSUES.md) for the full list.
+
+## The three apps
+
+### Desk Write: documents
+
+Opens .docx, .doc, .html, .txt, .md and .rtf. Saves .docx and PDF. Has real page layout, tables, comments, track
+changes, citations and mail merge.
+
+![Desk Write with a trip plan open, showing headings, a bullet list and a table](docs/images/write.png)
+
+### Desk Grid: spreadsheets
+
+Opens .xlsx, .xlsm and .csv. Has formulas, charts, conditional formatting, sorting and filtering, and summary tables.
+
+![Desk Grid with a small sales table and a column chart](docs/images/grid.png)
+
+### Desk Show: presentations
+
+Opens and saves .pptx. Has themes, charts, diagrams, video and audio, transitions and animations.
+
+![Desk Show editing a slide with bullet points and a chart](docs/images/show.png)
 
 Files open and save in place, like a normal desktop app. Desk adds itself to Explorer's "Open with" menu for
 .docx, .xlsx, .xlsm and .pptx, but never makes itself the default app.
 
 An optional **Claude** panel can draft, rewrite and explain your content. It works only after you connect it
-(see below). The apps work fully without it.
+([see below](#connecting-claude)). The apps work fully without it.
 
-What Desk can and cannot keep from Office files is listed in [KNOWN_ISSUES.md](KNOWN_ISSUES.md). When a file has parts
-Desk can't keep, Desk names them when you open it and asks before saving over the file.
+## Install
+
+1. Download the installer from the [latest release](https://github.com/Yashsingh831/DeskTool/releases/latest).
+2. Run it. The installer isn't code-signed, so Windows SmartScreen will warn you. Choose **More info**, then
+   **Run anyway** if you're happy to continue. You can also [build it yourself](#build-the-installer).
+
+Found a problem? [Open an issue](https://github.com/Yashsingh831/DeskTool/issues) and say which app and file type it was.
 
 ## Run it from source
 
