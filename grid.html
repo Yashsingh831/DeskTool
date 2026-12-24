@@ -25,7 +25,13 @@
   #grid td.note { position: relative; } #grid td.note::after { content: ''; position: absolute; right: 0; top: 0; border: 4px solid transparent; border-top-color: #d00; border-right-color: #d00; }
   #grid td.fhead { position: relative; padding-right: 18px; } #grid td.fhead::before { content: '▾'; position: absolute; right: 2px; bottom: 2px; width: 14px; height: 15px; line-height: 15px; text-align: center; font-size: 10px; border: 1px solid #bbb; background: #f6f6f6; border-radius: 2px; }
   #grid td.flt::before { background: #cde3f6; }
-  #grid td.list::after { content: '▾'; float: right; color: #888; font-size: 10px; }
+  #grid td.list:not(.fhead) { position: relative; padding-right: 18px; } #grid td.list:not(.fhead)::before { content: '▾'; position: absolute; right: 2px; bottom: 2px; width: 14px; height: 15px; line-height: 15px; text-align: center; font-size: 10px; color: #444; border: 1px solid #ccc; background: #fff; border-radius: 2px; }
+  #grid td.list:not(.fhead):hover::before, #grid td.fhead:hover::before { border-color: #217346; }
+  dialog.flt-dlg { min-width: 300px; width: 300px; margin: 0; } dialog.flt-dlg::backdrop { background: transparent; } dialog.flt-dlg form { padding: 12px 14px; gap: 8px; }
+  .flt-dlg .acts button { display: block; width: 100%; text-align: left; background: none; border: none; padding: 5px 8px; border-radius: 4px; cursor: pointer; font-size: 13px; } .flt-dlg .acts button:hover:not(:disabled) { background: #eef0f3; }
+  .flt-dlg .cond { display: flex; flex-wrap: wrap; gap: 6px; } .flt-dlg .cond select { flex: 1 1 100%; } .flt-dlg .cond input { flex: 1; min-width: 0; }
+  .flt-dlg .vals { max-height: 210px; overflow: auto; border: 1px solid #d0d7de; border-radius: 4px; padding: 4px 8px; } .flt-dlg .vals label { padding: 2px 0; } .flt-dlg .cnt { font-size: 12px; color: #57606a; margin-right: auto; align-self: center; }
+  .flt-dlg .btns button:disabled, .flt-dlg .acts button:disabled { opacity: .45; cursor: default; }
   #grid th { background: #f3f3f3; color: #444; font-weight: 400; font-size: 12px; position: sticky; z-index: 3; user-select: none; text-align: center; }
   #grid thead th { top: 0; position: sticky; } #grid thead th.hl { background: #d3e7da; color: #185c37; border-bottom: 2px solid #217346; }
   #grid tbody th { left: 0; } #grid tbody th.hl { background: #d3e7da; color: #185c37; border-right: 2px solid #217346; }
@@ -456,7 +462,14 @@ grid.addEventListener('mousedown', e => {
   e.preventDefault();
   const [c, r] = splitId(td.dataset.id);
   // filter button in header cell
-  if (td.classList.contains('fhead') && e.clientX > td.getBoundingClientRect().right - 18) return filterMenu(c);
+  const onArrow = e.button === 0 && e.clientX > td.getBoundingClientRect().right - 18 * book.view.zoom / 100;
+  if (td.classList.contains('fhead') && onArrow) return filterMenu(c);
+  if (td.classList.contains('list') && onArrow && !e.shiftKey && !painterFmt) { // the arrow of a dropdown cell; a second click closes it
+    const open = openMenuEl?.dataset.list === td.dataset.id;
+    cur = [c, r]; anchor = [...cur]; renderSelection(); wrap.focus();
+    if (!open) setTimeout(() => listMenu(td.dataset.id)); // after this mousedown has closed any other menu
+    return;
+  }
   cur = [c, r];
   if (!e.shiftKey) anchor = [...cur];
   if (painterFmt) applyPainter();
@@ -547,6 +560,10 @@ wrap.addEventListener('keydown', e => {
   const ctrl = e.ctrlKey || e.metaKey, k = e.key;
   const arrows = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] };
   if (selChart && (k === 'Delete' || k === 'Backspace')) { e.preventDefault(); noRec('Chart'); snapshot(); S().charts = S().charts.filter(c => c !== selChart); selChart = null; return changed(); }
+  if (e.altKey && k === 'ArrowDown') { // as in Excel: the filter of a heading, or the list of a dropdown cell
+    e.preventDefault(); const at = id(...cur), f = S().filter && rangeBounds(S().filter.range);
+    return f && cur[1] === f[1] && cur[0] >= f[0] && cur[0] <= f[2] ? filterMenu(cur[0]) : S().fmt[at]?.list ? listMenu(at) : undefined;
+  }
   if (arrows[k]) { e.preventDefault(); return ctrl ? jump(...arrows[k], e.shiftKey) : move(...arrows[k], e.shiftKey); }
   if (k === 'PageDown' || k === 'PageUp') { e.preventDefault(); return move(0, (k === 'PageDown' ? 1 : -1) * Math.floor(wrap.clientHeight / 22), e.shiftKey); }
   if (k === 'Home') { e.preventDefault(); cur = ctrl ? [1, 1] : [1, cur[1]]; if (!e.shiftKey) anchor = [...cur]; scrollToCell(...cur); return renderSelection(); }
@@ -872,16 +889,82 @@ function applyFilter() {
   for (let c = c1; c <= c2; c++) { const td = cellEl[id(c, r1)]; td.classList.add('fhead'); if (f.hide[c]?.length) td.classList.add('flt'); }
   for (let r = r1 + 1; r <= r2; r++) for (const [c, hidden] of Object.entries(f.hide)) if (hidden.includes(String(valOf(id(+c, r)) ?? ''))) { rowEls[r].style.display = 'none'; break; }
 }
-async function filterMenu(c) {
-  const f = S().filter, [, r1, , r2] = rangeBounds(f.range);
-  const vals = [...new Set(Array.from({ length: r2 - r1 }, (_, i) => String(valOf(id(c, r1 + 1 + i)) ?? '')))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).slice(0, 80);
-  const hidden = f.hide[c] || [];
-  const r = await ask(`Filter: ${S().cells[id(c, r1)] || 'column ' + colName(c)}`, [{ name: 'sort', label: 'Sort', type: 'select', options: [['', '—'], ['asc', 'Sort A → Z'], ['desc', 'Sort Z → A']] }, ...vals.map((v, i) => ({ name: 'v' + i, label: v === '' ? '(Blanks)' : v, type: 'checkbox', value: !hidden.includes(v) }))], { ok: 'Apply' });
-  if (!r) return;
-  noRec('Choosing filter values'); snapshot();
-  f.hide[c] = vals.filter((v, i) => !r['v' + i]);
-  if (r.sort) { const [c1, , c2] = rangeBounds(f.range); sortRows(c1, r1 + 1, c2, r2, c, r.sort === 'asc'); }
-  changed();
+// The choices of a dropdown cell, under the cell. Arrow keys and Enter work too; Escape leaves the cell as it was.
+function listMenu(k) {
+  const td = cellEl[k], was = S().cells[k] ?? '', home = book.active;
+  const pick = v => { wrap.focus(); if (home !== book.active || v === was) return; rec({ op: 'type', raw: v }, k); snapshot(); setCell(k, v); changed(); };
+  const vals = S().fmt[k].list.split(',').map(v => v.trim()).filter(Boolean);
+  openMenu({ getBoundingClientRect: () => td.getBoundingClientRect(), classList: { contains: () => false, add() {}, remove() {} } }, vals.map(v => [escapeHtml(v), () => pick(v)]));
+  const m = openMenuEl, all = [...m.querySelectorAll('button')];
+  m.dataset.list = k; m.style.minWidth = Math.max(80, td.offsetWidth) + 'px';
+  (all[vals.indexOf(was)] || all[0])?.focus();
+  m.addEventListener('keydown', e => {
+    const at = all.indexOf(document.activeElement), to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: all.length - 1 }[e.key];
+    if (to != null) { e.preventDefault(); all[Math.max(0, Math.min(all.length - 1, to))].focus(); }
+    if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); closeMenu(); wrap.focus(); }
+  });
+}
+// What "Show rows where…" offers: [label, how many values it asks for, test(value, a, b, all values)].
+const TEXT_CONDS = { eq: ['equals', 1, (v, a) => v === a], ne: ['does not equal', 1, (v, a) => v !== a], has: ['contains', 1, (v, a) => v.includes(a)], hasnt: ['does not contain', 1, (v, a) => !v.includes(a)], starts: ['begins with', 1, (v, a) => v.startsWith(a)], ends: ['ends with', 1, (v, a) => v.endsWith(a)] };
+const mean = a => a.reduce((x, y) => x + y, 0) / a.length;
+const NUM_CONDS = { eq: ['equals', 1, (v, a) => v === a], ne: ['does not equal', 1, (v, a) => v !== a], gt: ['is greater than', 1, (v, a) => v > a], ge: ['is greater than or equal to', 1, (v, a) => v >= a], lt: ['is less than', 1, (v, a) => v < a], le: ['is less than or equal to', 1, (v, a) => v <= a],
+  between: ['is between', 2, (v, a, b) => v >= Math.min(a, b) && v <= Math.max(a, b)], top: ['is in the top 10', 0, (v, a, b, all) => v >= [...all].sort((x, y) => y - x)[Math.min(9, all.length - 1)]], above: ['is above average', 0, (v, a, b, all) => v > mean(all)], below: ['is below average', 0, (v, a, b, all) => v < mean(all)] };
+// The menu of a filter heading: sort, a condition, a search, and the values to show. A filter is the list of hidden values
+// (as an .xlsx keeps it), so a condition or a search only decides which values are ticked when OK is pressed.
+function filterMenu(c) {
+  const f = S().filter, [c1, r1, c2, r2] = rangeBounds(f.range), hidden = new Set(f.hide[c] || []), rows = [], items = new Map();
+  for (let r = r1 + 1; r <= r2; r++) {
+    const k = id(c, r), v = valOf(k) ?? '', key = String(v), fm = S().fmt[k];
+    rows.push(v); if (!items.has(key)) items.set(key, { key, v, text: key === '' ? '(Blanks)' : formatValue(engine.display(k), fm?.n ? fm : { ...fm, n: isDateFormula(S().cells[k] || '') || undefined }), date: /^(date|longdate|datetime)$/.test(fm?.n || isDateFormula(S().cells[k] || '') || '') });
+  }
+  const rank = i => (i.key === '' ? 2 : typeof i.v === 'number' ? 0 : 1);
+  const all = [...items.values()].sort((a, b) => rank(a) - rank(b) || (typeof a.v === 'number' ? a.v - b.v : a.text.localeCompare(b.text, undefined, { numeric: true, sensitivity: 'base' })));
+  const nums = rows.filter(v => typeof v === 'number'), numeric = nums.length > rows.filter(v => v !== '').length / 2, dates = numeric && all.filter(i => i.date).length > all.length / 2, conds = numeric ? NUM_CONDS : TEXT_CONDS;
+  let ticked = new Set(all.filter(i => !hidden.has(i.key)).map(i => i.key));
+  return new Promise(resolve => {
+    const d = document.createElement('dialog'); d.className = 'dlg flt-dlg';
+    const names = numeric ? (dates ? ['Sort oldest to newest', 'Sort newest to oldest'] : ['Sort smallest to largest', 'Sort largest to smallest']) : ['Sort A → Z', 'Sort Z → A'], type = dates ? 'date' : numeric ? 'number' : 'text';
+    d.innerHTML = `<form method="dialog"><h3></h3><div class="acts"><button type="button" data-sort="asc">↑ ${names[0]}</button><button type="button" data-sort="desc">↓ ${names[1]}</button><button type="button" data-clear>✕ Clear this filter</button></div>
+      <div class="cond"><select aria-label="Show rows where the value"><option value="">Show rows where the value…</option>${Object.entries(conds).map(([k, [l]]) => `<option value="${k}">${l}</option>`).join('')}</select><input data-a type="${type}" step="any" hidden aria-label="Value"><input data-b type="${type}" step="any" hidden aria-label="and"></div>
+      <input type="search" placeholder="Search" aria-label="Search"><div class="vals"><label class="row"><input type="checkbox" data-all><b>Select all</b></label></div>
+      <div class="btns"><span class="cnt"></span><button type="button" data-c>Cancel</button><button value="ok" class="primary">OK</button></div></form>`;
+    const q = x => d.querySelector(x), box = q('.vals'), sel = q('select'), a = q('[data-a]'), b = q('[data-b]'), search = q('[type=search]'), allBox = q('[data-all]');
+    q('h3').textContent = 'Filter: ' + (S().cells[id(c, r1)] || 'column ' + colName(c));
+    for (const i of all) { const l = document.createElement('label'), x = document.createElement('input'); l.className = 'row'; x.type = 'checkbox'; x.onchange = () => { ticked[x.checked ? 'add' : 'delete'](i.key); show(); }; l.append(x, i.text); box.append(l); i.label = l; i.box = x; } // values come from files: text only
+    const seen = () => { const t = search.value.trim().toLowerCase(); return t ? all.filter(i => i.text.toLowerCase().includes(t)) : all; };
+    function show() {
+      const vis = new Set(seen()), on = [...vis].filter(i => ticked.has(i.key));
+      for (const i of all) { i.label.style.display = vis.has(i) ? '' : 'none'; i.box.checked = ticked.has(i.key); }
+      allBox.checked = on.length > 0 && on.length === vis.size; allBox.indeterminate = on.length > 0 && on.length < vis.size;
+      const keep = new Set(on.map(i => i.key)), n = rows.filter(v => keep.has(String(v))).length;
+      q('.cnt').textContent = `${n} of ${rows.length} rows`; q('.primary').disabled = !on.length; q('[data-clear]').disabled = !hidden.size;
+    }
+    const serial = v => (v === '' ? NaN : dates ? Date.parse(v) / 864e5 + 25569 : +v);
+    function condition() {
+      const [, n, test] = conds[sel.value] || ['', 0]; a.hidden = n < 1; b.hidden = n < 2;
+      if (!test) ticked = new Set(all.map(i => i.key));
+      else {
+        const x = numeric ? serial(a.value) : a.value.trim().toLowerCase(), y = serial(b.value);
+        if ((n > 0 && (numeric ? isNaN(x) : !x)) || (n > 1 && isNaN(y))) return; // still being typed
+        // Dates count by day, whatever the time.
+        ticked = new Set(all.filter(i => (numeric ? typeof i.v === 'number' && test(dates ? Math.floor(i.v) : i.v, x, y, nums) : test(i.key.toLowerCase(), x))).map(i => i.key));
+      }
+      show();
+    }
+    sel.onchange = () => { condition(); if (!a.hidden) a.focus(); }; a.oninput = b.oninput = condition; search.oninput = show;
+    allBox.onchange = () => { for (const i of seen()) ticked[allBox.checked ? 'add' : 'delete'](i.key); show(); };
+    const apply = fn => { noRec('Choosing filter values'); snapshot(); fn(); changed(); d.close(); };
+    d.querySelectorAll('[data-sort]').forEach(x => (x.onclick = () => apply(() => sortRows(c1, r1 + 1, c2, r2, c, x.dataset.sort === 'asc'))));
+    q('[data-clear]').onclick = () => apply(() => { delete f.hide[c]; });
+    q('[data-c]').onclick = () => d.close();
+    q('form').onsubmit = e => { e.preventDefault(); const keep = new Set(seen().filter(i => ticked.has(i.key)).map(i => i.key)); if (!keep.size) return; apply(() => { const hide = all.filter(i => !keep.has(i.key)).map(i => i.key); if (hide.length) f.hide[c] = hide; else delete f.hide[c]; }); };
+    d.onclick = e => { if (e.target === d) { const z = d.getBoundingClientRect(); if (e.clientX < z.left || e.clientX > z.right || e.clientY < z.top || e.clientY > z.bottom) d.close(); } };
+    d.onclose = () => { d.remove(); wrap.focus(); resolve(); };
+    document.body.append(d); show(); d.showModal();
+    const at = cellEl[id(c, r1)].getBoundingClientRect(), z = d.getBoundingClientRect();
+    d.style.left = Math.max(8, Math.min(at.left, innerWidth - z.width - 8)) + 'px'; d.style.top = Math.max(8, Math.min(at.bottom + 2, innerHeight - z.height - 8)) + 'px';
+    search.focus();
+  });
 }
 function clearFilter() { if (S().filter) { rec({ op: 'filterClear' }); snapshot(); S().filter.hide = {}; changed(); } }
 function removeDuplicates() { const [gone, left] = dedupe(); say('Remove duplicates', `${gone} duplicate row(s) removed; ${left} unique row(s) remain.`); }

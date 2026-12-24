@@ -13,3 +13,4 @@
 - Grid: Excel counts text as greater than any number, so a "greater than" rule that covers a heading colors the heading in Excel but not in Grid.
 - Grid: a dropdown list longer than 255 characters can't be stored in an Excel file. Grid leaves it out and says so.
 - Grid: .xls and .ods files open without their formatting and charts, and Grid says so. They are never saved over.
+- Grid: a filter can sort, search and keep rows by value or by a condition, but not by color. A condition is applied once: rows changed later are not filtered again until it is chosen again.
