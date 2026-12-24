@@ -92,6 +92,7 @@
     :is(#page, #mergePrint) .pb { border-top-color: transparent; } :is(#page, #mergePrint) .pb::after { display: none; }
     :is(#page, #mergePrint) .cmt { background: none; border-bottom-color: transparent; }
     :is(#page, #mergePrint) .mf { background: none; }
+    #page.cols table { break-inside: auto; } /* a table longer than a sheet runs on over the next as on screen, not pushed to a fresh page */
     * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     body.mprint #sheet > :not(#mergePrint) { display: none !important; }
     body.mprint #sheet { padding: 0 !important; width: auto !important; } /* the paper margins come from @page */
@@ -161,7 +162,7 @@ function restoreSel() {
 }
 function keepSel() { const s = getSelection(); if (s.rangeCount && lastEditable.contains(s.anchorNode)) savedRange = s.getRangeAt(0).cloneRange(); }
 function exec(cmd, val = null) {
-  if (/^(undo|redo)$/.test(cmd)) { if (ownHistory(cmd === 'redo')) return; pager.lift(); } else if (savedRange) pager.stripAround(savedRange);
+  if (/^(undo|redo)$/.test(cmd)) { if (ownHistory(cmd === 'redo') || typedHistory(cmd === 'redo')) return; pager.lift(); } else if (savedRange) pager.stripAround(savedRange);
   restoreSel();
   if (trackOn && lastEditable === page && /^(delete|cut|insertText)$/.test(cmd)) { // a script's command fires no beforeinput
     if (cmd === 'cut') document.execCommand('copy');
@@ -403,7 +404,7 @@ function setLayout(k, v) { layout[k] = v; applyLayout(); }
 
 function load(d) {
   docname.value = d.name || 'Document1';
-  page.innerHTML = d.html || '<p><br></p>'; chipsFromText(page); fixCites([page]); pager.scrub(); ownUndo.length = ownRedo.length = 0;
+  page.innerHTML = d.html || '<p><br></p>'; chipsFromText(page); fixCites([page]); pager.scrub(); ownUndo.length = ownRedo.length = typedRuns.length = typedRedo.length = 0; typedRun = null;
   hdr.innerHTML = d.header || ''; ftr.innerHTML = d.footer || '';
   setCiteData(d.sources, d.citeStyle);
   citeWordKeep = d.wordStyle ? { style: citeStyle, word: d.wordStyle } : null;
@@ -561,6 +562,8 @@ function putCaret(r) {
 
 const ownUndo = [], ownRedo = [], recorder = new MutationObserver(() => {});
 let nativeRedo = 0; // the browser's undos since the last new edit: its redo steps that still apply
+let typedRun = null, inputGen = 0, runStart = null; // whole-word undo of the browser's own typing (see typedHistory)
+const typedRuns = [], typedRedo = [];
 // shortcut: a 32-bit hash of the document; a collision (about 1 in 4 billion) would take our undo step out of turn.
 function docSig() { const s = templateHTML(page) + '\0' + hdr.innerHTML + '\0' + ftr.innerHTML; let h = 0; for (let i = 0; i < s.length; i++) h = Math.imul(h, 31) + s.charCodeAt(i) | 0; return h + ':' + s.length; }
 const caret = () => { const s = getSelection(), r = s.rangeCount && s.getRangeAt(0); return r && page.contains(r.startContainer) ? [r.startContainer, r.startOffset, r.endContainer, r.endOffset] : null; };
@@ -1797,7 +1800,37 @@ document.getElementById('ribbon').addEventListener('tabchange', updateState);
 
 /* ---------- events ---------- */
 // The browser's undo history spans the body, header and footer: count its redo steps from all three.
-const countHistory = e => { if (e.inputType === 'historyUndo') nativeRedo++; else if (e.inputType === 'historyRedo') nativeRedo--; else { nativeRedo = 0; ownRedo.length = 0; } };
+const countHistory = e => { if (e.inputType === 'historyUndo') nativeRedo++; else if (e.inputType === 'historyRedo') nativeRedo--; else { nativeRedo = 0; ownRedo.length = 0; typedRedo.length = 0; } };
+// Typing the browser does itself: newer engines make every letter its own undo step once the page changes between
+// keys (pagination, the status bar), so one Ctrl+Z here takes back the letters typed in one place since the caret
+// last moved, as before. A run: { start, end (docSig before its first letter, after its last), n letters }; the open
+// run has no end yet, and gen/at say whether the next letter carries on with it.
+const caretAt = () => { const s = getSelection(); return s.rangeCount ? [s.focusNode, s.focusOffset] : null; };
+const sameAt = (a, b) => !!a && !!b && a[0] === b[0] && a[1] === b[1];
+function closeRun() { // the document is still as the open run left it
+  if (typedRun?.gen === inputGen && typedRun.n > 1) { typedRuns.push({ start: typedRun.start, end: docSig(), n: typedRun.n }); if (typedRuns.length > 100) typedRuns.shift(); }
+  typedRun = null;
+}
+// True when done here. Undo: the browser's steps until the document is as before the run; redo: until as after it.
+function typedHistory(redo) {
+  if (!redo) {
+    if (typedRun) closeRun();
+    const r = typedRuns.at(-1);
+    if (!r || docSig() !== r.end) return false;
+    typedRuns.pop();
+    pager.lift(); // as before any native undo: the gaps out, so the browser's steps line up with the text
+    for (let i = 0; i < r.n && docSig() !== r.start; i++) document.execCommand('undo');
+    typedRedo.push(r);
+    return true;
+  }
+  const r = typedRedo.at(-1);
+  if (!r || docSig() !== r.start) return false;
+  typedRedo.pop();
+  pager.lift();
+  for (let i = 0; i < r.n && docSig() !== r.end; i++) document.execCommand('redo');
+  typedRuns.push(r);
+  return true;
+}
 page.addEventListener('input', e => {
   if (/^insertFrom(Paste|Drop)$|^insertHTML$/.test(e.inputType)) pager.scrub();
   countHistory(e);
@@ -1828,6 +1861,22 @@ page.addEventListener('beforeinput', e => {
   if (/^insertFrom(Paste|Drop)$/.test(e.inputType)) { const r = e.getTargetRanges()[0], s = getSelection(); const t = topOf(r ? r.startContainer : s.anchorNode); pastedFrom = t?.previousSibling || t; }
   // Text with no key before it (dictation, emoji panel): its insert was worked out against the gaps, so redo it now they're gone.
   if (stripped && e.inputType === 'insertText' && e.cancelable) { e.preventDefault(); document.execCommand('insertText', false, e.data); }
+});
+[page, hdr, ftr].forEach(el => {
+  el.addEventListener('beforeinput', e => { // after the page's own handler: a letter it took over is defaultPrevented
+    runStart = null;
+    if (/^history/.test(e.inputType)) return;
+    const letter = e.inputType === 'insertText' && !e.defaultPrevented && getSelection().isCollapsed;
+    if (letter && typedRun?.gen === inputGen && sameAt(typedRun.at, caretAt())) { runStart = typedRun; return; }
+    closeRun();
+    if (letter) runStart = { start: docSig(), n: 0 };
+  });
+  el.addEventListener('input', e => {
+    inputGen++;
+    if (e.inputType === 'insertText' && runStart) { typedRun = runStart; typedRun.n++; typedRun.gen = inputGen; typedRun.at = caretAt(); }
+    else if (!/^history/.test(e.inputType)) typedRun = null; // an edit with no beforeinput (a script's command): its run's end is unknown
+    runStart = null;
+  });
 });
 // The gap takes no caret: a click in it puts the caret on the nearest line above or below.
 page.addEventListener('mousedown', e => {
@@ -1880,7 +1929,7 @@ document.addEventListener('keydown', e => {
     return;
   }
   if (e.key === 'Enter') { e.preventDefault(); return pageBreak(); }
-  if ((k === 'z' || k === 'y') && !e.altKey && [page, hdr, ftr].includes(document.activeElement) && ownHistory(k === 'y' || e.shiftKey)) return e.preventDefault();
+  if ((k === 'z' || k === 'y') && !e.altKey && [page, hdr, ftr].includes(document.activeElement) && (ownHistory(k === 'y' || e.shiftKey) || typedHistory(k === 'y' || e.shiftKey))) return e.preventDefault();
   if (e.shiftKey && (e.key === '>' || e.key === '.')) { e.preventDefault(); return growFont(1); }
   if (e.shiftKey && (e.key === '<' || e.key === ',')) { e.preventDefault(); return growFont(-1); }
   const map = { s: () => save(), p: () => window.print(), h: () => findReplace(true), f: () => findReplace(false), k: insertLink, e: () => exec('justifyCenter'), l: () => exec('justifyLeft'), r: () => exec('justifyRight'), j: () => exec('justifyFull'), o: openDoc, n: newDoc };

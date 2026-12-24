@@ -187,6 +187,25 @@ const restored = () => `T.settle().then(() => [pager.cleanHTML(page) === __befor
     await check('redo a typed word', `T.settle().then(() => [pager.cleanHTML(page) === __after, T.marks()])`, [true, ['ins:hey']]);
   });
 
+  // Typed at a person's pace with tracking off: newer engines give every letter its own browser undo step once the
+  // page changes between keys; Write still undoes the word in one go, redoes it in one, and keeps two places apart.
+  await step('undo a word typed at human speed', async () => {
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    const pace = async s => { for (const c of s) { await press(c); await sleep(120); } await sleep(400); };
+    const txt = `T.settle().then(() => pager.cleanText(page).trim())`;
+    await ev(`T.open('<p>Say it</p>', false).then(() => T.caretAt(T.t(1), 4))`);
+    await pace('hello');
+    await press('z', 1, CTRL);
+    await check('one Ctrl+Z takes back the whole word', txt, 'Say it');
+    await press('y', 1, CTRL);
+    await check('one Ctrl+Y puts it back', txt, 'Say helloit');
+    await ev(`T.caretAt(T.t(1), 0)`); await pace('Oh ');
+    await press('z', 1, CTRL);
+    await check('typing in another place is its own step', txt, 'Say helloit');
+    await press('z', 1, CTRL);
+    await check('…and the first word comes off after it', txt, 'Say it');
+  });
+
   await step('off keeps marks', async () => {
     await typedOver(); await ev(`setTracking(false); T.caretAt(T.t(1), 1)`);
     await press('q');
