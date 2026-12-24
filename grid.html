@@ -1216,8 +1216,8 @@ async function macroPartsOf(bytes, wb) {
   return out;
 }
 // Parts of an .xlsx/.xlsm that openBuffer does not read and xlsxBytes does not write, in plain words. Cells, number
-// formats, notes (comments), merges, widths, charts and macros are read; fonts and fills are dropped too but not
-// listed, so a plain workbook opens without a warning.
+// formats, notes (comments), merges, widths, charts and macros are read. Styling counts only where a cell, row or
+// column uses it (stylesLost), so a plain workbook opens without a warning.
 async function xlsxLost(bytes) {
   const zip = await JSZip.loadAsync(bytes), names = Object.keys(zip.files);
   const text = async re => (await Promise.all(names.filter(n => re.test(n)).map(n => zip.file(n).async('string')))).join('');
@@ -1236,7 +1236,32 @@ async function xlsxLost(bytes) {
     [/<(\w+:)?(sp|cxnSp)\b/.test(drawings), 'shapes'],
     [/<(\w+:)?sheetProtection\b/.test(sheets), 'sheet protection'],
     [/<(\w+:)?tableParts\b[^>]*count="[1-9]/.test(sheets), 'tables'],
+    ...stylesLost(await text(/^xl\/styles\.xml$/), sheets, await text(/^xl\/sharedStrings\.xml$/)),
   ].filter(([found]) => found).map(([, name]) => name);
+}
+// Fonts, fills, borders and alignment that cells, rows or columns really use, as [found, name] pairs for xlsxLost.
+// A styles part lists much that nothing uses (a second font for a theme, say), so only the used formats count.
+function stylesLost(styles, sheets, strings) {
+  const doc = new DOMParser().parseFromString(styles || '<x/>', 'application/xml');
+  if (doc.getElementsByTagName('parsererror').length) throw new Error('styles'); // xlsxLost's caller then asks before saving
+  const kids = (n, name) => [...(n?.children || [])].filter(c => c.localName === name), part = name => kids(doc.documentElement, name)[0];
+  const fonts = kids(part('fonts'), 'font'), fills = kids(part('fills'), 'fill'), borders = kids(part('borders'), 'border'), xfs = kids(part('cellXfs'), 'xf');
+  // What a font looks like: its settings in any order, without the family and charset hints that change nothing on screen.
+  const look = f => [...(f?.children || [])].filter(c => !['family', 'charset', 'scheme'].includes(c.localName) && !/^(0|false|none)$/.test(c.getAttribute('val') || ''))
+    .map(c => c.localName + [...c.attributes].map(a => ` ${a.localName}=${a.value}`).sort().join('')).sort().join('|');
+  const used = new Set(['0']);
+  for (const [, tag, attrs] of sheets.matchAll(/<(?:\w+:)?(c|row|col)\b([^>]*)>/g)) { const m = attrs.match(tag === 'col' ? /\sstyle="(\d+)"/ : /\ss="(\d+)"/); if (m) used.add(m[1]); }
+  const base = look(fonts[0]), found = { font: /<(\w+:)?rPr\b/.test(strings + sheets) }; // rPr: text formatted inside a cell
+  for (const i of used) {
+    const xf = xfs[i]; if (!xf) continue;
+    const at = (list, name) => list[+xf.getAttribute(name) || 0];
+    found.font ||= look(at(fonts, 'fontId')) !== base;
+    found.fill ||= [...(at(fills, 'fillId')?.children || [])].some(c => c.localName === 'gradientFill' || !['none', ''].includes(c.getAttribute('patternType') || ''));
+    found.border ||= [...(at(borders, 'borderId')?.children || [])].some(c => !['none', ''].includes(c.getAttribute('style') || ''));
+    const al = kids(xf, 'alignment')[0], is = (name, plain) => { const v = al?.getAttribute(name); return !!v && !plain.includes(v); };
+    found.align ||= is('horizontal', ['general']) || is('vertical', ['bottom']) || is('wrapText', ['0', 'false']) || is('textRotation', ['0']) || is('indent', ['0']) || is('shrinkToFit', ['0', 'false']);
+  }
+  return [[found.font, 'fonts and text colors'], [found.fill, 'cell fill colors'], [found.border, 'borders'], [found.align, 'alignment and text wrapping']];
 }
 function parseCsv(text) {
   const rows = [[]]; let f = '', q = false;

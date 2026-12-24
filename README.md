@@ -9,8 +9,11 @@
 
 > [!WARNING]
 > **Try Desk on copies of your files first.** Desk saves over the file you opened, and it can't keep everything from
-> Microsoft Office files. In particular, Desk Grid drops fonts, fill colours, borders and alignment when it opens an
-> Excel file, and doesn't warn you about those. See [KNOWN_ISSUES.md](KNOWN_ISSUES.md) for the full list.
+> Microsoft Office files. From version 1.0.1, Desk Grid tells you when an Excel file has fonts, colours, borders or
+> alignment it can't keep, and asks before saving over it.
+>
+> **Formatting you add in Desk Grid is not saved to .xlsx either.** Values, formulas, number formats and charts are. To
+> keep the formatting, use **Save as** and choose a Grid file. See [KNOWN_ISSUES.md](KNOWN_ISSUES.md) for the full list.
 
 ## The three apps
 
@@ -64,7 +67,7 @@ npm start
 npm run dist
 ```
 
-This writes `dist/Desk Setup 1.0.0.exe`. The installer is not code-signed, so Windows SmartScreen will warn
+This writes `dist/Desk Setup 1.0.1.exe`. The installer is not code-signed, so Windows SmartScreen will warn
 the first time it runs.
 
 ## Tests
