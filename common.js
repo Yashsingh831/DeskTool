@@ -310,11 +310,13 @@ function FileLink({ app, key, docname, load, bytes, defaultExt, accept, onSave, 
   const saveNow = exclusive(write), reloadNow = exclusive(reload), openNow = files ? exclusive(open) : open, adoptNow = exclusive(adopt);
 
   if (files) {
-    files.onIncoming(async f => {
+    let restored = Promise.resolve(), inbox = Promise.resolve();
+    // One file at a time, each after the last session's link is restored, so "unsaved" is known before asking.
+    files.onIncoming(f => (inbox = inbox.then(() => restored).then(async () => {
       if (f.error) return say('Open', f.error);
       if ((unsaved || (!id && hasContent?.())) && !(await confirmBox('Open', 'Changes you have not saved to a file will be replaced.', 'Open'))) return;
       if ((await adoptNow(f)) === false) say('Open', 'Desk is busy with a save. Open the file again when it is done.');
-    });
+    }).catch(err => say('Open', 'Could not open the file: ' + err.message))));
     addEventListener('focus', async () => {
       if (!id || busy) return;
       const was = id, at = ops, s = await files.check(id);
@@ -323,7 +325,7 @@ function FileLink({ app, key, docname, load, bytes, defaultExt, accept, onSave, 
     });
     let saved = null;
     try { saved = JSON.parse(localStorage.getItem(LK)); } catch {}
-    if (saved?.key) files.relink(saved.key, saved.size, saved.mtimeMs).then(r => {
+    if (saved?.key) restored = files.relink(saved.key, saved.size, saved.mtimeMs).then(r => {
       if (id) return; // a file was opened meanwhile
       if (!r) return unlink(); // no longer in the recent list
       if (r.error) { held = saved; return; } // could not look now (busy, locked): keep the record for the next start
@@ -331,7 +333,7 @@ function FileLink({ app, key, docname, load, bytes, defaultExt, accept, onSave, 
       unsaved ||= !!saved.dirty; lossy = !!saved.lossy;
       title();
       if (r.state !== 'same') showBar(r.state);
-    });
+    }).catch(() => {}); // a failed relink leaves the document unlinked; an incoming file still opens
   }
   title();
 

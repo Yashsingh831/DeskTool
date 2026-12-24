@@ -422,6 +422,27 @@ async function grid() {
   await ctrlS();
   await waitFor(`document.title === 'dropped.xlsx — Desk Grid'`);
   eq('drop + Ctrl+S: saved in place, no dialog', [cellOf(P('dropped.xlsx'), 'A2'), fs.existsSync(P('sentinel4.xlsx'))], ['in place', false]);
+  // Two files sent at once: each is opened in turn (no "busy" message); which ends up open depends on which was read first.
+  writeXlsx(P('q1.xlsx'), 'q1'); writeXlsx(P('q2.xlsx'), 'q2');
+  await ev(`window.__seen = []; new MutationObserver(() => __seen.push(document.title)).observe(document.querySelector('title'), { childList: true }); 0`);
+  await Promise.all([openPath(P('q1.xlsx')), openPath(P('q2.xlsx'))]);
+  await waitFor(`['q1', 'q2'].every(q => __seen.includes(q + '.xlsx — Desk Grid'))`);
+  await sleep(300);
+  await check('two files sent at once: both open in turn, no message', `[['q1', 'q2'].every(q => __seen.includes(q + '.xlsx — Desk Grid')), document.title === S().cells.A1 + '.xlsx — Desk Grid', ${dlgMsg}]`, [true, true, '']);
+  // A file with two problems: one message that names both.
+  await handXlsx(P('two.xlsx'), { sheetTail: '<autoFilter ref="A1:A2"/>', extra: { 'xl/worksheets/sheet1.xml': '<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>1</v></c><c r="XFD1"><v>2</v></c></row></sheetData><autoFilter ref="A1:A2"/></worksheet>' } });
+  await openPath(P('two.xlsx'));
+  await waitFor(`${dlgMsg} !== ''`);
+  await sleep(300);
+  await check('two problems: one message naming both', `[document.querySelectorAll('dialog[open]').length, /outside Grid/.test(${dlgMsg}), ${dlgMsg}.includes(${JSON.stringify(KEEP_START + 'filters.')})]`, [1, true, true]);
+  await closeDialogs();
+  // Parts under another XML prefix (x:) are still found.
+  { const z = new JSZip(), S = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+    z.file('xl/workbook.xml', `<x:workbook xmlns:x="${S}"><x:definedNames><x:definedName name="Rate">Sheet1!$A$1</x:definedName></x:definedNames></x:workbook>`);
+    z.file('xl/worksheets/sheet1.xml', `<x:worksheet xmlns:x="${S}"><x:sheetData/><x:sheetProtection sheet="1"/><x:autoFilter ref="A1"/><x:hyperlinks/><x:tableParts count="1"/></x:worksheet>`);
+    z.file('xl/drawings/drawing1.xml', '<d:wsDr xmlns:d="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"><d:twoCellAnchor><d:pic/></d:twoCellAnchor></d:wsDr>');
+    const b64 = (await z.generateAsync({ type: 'nodebuffer' })).toString('base64');
+    await check('x: prefix: parts still named', `loadScript(JSZIPLIB).then(() => xlsxLost(Uint8Array.from(atob('${b64}'), c => c.charCodeAt(0))))`, ['filters', 'links', 'named ranges', 'pictures', 'sheet protection', 'tables']); }
   // A .docx sent from the Grid window opens in Write.
   await handDocx(P('fromgrid.docx'), 'hello from grid');
   const gridWs = ws;
@@ -684,6 +705,16 @@ async function write() {
   await check('picture-only header: named on open', dlgMsg, KEEP_START + 'headers and footers. Saving over it will remove them.');
   await closeDialogs();
   await confirmNew('newDoc');
+
+  // A never-saved draft with only a picture: a dropped file asks before replacing it.
+  await ev(`page.innerHTML = '<p><img alt="" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></p>'; 0`);
+  await openPath(P('d.docx'));
+  await waitFor(`${dlgMsg} !== ''`);
+  await check('picture-only draft + drop: asks', dlgMsg, 'Changes you have not saved to a file will be replaced.');
+  await dlgClick('Cancel');
+  await sleep(300);
+  await check('…Cancel keeps the picture', `[!!page.querySelector('img'), link.linked()]`, [true, false]);
+  await ev(`page.innerHTML = '<p><br></p>'; 0`);
 
   // ---- a draft restored after a restart (never saved, so not "unsaved"): a Recent click still asks ----
   await edit('draft');

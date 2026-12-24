@@ -56,10 +56,10 @@ function openFailed(win, r) {
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   // A second start focuses that app's window: two windows of one app would share one autosave and link record.
-  let openPathInApp, pending; // set once files are registered; a path from a second start before that
+  let openPathInApp; const pending = []; // set once files are registered; paths from second starts before that, in order
   app.on('second-instance', async (_e, argv) => {
     const p = pathFromArgs(argv);
-    if (p && !openPathInApp) { pending = p; return; }
+    if (p && !openPathInApp) { pending.push(p); return; }
     const r = p ? await openPathInApp(p) : null;
     if (r?.ok) return;
     const name = appFromArgs(argv), existing = BrowserWindow.getAllWindows().find(w => w.deskApp === name);
@@ -81,7 +81,7 @@ else {
     const p = pathFromArgs(process.argv), r = p ? await openPathInApp(p) : null;
     const first = r?.ok ? null : openWindow(appFromArgs(process.argv));
     openFailed(first, r);
-    if (pending) { const r2 = await openPathInApp(pending); if (r2.error) openFailed(first || BrowserWindow.getAllWindows()[0], r2); }
+    for (const q of pending.splice(0)) { const r2 = await openPathInApp(q); if (r2.error) openFailed(first || BrowserWindow.getAllWindows()[0], r2); }
   });
   app.on('window-all-closed', () => app.quit());
 }

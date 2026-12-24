@@ -1223,18 +1223,19 @@ async function xlsxLost(bytes) {
   const text = async re => (await Promise.all(names.filter(n => re.test(n)).map(n => zip.file(n).async('string')))).join('');
   const sheets = await text(/^xl\/worksheets\/[^/]+\.xml$/), drawings = await text(/^xl\/drawings\/[^/]+\.xml$/);
   // _xlnm/_xlfn/_xlpm and hidden names are Excel's own (print area, filter, newer functions, LAMBDA parameters)
-  const userNames = [...(await text(/^xl\/workbook\.xml$/)).matchAll(/<definedName\b([^>]*)>/g)].some(([, a]) => !/\bhidden="(1|true)"/.test(a) && !/\bname="_xl(nm|fn|pm)\./.test(a));
+  const userNames = [...(await text(/^xl\/workbook\.xml$/)).matchAll(/<(?:\w+:)?definedName\b([^>]*)>/g)].some(([, a]) => !/\bhidden="(1|true)"/.test(a) && !/\bname="_xl(nm|fn|pm)\./.test(a));
+  // any prefix: files from other apps may name the namespaces differently (x:, ss:, none)
   return [
     [/<(\w+:)?conditionalFormatting\b/.test(sheets), 'conditional formatting'],
     [/<(\w+:)?dataValidations\b/.test(sheets), 'data validation'],
-    [/<autoFilter\b/.test(sheets), 'filters'],
-    [/<hyperlinks\b/.test(sheets), 'links'],
+    [/<(\w+:)?autoFilter\b/.test(sheets), 'filters'],
+    [/<(\w+:)?hyperlinks\b/.test(sheets), 'links'],
     [userNames, 'named ranges'],
-    [/<xdr:pic\b/.test(drawings), 'pictures'],
+    [/<(\w+:)?pic\b/.test(drawings), 'pictures'],
     [names.some(n => n.startsWith('xl/pivotTables/')), 'pivot tables'],
-    [/<xdr:(sp|cxnSp)\b/.test(drawings), 'shapes'],
-    [/<sheetProtection\b/.test(sheets), 'sheet protection'],
-    [/<tableParts\b[^>]*count="[1-9]/.test(sheets), 'tables'],
+    [/<(\w+:)?(sp|cxnSp)\b/.test(drawings), 'shapes'],
+    [/<(\w+:)?sheetProtection\b/.test(sheets), 'sheet protection'],
+    [/<(\w+:)?tableParts\b[^>]*count="[1-9]/.test(sheets), 'tables'],
   ].filter(([found]) => found).map(([, name]) => name);
 }
 function parseCsv(text) {
@@ -1255,13 +1256,14 @@ async function openBook() {
   return link.open();
 }
 async function openBuffer(name, buffer) {
-  const f = { name, buffer };
+  const f = { name, buffer }, notes = [];
+  const tell = m => { link.lossy(); notes.push(m); }; // one Open message at the end, not one per problem
   try {
     let sheets, extra = { macros: [], dropped: 0 };
     if (/\.json$/i.test(f.name)) {
       const nb = JSON.parse(new TextDecoder().decode(f.buffer)); if (!Array.isArray(nb.sheets)) throw new Error('This is not a Grid file.'); sheets = nb.sheets.map(s => ({ ...blankSheet(String(s.name || 'Sheet')), ...s, charts: Array.isArray(s.charts) ? s.charts : [] }));
       extra = { ...vbaOf(nb), ...Macros.validateBook(nb.macros ?? []) };
-      if (nb.vba != null && !extra.vba) { link.lossy(); say('Open', 'The macros from Excel in this file could not be read and were left out.'); }
+      if (nb.vba != null && !extra.vba) { tell('The macros from Excel in this file could not be read and were left out.'); }
     }
     else if (/\.csv$/i.test(f.name)) {
       const s = blankSheet(baseName(f.name).slice(0, 31));
@@ -1292,28 +1294,29 @@ async function openBuffer(name, buffer) {
         (ws['!cols'] || []).forEach((col, i) => { if (col && i < COLS && (col.wpx || col.wch)) s.colW[i + 1] = Math.round(col.wpx || col.wch * 7.5); });
         return s;
       });
-      if (skipped) { link.lossy(); say('Open', `Part of this workbook is outside Grid's ${colName(COLS)}${ROWS} area and was not loaded.`); }
+      if (skipped) { tell(`Part of this workbook is outside Grid's ${colName(COLS)}${ROWS} area and was not loaded.`); }
       if (/\.xls[xm]$/i.test(f.name)) {
         // Charts are extra: if reading them fails, the cells still open.
         const o = chartOrigin();
         let r = { bySheet: [], skipped: [] };
         try { await loadScript(JSZIPLIB); r = await XlsxCharts.read(new Uint8Array(f.buffer), { colW: (i, c) => sheets[i]?.colW[c] || DEFW, rowH: o.rowH, cols: COLS, rows: ROWS }); }
-        catch { link.lossy(); say('Open', 'The charts in this file could not be read. The cells were opened without them.'); }
+        catch { tell('The charts in this file could not be read. The cells were opened without them.'); }
         r.bySheet.forEach((cs, i) => { if (sheets[i]) sheets[i].charts = cs.map(ch => ({ ...ch, x: ch.x + o.x0, y: ch.y + o.y0 })); });
         const n = r.skipped.length;
-        if (n) { link.lossy(); say('Open', `${n} chart${n > 1 ? 's were' : ' was'} not opened: ${[...new Set(r.skipped)].join('; ')}.`); }
+        if (n) { tell(`${n} chart${n > 1 ? 's were' : ' was'} not opened: ${[...new Set(r.skipped)].join('; ')}.`); }
         try { extra = await macroPartsOf(new Uint8Array(f.buffer), wb); }
-        catch { link.lossy(); say('Open', 'The macros in this file could not be read. The cells were opened without them.'); }
+        catch { tell('The macros in this file could not be read. The cells were opened without them.'); }
         // shortcut: a package JSZip can't read is not scanned at all; it is treated as lossy, so the first save over it asks
-        const lost = await xlsxLost(new Uint8Array(f.buffer)).catch(() => { link.lossy(); say('Open', "Desk couldn't check this file for parts it can't keep, so it will ask before saving over it."); return []; });
-        if (lost.length) { link.lossy(); say('Open', `Desk can't keep these parts of this file: ${lost.join(', ')}. Saving over it will remove them.`); }
+        const lost = await xlsxLost(new Uint8Array(f.buffer)).catch(() => { tell("Desk couldn't check this file for parts it can't keep, so it will ask before saving over it."); return []; });
+        if (lost.length) { tell(`Desk can't keep these parts of this file: ${lost.join(', ')}. Saving over it will remove them.`); }
       }
     }
-    if (extra.dropped) { link.lossy(); say('Macros', `${extra.dropped} macro(s) in this file could not be read and were left out.`); }
+    if (extra.dropped) { tell(`${extra.dropped} macro(s) in this file could not be read and were left out.`); }
     noRec('Opening a file'); snapshot(true);
     book = { ...blankBook(), name: baseName(f.name), sheets, macros: extra.macros, ...(extra.vba ? Object.fromEntries(['codeNames', ...VBA_KEYS].map(k => [k, extra[k]])) : {}) }; // plain books stay as before
     link.unlink(); // a file opened any other way than File › Open is not linked; Open links it again after this
     docname.value = book.name; selChart = null; useSheet(0); changed();
+    if (notes.length) say('Open', notes.join(' '));
     return true;
   } catch (err) { say('Open', 'Could not open the file: ' + err.message); return false; }
 }
