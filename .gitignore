@@ -2,3 +2,10 @@ node_modules/
 dist/
 vendor/
 .superpowers/
+
+# local secrets and logs: never shared
+.env
+.env.*
+*.log
+# your own instructions for Claude
+CLAUDE.md
