@@ -1,7 +1,7 @@
 {
   "name": "desk",
   "productName": "Desk",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Desk office suite: Write, Grid and Show",
   "main": "main.js",
   "private": true,
@@ -42,6 +42,7 @@
       "macros.js",
       "xlsxcharts.js",
       "xlsxstyles.js",
+      "xlsxrules.js",
       "vendor/**",
       "icons/*.png"
     ],

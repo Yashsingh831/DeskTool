@@ -399,7 +399,7 @@ async function grid() {
   await dialog(P('dv.xlsx'));
   await ev(`openBook()`);
   await waitFor(`${dlgMsg} !== ''`);
-  await check('dropped parts: named on open', dlgMsg, KEEP_START + 'conditional formatting, data validation, filters, named ranges, pivot tables. Saving over it will remove them.');
+  await check('dropped parts: named on open', dlgMsg, KEEP_START + 'named ranges, pivot tables, some conditional formatting. Saving over it will remove them.');
   await closeDialogs();
   await edit('A3', 'd');
   eq('dropped parts + Ctrl+S: asks first', await askOnSave(), [LOSSY, ['Cancel', 'Save as a new file', 'Save over it']]);
@@ -442,11 +442,11 @@ async function grid() {
   await sleep(300);
   await check('two files sent at once: both open in turn, no message', `[['q1', 'q2'].every(q => __seen.includes(q + '.xlsx — Desk Grid')), document.title === S().cells.A1 + '.xlsx — Desk Grid', ${dlgMsg}]`, [true, true, '']);
   // A file with two problems: one message that names both.
-  await handXlsx(P('two.xlsx'), { sheetTail: '<autoFilter ref="A1:A2"/>', extra: { 'xl/worksheets/sheet1.xml': '<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>1</v></c><c r="XFD1"><v>2</v></c></row></sheetData><autoFilter ref="A1:A2"/></worksheet>' } });
+  await handXlsx(P('two.xlsx'), { extra: { 'xl/worksheets/sheet1.xml': '<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>1</v></c><c r="XFD1"><v>2</v></c></row></sheetData><hyperlinks><hyperlink ref="A1" location="A1"/></hyperlinks></worksheet>' } });
   await openPath(P('two.xlsx'));
   await waitFor(`${dlgMsg} !== ''`);
   await sleep(300);
-  await check('two problems: one message naming both', `[document.querySelectorAll('dialog[open]').length, /outside Grid/.test(${dlgMsg}), ${dlgMsg}.includes(${JSON.stringify(KEEP_START + 'filters.')})]`, [1, true, true]);
+  await check('two problems: one message naming both', `[document.querySelectorAll('dialog[open]').length, /outside Grid/.test(${dlgMsg}), ${dlgMsg}.includes(${JSON.stringify(KEEP_START + 'links.')})]`, [1, true, true]);
   await closeDialogs();
   // Parts under another XML prefix (x:) are still found.
   { const z = new JSZip(), S = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
@@ -454,7 +454,7 @@ async function grid() {
     z.file('xl/worksheets/sheet1.xml', `<x:worksheet xmlns:x="${S}"><x:sheetData/><x:sheetProtection sheet="1"/><x:autoFilter ref="A1"/><x:hyperlinks/><x:tableParts count="1"/></x:worksheet>`);
     z.file('xl/drawings/drawing1.xml', '<d:wsDr xmlns:d="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"><d:twoCellAnchor><d:pic/></d:twoCellAnchor></d:wsDr>');
     const b64 = (await z.generateAsync({ type: 'nodebuffer' })).toString('base64');
-    await check('x: prefix: parts still named', `loadScript(JSZIPLIB).then(() => xlsxLost(Uint8Array.from(atob('${b64}'), c => c.charCodeAt(0))))`, ['filters', 'links', 'named ranges', 'pictures', 'sheet protection', 'tables']); }
+    await check('x: prefix: parts still named', `loadScript(JSZIPLIB).then(() => xlsxLost(Uint8Array.from(atob('${b64}'), c => c.charCodeAt(0))))`, ['links', 'named ranges', 'pictures', 'sheet protection', 'tables']); }
   // A .docx sent from the Grid window opens in Write.
   await handDocx(P('fromgrid.docx'), 'hello from grid');
   const gridWs = ws;

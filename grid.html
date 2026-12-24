@@ -91,6 +91,7 @@
 <script src="formula.js"></script>
 <script src="xlsxcharts.js"></script>
 <script src="xlsxstyles.js"></script>
+<script src="xlsxrules.js"></script>
 <script src="macros.js"></script>
 <script>
 const COLS = 52, ROWS = 500, KEY = 'desk.grid', DEFW = 72;
@@ -201,7 +202,7 @@ function paint(k, cond) {
   const fg = cond?.fg || f.fg, bg = cond?.bg || f.bg;
   if (fg) st += `color:${fg};`;
   if (cond?.bar) st += `background:${cond.bar}${bg ? ',' + bg : ''};`; else if (bg) st += `background:${bg};`;
-  for (const [side, key] of [['top', 'bt'], ['right', 'br'], ['bottom', 'bb'], ['left', 'bl']]) if (f[key]) st += `border-${side}:${f[key] === 2 ? '2px' : '1px'} solid #000;`;
+  for (const [side, key] of [['top', 'bt'], ['right', 'br'], ['bottom', 'bb'], ['left', 'bl']]) if (f[key]) st += `border-${side}:${XlsxStyles.lineCss(f[key], f[key + 'x'])};`;
   td.style.cssText = st;
 }
 function render() {
@@ -659,12 +660,14 @@ function borders(kind) {
   const [c1, r1, c2, r2] = selRange();
   forSel((k, c, r) => {
     const f = { ...S().fmt[k] };
-    if (kind === 'none') ['bt', 'br', 'bb', 'bl'].forEach(x => delete f[x]);
+    const was = { ...f }; ['bt', 'br', 'bb', 'bl'].forEach(x => delete f[x]);
     if (kind === 'all') Object.assign(f, { bt: 1, br: 1, bb: 1, bl: 1 });
     if (kind === 'outline' || kind === 'thick') { const w = kind === 'thick' ? 2 : 1; if (r === r1) f.bt = w; if (r === r2) f.bb = w; if (c === c1) f.bl = w; if (c === c2) f.br = w; }
     if (kind === 'bottom' && r === r2) f.bb = 1;
     if (kind === 'top' && r === r1) f.bt = 1;
     if (kind === 'double' && r === r2) f.bb = 2;
+    // A side drawn now is plain black, whatever line style or color (…x) a file gave it; the others stay as they were.
+    for (const x of ['bt', 'br', 'bb', 'bl']) { if (f[x] || kind === 'none') delete f[x + 'x']; else if (was[x]) f[x] = was[x]; }
     if (Object.keys(f).length) S().fmt[k] = f; else delete S().fmt[k];
   });
   changed();
@@ -697,7 +700,7 @@ function formatAsTable(color) {
   const [c1, r1, c2, r2] = selRange();
   if (r2 === r1) return say('Format as table', 'Select your data, including the header row, first.');
   rec({ op: 'table', color }); snapshot();
-  forSel((k, c, r) => { const f = { ...S().fmt[k] }; if (r === r1) Object.assign(f, { b: true, bg: color, fg: '#ffffff' }); else { f.bg = (r - r1) % 2 ? lighten(color) : '#ffffff'; delete f.fg; } f.bb = r === r2 ? 1 : f.bb; S().fmt[k] = f; });
+  forSel((k, c, r) => { const f = { ...S().fmt[k] }; if (r === r1) Object.assign(f, { b: true, bg: color, fg: '#ffffff' }); else { f.bg = (r - r1) % 2 ? lighten(color) : '#ffffff'; delete f.fg; } if (r === r2) { f.bb = 1; delete f.bbx; } S().fmt[k] = f; });
   S().filter = { range: selRef(), hide: {} };
   changed();
 }
@@ -1145,7 +1148,7 @@ function chartOrigin() {
   const rowH = d > 0 && n ? d / n : 21; // 21: the CSS row height
   return { x0: B.offsetLeft - (S().colW[1] || DEFW), y0: B.offsetTop - rowH * (1 + rowsShown(2, r)), rowH };
 }
-// The whole .xlsx/.xlsm save: SheetJS writes cells (and the VBA for .xlsm), XlsxStyles their styling, XlsxCharts the charts, deskParts the rest.
+// The whole .xlsx/.xlsm save: SheetJS writes cells (and the VBA for .xlsm), XlsxStyles their styling, XlsxRules what the sheet does, XlsxCharts the charts, deskParts the rest.
 async function xlsxBytes(kind = 'xlsx') {
   await loadScript(SHEETJS); await loadScript(JSZIPLIB);
   const wb = XLSX.utils.book_new();
@@ -1173,7 +1176,13 @@ async function xlsxBytes(kind = 'xlsx') {
     const eng = bookEngine.forSheet(() => s.name);
     return { name: s.name.slice(0, 31), charts: s.charts.map(ch => { const { cats, series, refs } = chartData(ch, eng); return { ch: { ...ch, x: ch.x - x0, y: ch.y - y0 }, data: { cats, series: series.map(x => ({ name: x.name, values: x.vals })) }, refs }; }) };
   });
-  return deskParts(await XlsxCharts.write(await XlsxStyles.write(new Uint8Array(XLSX.write(wb, { type: 'array', bookType: kind })), book.sheets), sheets, { colW: (i, c) => book.sheets[i].colW[c] || DEFW, rowH }), !!vba);
+  const eng = book.sheets.map(s => bookEngine.forSheet(() => s.name)), val = (i, k) => { try { return String(eng[i].value(k) ?? ''); } catch { return ''; } };
+  const rules = await XlsxRules.write(await XlsxStyles.write(new Uint8Array(XLSX.write(wb, { type: 'array', bookType: kind })), book.sheets), book.sheets, {
+    grid: book.view.grid, shown: (i, k) => [val(i, k), book.sheets[i].cells[k] ? formatValue(eng[i].display(k), book.sheets[i].fmt[k]) : ''],
+    hidden: i => { const { range, hide } = book.sheets[i].filter, [, r1, , r2] = rangeBounds(range), out = []; for (let r = r1 + 1; r <= r2; r++) if (Object.entries(hide).some(([c, h]) => h.includes(val(i, id(+c, r))))) out.push(r); return out; },
+  });
+  if (rules.notes.length) setTimeout(() => say('Save', rules.notes.join(' '))); // after the save has gone on
+  return deskParts(await XlsxCharts.write(rules.bytes, sheets, { colW: (i, c) => book.sheets[i].colW[c] || DEFW, rowH }), !!vba);
 }
 const OREL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const relsXml = list => `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${list}</Relationships>`;
@@ -1217,8 +1226,8 @@ async function macroPartsOf(bytes, wb) {
   return out;
 }
 // Parts of an .xlsx/.xlsm that openBuffer does not read and xlsxBytes does not write, in plain words. Cells, number
-// formats, notes (comments), merges, widths, charts, macros and styling are read; XlsxStyles.read names the styling
-// Grid has nothing for.
+// formats, notes (comments), merges, widths, charts, macros and styling are read, and so are rules, lists, frozen panes and
+// filters; XlsxStyles.read and XlsxRules.read name what of theirs Grid has nothing for.
 async function xlsxLost(bytes) {
   const zip = await JSZip.loadAsync(bytes), names = Object.keys(zip.files);
   const text = async re => (await Promise.all(names.filter(n => re.test(n)).map(n => zip.file(n).async('string')))).join('');
@@ -1227,9 +1236,7 @@ async function xlsxLost(bytes) {
   const userNames = [...(await text(/^xl\/workbook\.xml$/)).matchAll(/<(?:\w+:)?definedName\b([^>]*)>/g)].some(([, a]) => !/\bhidden="(1|true)"/.test(a) && !/\bname="_xl(nm|fn|pm)\./.test(a));
   // any prefix: files from other apps may name the namespaces differently (x:, ss:, none)
   return [
-    [/<(\w+:)?conditionalFormatting\b/.test(sheets), 'conditional formatting'],
-    [/<(\w+:)?dataValidations\b/.test(sheets), 'data validation'],
-    [/<(\w+:)?autoFilter\b/.test(sheets), 'filters'],
+    [names.some(n => /^xl\/threadedComments\//.test(n)), 'comment replies (their text is kept as notes)'],
     [/<(\w+:)?hyperlinks\b/.test(sheets), 'links'],
     [userNames, 'named ranges'],
     [/<(\w+:)?pic\b/.test(drawings), 'pictures'],
@@ -1260,7 +1267,7 @@ async function openBuffer(name, buffer) {
   const f = { name, buffer }, notes = [];
   const tell = m => { link.lossy(); notes.push(m); }; // one Open message at the end, not one per problem
   try {
-    let sheets, extra = { macros: [], dropped: 0 };
+    let sheets, gridlines = true, extra = { macros: [], dropped: 0 };
     if (/\.json$/i.test(f.name)) {
       const nb = JSON.parse(new TextDecoder().decode(f.buffer)); if (!Array.isArray(nb.sheets)) throw new Error('This is not a Grid file.'); sheets = nb.sheets.map(s => ({ ...blankSheet(String(s.name || 'Sheet')), ...s, charts: Array.isArray(s.charts) ? s.charts : [] }));
       extra = { ...vbaOf(nb), ...Macros.validateBook(nb.macros ?? []) };
@@ -1312,14 +1319,21 @@ async function openBuffer(name, buffer) {
         try { styles = await XlsxStyles.read(new Uint8Array(f.buffer), { cols: COLS, rows: ROWS, relsOf: XlsxCharts.relsOf }); }
         catch { tell('The colors, fonts and borders in this file could not be read. The cells were opened without them.'); }
         styles.bySheet.forEach((fm, i) => { if (sheets[i]) for (const k in fm) sheets[i].fmt[k] = { ...sheets[i].fmt[k], ...fm[k] }; });
+        let rules = { bySheet: [], lost: [] };
+        const cellOf = (i, k) => { const c = wb.Sheets[wb.SheetNames[i]]?.[k], v = !c || c.v == null ? '' : c.t === 'b' ? String(c.v).toUpperCase() : String(c.v); return [v, c?.w ?? v]; };
+        try { rules = await XlsxRules.read(new Uint8Array(f.buffer), { cols: COLS, rows: ROWS, relsOf: XlsxCharts.relsOf, cells: cellOf }); }
+        catch { tell('The conditional formatting, dropdown lists and filters in this file could not be read. The cells were opened without them.'); }
+        rules.bySheet.forEach((x, i) => { const s = sheets[i]; if (!s) return; s.cond = x.cond; s.freeze = x.freeze; s.filter = x.filter; for (const k in x.lists) s.fmt[k] = { ...s.fmt[k], list: x.lists[k] }; });
+        gridlines = rules.bySheet[0]?.grid !== false;
         const lost = await xlsxLost(new Uint8Array(f.buffer)).catch(() => { tell("Desk couldn't check this file for parts it can't keep, so it will ask before saving over it."); return []; });
-        lost.push(...styles.lost);
+        lost.push(...rules.lost, ...styles.lost);
         if (lost.length) { tell(`Desk can't keep these parts of this file: ${lost.join(', ')}. Saving over it will remove them.`); }
-      }
+      } else tell(`Desk reads only the values, formulas, number formats, notes and merges of .${f.name.split('.').pop().toLowerCase()} files, so other formatting and charts are missing here. The file itself is not changed: saving makes a new one.`);
     }
     if (extra.dropped) { tell(`${extra.dropped} macro(s) in this file could not be read and were left out.`); }
     noRec('Opening a file'); snapshot(true);
     book = { ...blankBook(), name: baseName(f.name), sheets, macros: extra.macros, ...(extra.vba ? Object.fromEntries(['codeNames', ...VBA_KEYS].map(k => [k, extra[k]])) : {}) }; // plain books stay as before
+    book.view.grid = gridlines;
     link.unlink(); // a file opened any other way than File › Open is not linked; Open links it again after this
     docname.value = book.name; selChart = null; useSheet(0); changed();
     if (notes.length) say('Open', notes.join(' '));

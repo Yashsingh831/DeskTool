@@ -34,6 +34,9 @@ const NS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"', 
   await same('bold, italic, underline, strikethrough', { A1: 'x', A2: 'y', A3: 'z' }, { A1: { b: true }, A2: { i: true, u: true }, A3: { s: true } });
   await same('font, size, colors', { A1: 'x', A2: '5' }, { A1: { font: 'Georgia', size: 18, fg: '#c00000' }, A2: { bg: '#ffeb9c' } });
   await same('borders: thin and thick, each side', { A1: 'x' }, { A1: { bt: 1, br: 2 }, B2: { bb: 2, bl: 1 } });
+  await same('border colors and line styles', { A1: 'x' }, { A1: { bt: 1, btx: { c: '#bfbfbf' }, bb: 2, bbx: { s: 'double' }, bl: 1, blx: { s: 'dashed', c: '#ff0000' } } });
+  await check('a colored border shows, and nothing but colors and known styles gets into the CSS', `[XlsxStyles.lineCss(1, { c: '#bfbfbf' }), XlsxStyles.lineCss(2, { s: 'double' }), XlsxStyles.lineCss(1, { s: 'x;}', c: 'red;background:url(http://example.com)' }), XlsxStyles.lineCss(2)]`, ['1px solid #bfbfbf', '3px double #000', '1px solid #000', '2px solid #000']);
+  await check('drawing a border over a colored one makes that side black, the others stay', `(() => { book = blankBook(); S().fmt.B2 = { bt: 1, btx: { c: '#ff0000' }, bb: 1, bbx: { c: '#00ff00' } }; anchor = [2, 2]; cur = [2, 2]; borders('bottom'); return S().fmt.B2; })()`, { bt: 1, btx: { c: '#ff0000' }, bb: 1 });
   await same('alignment, wrap, indent', { A1: 'x', A2: 'y', A3: 'z' }, { A1: { al: 'center', va: 'middle' }, A2: { al: 'right', va: 'top', wrap: true }, A3: { al: 'left', indent: 2 } });
   await same('styling with number formats', { A1: '1234.5', A2: '0.25' }, { A1: { n: 'currency', cur: '₹', dec: 2, b: true, bg: '#e2efda' }, A2: { n: 'pct', dec: 0, fg: '#ff0000' } });
   await same('empty styled cells, before, between and after others', { C3: 'mid' }, { A1: { bg: '#ff0000' }, B3: { bg: '#00ff00' }, D3: { bg: '#0000ff' }, C9: { bb: 1 } });
@@ -68,7 +71,8 @@ const NS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"', 
   await file('formats no cell uses', { font: '<font><b/></font>', xf: '<xf fontId="1" fillId="1"/>', rows: '<row r="1"><c r="A1"/></row>' }, {});
   await file('cells without a reference', { font: '<font><b/><sz val="11"/><name val="Calibri"/></font>', xf: '<xf fontId="1"/>', rows: '<row><c/><c s="1"/></row><row><c s="1"/></row>' }, { B1: { b: true }, A2: { b: true } });
   await file('gradient fill', { ...FILL, fill: '<gradientFill/>' }, {}, ['patterned and gradient fills']);
-  await file('red dashed border: kept as a thin black one, and named', { xf: '<xf borderId="1"/>', border: '<left style="dashed"><color rgb="FFFF0000"/></left>' }, { A1: { bl: 1 } }, ['border colors and some line styles']);
+  await file('red dashed border', { xf: '<xf borderId="1"/>', border: '<left style="dashed"><color rgb="FFFF0000"/></left>' }, { A1: { bl: 1, blx: { s: 'dashed', c: '#ff0000' } } });
+  await file('diagonal border', { xf: '<xf borderId="1"/>', border: '<diagonal style="thin"/>' }, {}, ['diagonal borders']);
   await file('rotated text', { xf: '<xf><alignment textRotation="45"/></xf>' }, {}, ['rotated, justified or shrunk text']);
   await file('superscript', { font: '<font><vertAlign val="superscript"/><sz val="11"/><name val="Calibri"/></font>', xf: '<xf fontId="1"/>' }, {}, ['superscript and subscript']);
   await file('part of a cell in bold', { strings: `<sst ${NS}><si><r><t>a</t></r><r><rPr><b/></rPr><t>b</t></r></si></sst>`, rows: '<row r="1"><c r="A1" t="s"><v>0</v></c></row>' }, {}, ['formatting of only part of a cell']);

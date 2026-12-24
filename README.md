@@ -23,7 +23,8 @@ changes, citations and mail merge.
 
 ### Desk Grid: spreadsheets
 
-Opens and saves .xlsx, .xlsm and .csv, with fonts, colours, borders and alignment. Has formulas, charts, conditional formatting, sorting and filtering, and summary tables.
+Opens and saves .xlsx, .xlsm and .csv, and keeps fonts, colours, borders, conditional formatting, dropdown lists, filters
+and frozen panes in Excel files. Has formulas, charts, sorting and summary tables.
 
 ![Desk Grid with a small sales table and a column chart](docs/images/grid.png)
 
@@ -64,7 +65,7 @@ npm start
 npm run dist
 ```
 
-This writes `dist/Desk Setup 1.0.1.exe`. The installer is not code-signed, so Windows SmartScreen will warn
+This writes `dist/Desk Setup 1.0.2.exe`. The installer is not code-signed, so Windows SmartScreen will warn
 the first time it runs.
 
 ## Tests
@@ -102,7 +103,7 @@ Nothing is sent to Claude until you ask the panel for something. Only the docume
 | `main.js`, `files.js`, `ai.js`, `preload.js` | Electron main process: windows, file access, Claude connection |
 | `index.html`, `write.html`, `grid.html`, `show.html` | The home page and the three apps |
 | `common.js`, `common.css` | Shared ribbon, dialogs, linked files and Claude panel |
-| `formula.js`, `pager.js`, `merge.js`, `citations.js`, `macros.js`, `diagram.js`, `xlsxcharts.js`, `xlsxstyles.js` | Engines used by the apps |
+| `formula.js`, `pager.js`, `merge.js`, `citations.js`, `macros.js`, `diagram.js`, `xlsxcharts.js`, `xlsxstyles.js`, `xlsxrules.js` | Engines used by the apps |
 | `*.test.js` | Unit tests |
 | `tests/` | Checks that drive a running app |
 | `docs/superpowers/` | Design notes and build plans for each feature |

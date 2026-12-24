@@ -41,7 +41,8 @@
     bg: blankOr(color), fg: blankOr(color), indent: int(0, 250), list: text(0, 2000),
   };
   // Extra keys a whole fmt object (Format painter, Format cells) may carry.
-  const FULL_FMT = { ...FMT_VAL, n: oneOf(NUMFMTS), dec: num(0, 30), cur: oneOf(CURRENCIES), comma: bool, bt: int(1, 2), br: int(1, 2), bb: int(1, 2), bl: int(1, 2) };
+  const side = v => cleanObj({ s: oneOf(['thick', 'double', 'dashed', 'dotted', 'hair', 'dashDot', 'dashDotDot', 'mediumDashed', 'mediumDashDot', 'mediumDashDotDot', 'slantDashDot']), c: color })(v); // a line style and color from a file
+  const FULL_FMT = { ...FMT_VAL, n: oneOf(NUMFMTS), dec: num(0, 30), cur: oneOf(CURRENCIES), comma: bool, bt: int(1, 2), br: int(1, 2), bb: int(1, 2), bl: int(1, 2), btx: side, brx: side, bbx: side, blx: side };
   const FMT_KEYS = Object.freeze(Object.keys(FMT_VAL));
   const cleanObj = table => v => {
     if (!v || typeof v !== 'object' || Array.isArray(v)) fail('must be an object');

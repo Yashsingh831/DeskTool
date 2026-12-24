@@ -3,6 +3,10 @@
 // Needs JSZip and, from common.js, escapeHtml. A style here is a Grid cell format (S().fmt) without its number keys.
 const XlsxStyles = (() => {
   const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main', R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  // Excel's line styles: Grid's weight (1 thin, 2 thick) and the nearest line CSS can draw.
+  const LINES = { thin: [1, '1px solid'], medium: [2, '2px solid'], thick: [2, '3px solid'], double: [2, '3px double'], dashed: [1, '1px dashed'], dotted: [1, '1px dotted'], hair: [1, '1px dotted'], dashDot: [1, '1px dashed'], dashDotDot: [1, '1px dashed'], mediumDashed: [2, '2px dashed'], mediumDashDot: [2, '2px dashed'], mediumDashDotDot: [2, '2px dashed'], slantDashDot: [2, '2px dashed'] };
+  // One side of a cell's border as CSS. Formats can come from a file, so nothing but known styles and hex colors passes.
+  const lineCss = (w, x) => `${Object.hasOwn(LINES, x?.s) ? LINES[x.s][1] : w === 2 ? '2px solid' : '1px solid'} ${/^#[0-9a-f]{6}$/i.test(x?.c) ? x.c : '#000'}`;
   const FONT = 'Calibri', SIZE = 11; // what a Grid cell without a format looks like
   const dom = x => { const d = new DOMParser().parseFromString(x, 'application/xml'); if (d.getElementsByTagName('parsererror').length) throw new Error('This part of the file is damaged.'); return d; };
   const kids = (n, name) => [...(n?.children || [])].filter(c => !name || c.localName === name), kid = (n, name) => kids(n, name)[0];
@@ -48,7 +52,7 @@ const XlsxStyles = (() => {
   }
 
   /* ---------- read ---------- */
-  const LOST = { fill: 'patterned and gradient fills', border: 'border colors and some line styles', align: 'rotated, justified or shrunk text', script: 'superscript and subscript', rich: 'formatting of only part of a cell', empty: 'formatting of whole empty rows and columns' };
+  const LOST = { fill: 'patterned and gradient fills', border: 'diagonal borders', align: 'rotated, justified or shrunk text', script: 'superscript and subscript', rich: 'formatting of only part of a cell', empty: 'formatting of whole empty rows and columns' };
   const on = el => !!el && !/^(0|false|none)$/.test(el.getAttribute('val') || '');
   // One cell format of the file as [Grid style, what of it Grid can't show].
   function styleOf(xf, t) {
@@ -69,9 +73,12 @@ const XlsxStyles = (() => {
     for (const side of kids(border)) {
       const style = side.getAttribute('style') || 'none', key = { top: 'bt', right: 'br', end: 'br', bottom: 'bb', left: 'bl', start: 'bl' }[side.localName];
       if (style === 'none') continue;
-      if (key) f[key] = ['medium', 'thick', 'double', 'mediumDashed', 'mediumDashDot', 'mediumDashDotDot', 'slantDashDot'].includes(style) ? 2 : 1;
-      const c = color(kid(side, 'color'));
-      if (!key || !['thin', 'medium'].includes(style) || (c && c !== '#000000')) lost.add('border');
+      if (!key || !LINES[style]) { lost.add('border'); continue; }
+      f[key] = LINES[style][0];
+      const c = color(kid(side, 'color')), more = {}; // what a plain black thin or medium line does not say
+      if (!['thin', 'medium'].includes(style)) more.s = style;
+      if (c && c !== '#000000') more.c = c;
+      if (Object.keys(more).length) f[key + 'x'] = more;
     }
     const al = kid(xf, 'alignment'), a = n => al?.getAttribute(n) || '', h = a('horizontal'), v = a('vertical');
     if (['left', 'center', 'right'].includes(h)) f.al = h; else if (h && h !== 'general') lost.add('align');
@@ -81,21 +88,29 @@ const XlsxStyles = (() => {
     if (+a('textRotation') || /^(1|true)$/.test(a('shrinkToFit'))) lost.add('align');
     return [f, lost];
   }
-  // bySheet[i]: cell id -> style, in workbook order. lost: in plain words, what of the used styling Grid can't keep.
-  async function read(bytes, { cols, rows, relsOf }) {
-    const zip = await JSZip.loadAsync(bytes), text = p => p && zip.file(p)?.async('string'), lost = new Set(), bySheet = [];
+  // A workbook's parts as read() here and XlsxRules.read need them; null when it has no workbook part.
+  async function parts(bytes, relsOf) {
+    const zip = await JSZip.loadAsync(bytes), text = p => p && zip.file(p)?.async('string');
     const wbPath = Object.values(await relsOf(zip, '')).find(r => r.type === 'officeDocument')?.path || 'xl/workbook.xml', wbXml = await text(wbPath);
-    if (!wbXml) return { bySheet, lost: [] };
+    if (!wbXml) return null;
     const rels = await relsOf(zip, wbPath), part = type => text(Object.values(rels).find(r => r.type === type)?.path);
     const sx = await part('styles'), root = sx ? dom(sx).documentElement : null, list = (n, c) => kids(kid(root, n), c);
     const custom = kids(kid(kid(root, 'colors'), 'indexedColors')).map(c => (c.getAttribute('rgb') || '').slice(-6).toLowerCase());
     const t = { fonts: list('fonts', 'font'), fills: list('fills', 'fill'), borders: list('borders', 'border'), theme: themeColors(await part('theme')), indexed: INDEXED.map((c, i) => custom[i] || c) };
     // Desk 1.0 saved every workbook with SheetJS's own default font (Calibri 12): nobody chose it, so it is not a style.
     t.plain = /<Application>SheetJS<\/Application>/.test(await text('docProps/app.xml') || '') && t.fonts.length === 1;
+    const sheets = [];
+    for (const sh of dom(wbXml).getElementsByTagNameNS('*', 'sheet')) sheets.push({ name: sh.getAttribute('name'), state: sh.getAttribute('state') || 'visible', xml: await text(rels[sh.getAttributeNS(R, 'id')]?.path) });
+    return { t, list, sheets, strings: await part('sharedStrings') || '' };
+  }
+  // bySheet[i]: cell id -> style, in workbook order. lost: in plain words, what of the used styling Grid can't keep.
+  async function read(bytes, { cols, rows, relsOf }) {
+    const lost = new Set(), bySheet = [], p = await parts(bytes, relsOf);
+    if (!p) return { bySheet, lost: [] };
+    const { t, list, strings } = p;
     const styles = list('cellXfs', 'xf').map(xf => styleOf(xf, t));
-    const strings = await part('sharedStrings') || '';
-    for (const [i, sh] of [...dom(wbXml).getElementsByTagNameNS('*', 'sheet')].entries()) {
-      const out = bySheet[i] = {}, x = await text(rels[sh.getAttributeNS(R, 'id')]?.path);
+    for (const [i, { xml: x }] of p.sheets.entries()) {
+      const out = bySheet[i] = {};
       if (!x) continue;
       if (/<(\w+:)?rPr\b/.test(x)) lost.add('rich');
       const rowStyle = {}, colStyle = [], seen = new Set(); let r = 0, c = 0, maxR = 0, maxC = 0;
@@ -110,7 +125,7 @@ const XlsxStyles = (() => {
         if (f && Object.keys(f).length) out[k] = { ...f };
       }
       // A row's or column's own style shows on its empty cells: kept as far as the sheet is used (a row wins over a column).
-      const look = f => Object.fromEntries(Object.entries(f || {}).filter(([k]) => ['bg', 'bt', 'br', 'bb', 'bl'].includes(k)));
+      const look = f => Object.fromEntries(Object.entries(f || {}).filter(([k]) => /^(bg|b[trbl]x?)$/.test(k)));
       for (const s of new Set([...Object.values(rowStyle), ...colStyle.filter(Boolean)])) if (Object.keys(look(use(s))).length) lost.add('empty'); // past the used area it is not kept
       for (let y = 1; y <= maxR; y++) for (let z = 1; z <= maxC; z++) {
         const k = colName(z) + y, s = rowStyle[y] || colStyle[z];
@@ -125,14 +140,14 @@ const XlsxStyles = (() => {
   function partsOf(f, numeric) {
     const size = +f.size >= 1 && +f.size <= 409 ? +f.size : SIZE, fg = toHex(f.fg), bg = toHex(f.bg);
     const font = `<font>${f.b ? '<b/>' : ''}${f.i ? '<i/>' : ''}${f.s ? '<strike/>' : ''}${f.u ? '<u/>' : ''}<sz val="${size}"/>${fg ? `<color rgb="FF${fg}"/>` : '<color theme="1"/>'}<name val="${escapeHtml(String(f.font || FONT))}"/><family val="2"/></font>`;
-    const line = (tag, w) => (w ? `<${tag} style="${w === 2 ? 'medium' : 'thin'}"><color auto="1"/></${tag}>` : `<${tag}/>`);
+    const line = (tag, k) => { const w = f[k], x = f[k + 'x'], c = toHex(x?.c); return w ? `<${tag} style="${Object.hasOwn(LINES, x?.s) ? x.s : w === 2 ? 'medium' : 'thin'}"><color ${c ? `rgb="FF${c}"` : 'auto="1"'}/></${tag}>` : `<${tag}/>`; };
     // Excel uses an indent only with left alignment, which is how text without an alignment stands anyway.
     const h = f.al || (f.indent && !numeric ? 'left' : ''), v = { middle: 'center', top: 'top' }[f.va];
     const al = `${h ? ` horizontal="${h}"` : ''}${v ? ` vertical="${v}"` : ''}${f.wrap ? ' wrapText="1"' : ''}${f.indent ? ` indent="${Math.min(15, Math.max(0, Math.round(+f.indent) || 0))}"` : ''}`;
     return {
       font: f.b || f.i || f.s || f.u || fg || f.font || size !== SIZE ? font : '',
       fill: bg ? `<fill><patternFill patternType="solid"><fgColor rgb="FF${bg}"/><bgColor indexed="64"/></patternFill></fill>` : '',
-      border: f.bt || f.br || f.bb || f.bl ? `<border>${line('left', f.bl)}${line('right', f.br)}${line('top', f.bt)}${line('bottom', f.bb)}<diagonal/></border>` : '',
+      border: f.bt || f.br || f.bb || f.bl ? `<border>${line('left', 'bl')}${line('right', 'br')}${line('top', 'bt')}${line('bottom', 'bb')}<diagonal/></border>` : '',
       al: al ? `<alignment${al}/>` : '',
     };
   }
@@ -173,5 +188,5 @@ const XlsxStyles = (() => {
     return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
   }
 
-  return { read, write, tinted, toHex };
+  return { read, write, parts, dom, kids, kid, colorOf, toHex, colNum, colName, lineCss, NS };
 })();
