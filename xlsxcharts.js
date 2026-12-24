@@ -8,15 +8,18 @@ const XlsxCharts = (() => {
   const numRef = (f, vals) => `<c:numRef><c:f>${esc(f)}</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="${vals.length}"/>${vals.map((v, i) => `<c:pt idx="${i}"><c:v>${v}</c:v></c:pt>`).join('')}</c:numCache></c:numRef>`;
 
   function chartXml(sheetName, { ch, data, refs }) {
-    const pre = `'${sheetName.replace(/'/g, "''")}'!`, t = ch.type;
+    const pre = `'${(ch.sheet || sheetName).slice(0, 31).replace(/'/g, "''")}'!`, at = a1 => (ch.sheet === '#REF!' ? '#REF!' : pre + abs(a1)), t = ch.type;
     const scatter = t === 'scatter', round = t === 'pie' || t === 'doughnut';
     const ser = data.series.map((s, i) => {
-      const tx = refs.names[i] ? `<c:tx>${strRef(pre + abs(refs.names[i]), [s.name])}</c:tx>` : `<c:tx><c:v>${esc(s.name)}</c:v></c:tx>`;
-      const cat = refs.cats ? strRef(pre + abs(refs.cats), data.cats) : '';
-      const val = numRef(pre + abs(refs.values[i]), s.values);
+      const tx = refs.names[i] ? `<c:tx>${strRef(at(refs.names[i]), [s.name])}</c:tx>` : `<c:tx><c:v>${esc(s.name)}</c:v></c:tx>`;
+      const cat = refs.cats ? strRef(at(refs.cats), data.cats) : '';
+      const val = numRef(at(refs.values[i]), s.values);
+      // The colors Grid draws with; without them Excel uses the file's old default theme.
+      const fill = n => `<a:solidFill><a:srgbClr val="${CHART_PALETTE[n % 10].slice(1).toUpperCase()}"/></a:solidFill>`;
+      const look = round ? s.values.map((_, n) => `<c:dPt><c:idx val="${n}"/><c:bubble3D val="0"/><c:spPr>${fill(n)}</c:spPr></c:dPt>`).join('') : t === 'line' ? `<c:spPr><a:ln w="28575">${fill(i)}</a:ln></c:spPr><c:marker><c:symbol val="none"/></c:marker>` : `<c:spPr>${fill(i)}</c:spPr>${t === 'area' ? '' : '<c:invertIfNegative val="0"/>'}`; // or Excel draws negative bars white
       return `<c:ser><c:idx val="${i}"/><c:order val="${i}"/>${tx}` + (scatter
-        ? `<c:spPr><a:ln w="19050"><a:noFill/></a:ln></c:spPr>${cat && `<c:xVal>${cat}</c:xVal>`}<c:yVal>${val}</c:yVal><c:smooth val="0"/>`
-        : `${cat && `<c:cat>${cat}</c:cat>`}<c:val>${val}</c:val>${t === 'line' ? '<c:smooth val="0"/>' : ''}`) + '</c:ser>';
+        ? `<c:spPr><a:ln w="19050"><a:noFill/></a:ln></c:spPr><c:marker><c:symbol val="circle"/><c:size val="7"/><c:spPr>${fill(i)}</c:spPr></c:marker>${cat && `<c:xVal>${cat}</c:xVal>`}<c:yVal>${val}</c:yVal><c:smooth val="0"/>`
+        : `${look}${cat && `<c:cat>${cat}</c:cat>`}<c:val>${val}</c:val>${t === 'line' ? '<c:smooth val="0"/>' : ''}`) + '</c:ser>';
     }).join('');
     const axIds = '<c:axId val="1"/><c:axId val="2"/>';
     const bar = (dir, grp) => `<c:barChart><c:barDir val="${dir}"/><c:grouping val="${grp}"/><c:varyColors val="0"/>${ser}<c:gapWidth val="150"/>${grp === 'stacked' ? '<c:overlap val="100"/>' : ''}${axIds}</c:barChart>`;
@@ -29,11 +32,11 @@ const XlsxCharts = (() => {
       doughnut: () => `<c:doughnutChart><c:varyColors val="1"/>${ser}<c:firstSliceAng val="0"/><c:holeSize val="50"/></c:doughnutChart>`,
     }[t] || (() => bar('col', 'clustered'));
     const horiz = t === 'bar';
-    const ax = (tag, id, cross, pos, extra) => `<c:${tag}><c:axId val="${id}"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="${pos}"/>${tag === 'valAx' && pos === (horiz ? 'b' : 'l') ? '<c:majorGridlines/>' : ''}<c:numFmt formatCode="General" sourceLinked="1"/><c:tickLblPos val="nextTo"/><c:crossAx val="${cross}"/><c:crosses val="autoZero"/>${extra}</c:${tag}>`;
+    const ax = (tag, id, cross, pos, extra) => `<c:${tag}><c:axId val="${id}"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="${pos}"/>${tag === 'valAx' && pos === (horiz ? 'b' : 'l') ? '<c:majorGridlines><c:spPr><a:ln w="9525"><a:solidFill><a:srgbClr val="D9D9D9"/></a:solidFill></a:ln></c:spPr></c:majorGridlines>' : ''}<c:numFmt formatCode="General" sourceLinked="1"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:crossAx val="${cross}"/><c:crosses val="autoZero"/>${extra}</c:${tag}>`;
     const axes = round ? '' : scatter
       ? ax('valAx', 1, 2, 'b', '<c:crossBetween val="midCat"/>') + ax('valAx', 2, 1, 'l', '<c:crossBetween val="midCat"/>')
       : ax('catAx', 1, 2, horiz ? 'l' : 'b', '<c:auto val="1"/><c:lblAlgn val="ctr"/><c:lblOffset val="100"/><c:noMultiLvlLbl val="0"/>') + ax('valAx', 2, 1, horiz ? 'b' : 'l', '<c:crossBetween val="between"/>');
-    const title = ch.title ? `<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:t>${esc(ch.title)}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title><c:autoTitleDeleted val="0"/>` : '<c:autoTitleDeleted val="1"/>';
+    const title = ch.title ? `<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:pPr><a:defRPr sz="1400" b="0"/></a:pPr><a:r><a:rPr lang="en-US" sz="1400" b="0"/><a:t>${esc(ch.title)}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title><c:autoTitleDeleted val="0"/>` : '<c:autoTitleDeleted val="1"/>';
     const legend = round || data.series.length > 1 ? '<c:legend><c:legendPos val="r"/><c:overlay val="0"/></c:legend>' : '';
     return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="${NS_R}"><c:roundedCorners val="0"/><c:chart>${title}<c:plotArea><c:layout/>${plot()}${axes}</c:plotArea>${legend}<c:plotVisOnly val="1"/><c:dispBlanksAs val="gap"/></c:chart></c:chartSpace>`;
   }
@@ -98,7 +101,7 @@ const XlsxCharts = (() => {
   const splitRef = f => { const m = f.trim().match(/^(?:'((?:[^']|'')+)'|([^'!]+))!(\$?[A-Z]+\$?\d+(?::\$?[A-Z]+\$?\d+)?)$/i); return m && [m[1] ? m[1].replace(/''/g, "'") : m[2], m[3].replace(/\$/g, '').toUpperCase()]; };
   const TYPES = { lineChart: 'line', line3DChart: 'line', stockChart: 'line', areaChart: 'area', area3DChart: 'area', scatterChart: 'scatter', bubbleChart: 'scatter', pieChart: 'pie', pie3DChart: 'pie', ofPieChart: 'pie', doughnutChart: 'doughnut' };
   // A Grid chart (without position) from a chart part, or a string saying why it can't be one.
-  function chartOf(doc, sheetName, geom) {
+  function chartOf(doc, sheetName, geom, names) {
     // Combo charts: type from the first chart element, range over the series of all of them.
     const plot = all(doc, 'plotArea')[0], kinds = plot ? [...plot.children].filter(e => /Chart$/.test(e.localName)) : [], kind = kinds[0];
     if (!kind) return 'it has no data';
@@ -108,14 +111,16 @@ const XlsxCharts = (() => {
     if (fs.some(f => /!\$?[A-Z]+:\$?[A-Z]+$/i.test(f.trim()))) return 'it uses whole columns';
     const refs = fs.map(splitRef);
     if (refs.some(r => !r)) return 'its data is not cell ranges';
-    if (refs.some(r => r[0].toLowerCase() !== sheetName.toLowerCase())) return 'its data is on another sheet';
+    const on = refs[0][0].toLowerCase(), data = names.find(n => n.toLowerCase() === on);
+    if (refs.some(r => r[0].toLowerCase() !== on)) return 'its data is on more than one sheet';
+    if (!data) return 'its data is in another workbook';
     // XLSX (SheetJS) is loaded whenever an .xlsx is opened.
     const box = refs.map(r => XLSX.utils.decode_range(r[1])).reduce((a, b) => ({ s: { c: Math.min(a.s.c, b.s.c), r: Math.min(a.s.r, b.s.r) }, e: { c: Math.max(a.e.c, b.e.c), r: Math.max(a.e.r, b.e.r) } }));
     if (box.e.c >= geom.cols || box.e.r >= geom.rows) return "its data is outside Grid's area";
     const bar = /^bar(3D)?Chart$/.test(kind.localName);
     const type = bar ? (val(kind, 'barDir') === 'bar' ? 'bar' : /stacked/i.test(val(kind, 'grouping')) ? 'stacked' : 'col') : TYPES[kind.localName] || 'col';
     const t = kid(plot.parentNode, 'title');
-    return { type, range: XLSX.utils.encode_range(box), title: t ? (all(t, 't').length ? all(t, 't') : all(t, 'v')).map(e => e.textContent).join('') : '' };
+    return { type, ...(data === sheetName ? {} : { sheet: data }), range: XLSX.utils.encode_range(box), title: t ? (all(t, 't').length ? all(t, 't') : all(t, 'v')).map(e => e.textContent).join('') : '' };
   }
 
   async function read(bytes, geom) {
@@ -123,7 +128,7 @@ const XlsxCharts = (() => {
     const text = p => zip.file(p)?.async('string');
     const wbPath = Object.values(await relsOf(zip, '')).find(r => r.type === 'officeDocument')?.path || 'xl/workbook.xml', wbXml = await text(wbPath);
     if (!wbXml) return { bySheet, skipped };
-    const wbRels = await relsOf(zip, wbPath);
+    const wbRels = await relsOf(zip, wbPath), names = all(dom(wbXml), 'sheet').map(s => s.getAttribute('name'));
     for (const [si, sh] of all(dom(wbXml), 'sheet').entries()) {
       const out = bySheet[si] = [], path = wbRels[sh.getAttributeNS(NS_R, 'id')]?.path;
       if (!path) continue;
@@ -135,7 +140,7 @@ const XlsxCharts = (() => {
           try {
             const cr = drels[c.getAttributeNS(NS_R, 'id')];
             if (cr.type === 'chartEx') { skipped.push("Grid can't show this chart type"); continue; }
-            const ch = chartOf(dom(await text(cr.path)), sh.getAttribute('name'), geom);
+            const ch = chartOf(dom(await text(cr.path)), sh.getAttribute('name'), geom, names);
             if (typeof ch === 'string') { skipped.push(ch); continue; }
             // Anchor cell + offset -> px from A1's corner (inverse of anchor()).
             const pt = p => { let x = +kid(p, 'colOff').textContent / EMU; for (let i = 0; i < +kid(p, 'col').textContent; i++) x += geom.colW(si, i + 1); return [x, +kid(p, 'row').textContent * geom.rowH + +kid(p, 'rowOff').textContent / EMU]; };

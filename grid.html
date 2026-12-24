@@ -453,6 +453,7 @@ grid.addEventListener('mousedown', e => {
   if (editing) commit(editing.input.value);
   if (th) {
     e.preventDefault();
+    if (e.button === 2) { const [c1, r1, c2, r2] = selRange(), c = +th.dataset.c, r = +th.dataset.r; if ((c && r1 === 1 && r2 === ROWS && c >= c1 && c <= c2) || (r && c1 === 1 && c2 === COLS && r >= r1 && r <= r2)) return; } // the menu is for all the selected ones
     if (th.dataset.c) { const c = +th.dataset.c; anchor = e.shiftKey ? anchor : [c, 1]; cur = [c, ROWS]; if (!e.shiftKey) anchor = [c, 1]; }
     else if (th.dataset.r) { const r = +th.dataset.r; if (!e.shiftKey) anchor = [1, r]; cur = [COLS, r]; }
     else { anchor = [1, 1]; cur = [COLS, ROWS]; }
@@ -480,11 +481,52 @@ grid.addEventListener('mousedown', e => {
   addEventListener('mouseup', () => { grid.removeEventListener('mouseover', drag); if (painterFmt) applyPainter(); }, { once: true });
 });
 grid.addEventListener('dblclick', e => { if (e.target.closest('td') && !editing) startEdit(); });
+/* ---------- right-click menus ---------- */
+const hint = t => `<span class="key">${t}</span>`;
+const menuAt = (e, items) => openMenu({ getBoundingClientRect: () => ({ left: e.clientX, bottom: e.clientY }), classList: { contains: () => false, add() {} } }, items);
+// Inserting after the selection is inserting before what follows it.
+function insertAfter(axis) {
+  const [c1, r1, c2, r2] = selRange(), row = axis === 'row', n = row ? r2 - r1 + 1 : c2 - c1 + 1, at = (row ? r2 : c2) + 1, max = row ? ROWS : COLS;
+  if (at > max) return;
+  anchor = row ? [c1, at] : [at, r1]; cur = row ? [c2, Math.min(max, at + n - 1)] : [Math.min(max, at + n - 1), r2]; insertRC(axis, 1);
+}
+// Shows only the rows with the current cell's value, turning the filter on first when there is none here.
+function filterBy() {
+  const [c, r] = cur, at = f => { const [c1, r1, c2, r2] = rangeBounds(f.range); return c >= c1 && c <= c2 && r > r1 && r <= r2; };
+  if (!S().filter || !at(S().filter)) { const [c1, r1, c2, r2] = (anchor = [c, r], dataRegion()); if (r === r1 || r1 === r2) return say('Filter', 'Click a cell below the headings of your data first.'); noRec('Choosing filter values'); snapshot(); S().filter = { range: `${id(c1, r1)}:${id(c2, r2)}`, hide: {} }; }
+  else { noRec('Choosing filter values'); snapshot(); }
+  const f = S().filter, [, r1, , r2] = rangeBounds(f.range), want = String(valOf(id(c, r)) ?? ''), hide = new Set();
+  for (let y = r1 + 1; y <= r2; y++) { const v = String(valOf(id(c, y)) ?? ''); if (v !== want) hide.add(v); }
+  if (hide.size) f.hide[c] = [...hide]; else delete f.hide[c];
+  changed();
+}
+// The texts already in the current cell's column, to choose from.
+function pickFromColumn(e) {
+  const k = id(...cur), seen = [...new Set(Object.keys(S().cells).filter(x => splitId(x)[0] === cur[0] && x !== k && !S().cells[x].startsWith('=') && isNaN(S().cells[x])).map(x => S().cells[x]))].sort((a, b) => a.localeCompare(b)).slice(0, 200);
+  if (!seen.length) return say('Pick from list', 'There is no text in this column to pick from yet.');
+  menuAt(e, seen.map(v => [escapeHtml(v), () => { rec({ op: 'type', raw: v }, k); if (S().cells[k] !== v) { snapshot(); setCell(k, v); changed(); } }]));
+}
+async function askColWidth() { const r = await ask('Column width', [{ name: 'w', label: 'Width in pixels', type: 'number', value: S().colW[cur[0]] || DEFW }]); if (r) setColWidth(Math.min(2000, Math.max(16, +r.w || DEFW))); }
 grid.addEventListener('contextmenu', e => {
-  if (!e.target.closest('td')) return;
-  e.preventDefault();
-  const anchorEl = { getBoundingClientRect: () => ({ left: e.clientX, bottom: e.clientY }), classList: { contains: () => false, add() {} } };
-  openMenu(anchorEl, [['✂ Cut', () => doCopy(true)], ['⧉ Copy', () => doCopy(false)], ['📋 Paste', () => pasteInternal(false)], ['📋 Paste values', () => pasteInternal(true)], '-', ['Insert row above', () => insertRC('row', 1)], ['Insert column left', () => insertRC('col', 1)], ['Delete row(s)', () => insertRC('row', -1)], ['Delete column(s)', () => insertRC('col', -1)], '-', ['Clear contents', () => clearSel('contents')], ['Sort A → Z', () => sortSel(true)], ['Sort Z → A', () => sortSel(false)], '-', ['📝 Insert note', editNote], ['Format cells… (Ctrl+1)', formatCellsDialog]]);
+  const td = e.target.closest('td'), th = e.target.closest('th'); if (!td && !th) return;
+  e.preventDefault(); if (editing) return;
+  const sub = items => () => menuAt(e, items), go = '<span class="key">›</span>', [c1, r1, c2, r2] = selRange(), many = (n, one) => (n > 1 ? `${n} ${one}s` : one);
+  const edit = [['✂ Cut' + hint('Ctrl+X'), () => doCopy(true)], ['⧉ Copy' + hint('Ctrl+C'), () => doCopy(false)], ['📋 Paste' + hint('Ctrl+V'), () => pasteInternal(false)],
+    ['Paste special' + go, sub([['Values only', () => pasteInternal(true)], ['Formatting only', () => pasteInternal('formats')], ['Formulas, without formatting', () => pasteInternal('formulas')], ['Rows and columns swapped (values)', () => pasteInternal('transpose')]])], '-'];
+  const clear = ['Clear' + go, sub([['Contents' + hint('Del'), () => clearSel('contents')], ['Formatting', () => clearSel('formats')], ['Contents, formatting and notes', () => clearSel('all')]])];
+  const sort = ['Sort' + go, sub([['A → Z, smallest first', () => sortSel(true)], ['Z → A, largest first', () => sortSel(false)], ['Custom sort…', customSort]])], cells = ['Format cells…' + hint('Ctrl+1'), formatCellsDialog];
+  if (th) { // a row number, a column letter, or the corner for the whole sheet
+    if (th.dataset.c) return menuAt(e, [...edit, [`Insert ${many(c2 - c1 + 1, 'column')} left`, () => insertRC('col', 1)], [`Insert ${many(c2 - c1 + 1, 'column')} right`, () => insertAfter('col')], [`Delete ${many(c2 - c1 + 1, 'column')}`, () => insertRC('col', -1)], clear, '-', ['Column width…', askColWidth], ['Fit to contents', () => { for (let c = c1; c <= c2; c++) autofit(c); }], sort, '-', cells]);
+    if (th.dataset.r) return menuAt(e, [...edit, [`Insert ${many(r2 - r1 + 1, 'row')} above`, () => insertRC('row', 1)], [`Insert ${many(r2 - r1 + 1, 'row')} below`, () => insertAfter('row')], [`Delete ${many(r2 - r1 + 1, 'row')}`, () => insertRC('row', -1)], clear, '-', cells]);
+    return menuAt(e, [...edit, clear, '-', cells]);
+  }
+  const k = id(...cur), note = S().notes[k], text = S().cells[k] ? formatValue(engine.display(k), S().fmt[k]) : '', short = text.length > 24 ? text.slice(0, 24) + '…' : text;
+  menuAt(e, [...edit,
+    ['Insert' + go, sub([['Row above', () => insertRC('row', 1)], ['Row below', () => insertAfter('row')], ['Column left', () => insertRC('col', 1)], ['Column right', () => insertAfter('col')]])],
+    ['Delete' + go, sub([[many(r2 - r1 + 1, 'row').replace(/^r/, 'R'), () => insertRC('row', -1)], [many(c2 - c1 + 1, 'column').replace(/^c/, 'C'), () => insertRC('col', -1)]])], clear, '-',
+    ['Filter' + go, sub([[`Show only ${text ? `“${escapeHtml(short)}”` : 'blanks'}`, filterBy], ['Clear all filters', clearFilter], [S().filter ? 'Turn filter off' : 'Turn filter on', toggleFilter]])], sort, '-',
+    [note ? 'Edit note…' : 'New note…', editNote], ...(note ? [['Delete note', () => { noRec('Notes'); snapshot(); delete S().notes[k]; changed(); }]] : []), '-',
+    ['Pick from list…', () => pickFromColumn(e)], ['Dropdown list…', dataValidation], cells]);
 });
 
 function startColResize(e) {
@@ -607,7 +649,14 @@ addr.addEventListener('keydown', e => {
 
 /* ---------- clipboard ---------- */
 let clip = null; // { text, ref, sheet, raws, fmts, cut }
+// Copying cells takes along what stands on them: notes, merged areas, conditional formatting and charts, and for whole columns
+// their width. A selected chart is copied by itself.
 function doCopy(cut) {
+  if (selChart && S().charts.includes(selChart)) {
+    noRec('Copying a chart'); clip = { text: 'Chart: ' + (selChart.title || 'untitled'), ref: '', sheet: book.active, name: S().name, chart: selChart, cut };
+    navigator.clipboard?.writeText(clip.text).catch(() => {}); renderSelection();
+    return clip.text;
+  }
   rec({ op: 'copy', cut });
   const [c1, r1, c2, r2] = selRange(), sh = S(), raws = [], fmts = [], lines = [];
   for (let r = r1; r <= r2; r++) {
@@ -615,31 +664,79 @@ function doCopy(cut) {
     for (let c = c1; c <= c2; c++) { const k = id(c, r); rr.push(sh.cells[k] ?? ''); ff.push(sh.fmt[k] ? { ...sh.fmt[k] } : null); vv.push(sh.cells[k] ? formatValue(engine.display(k), sh.fmt[k]) : ''); }
     raws.push(rr); fmts.push(ff); lines.push(vv.join('\t'));
   }
-  clip = { text: lines.join('\n'), ref: selRef(), sheet: book.active, raws, fmts, c1, r1, cut };
+  const inside = ([a, b, c, d]) => a >= c1 && b >= r1 && c <= c2 && d <= r2, box = boxOf(c1, r1, c2, r2);
+  const within = o => Object.entries(o).filter(([k]) => { const [c, r] = splitId(k); return inside([c, r, c, r]); });
+  clip = { text: lines.join('\n'), ref: selRef(), sheet: book.active, name: sh.name, raws, fmts, c1, r1, cut,
+    notes: within(sh.notes), merges: sh.merges.filter(m => inside(rangeBounds(m))), cond: sh.cond.filter(c => rangesOverlap(c.range, selRef())).map(c => ({ ...c })),
+    widths: r1 === 1 && r2 === ROWS ? Array.from({ length: c2 - c1 + 1 }, (_, i) => sh.colW[c1 + i]) : null,
+    // a chart goes with the cells its top left corner stands on; kept with its place from the copied area's corner
+    charts: sh.charts.filter(h => h.x >= box.left - 1 && h.x < box.right && h.y >= box.top - 1 && h.y < box.bottom).map(h => ({ chart: h, dx: h.x - box.left, dy: h.y - box.top })) };
   navigator.clipboard?.writeText(clip.text).catch(() => {});
   renderSelection();
   return clip.text;
 }
-function pasteInternal(valuesOnly) {
+// A copied chart for the sheet it is pasted on. When its data was copied too it shows the pasted data; otherwise it goes on
+// showing the cells it always did, on their own sheet.
+function chartFor(ch, x, y, dc, dr, whole) {
+  const from = ch.sheet || clip.name, b = rangeBounds(ch.range), moved = whole && from === clip.name && contains(clip.ref, ch.range) && b[2] + dc <= COLS && b[3] + dr <= ROWS;
+  const { sheet, ...copy } = { ...ch, x: Math.max(44, Math.round(x)), y: Math.max(22, Math.round(y)) };
+  if (moved) copy.range = `${id(b[0] + dc, b[1] + dr)}:${id(b[2] + dc, b[3] + dr)}`;
+  else if (from !== S().name) copy.sheet = from;
+  return copy;
+}
+// how: false everything, true values only; from the menu also 'formats', 'formulas' and 'transpose'.
+function pasteInternal(how) {
   if (!clip) return say('Paste', 'Copy some cells first (Ctrl+C), or press Ctrl+V to paste from another app.');
-  rec({ op: 'paste', values: !!valuesOnly }); snapshot();
-  const [c0, r0] = selRange(), sh = S(), src = book.sheets[clip.sheet], h = clip.raws.length, w = clip.raws[0].length;
-  const tmpEngine = bookEngine.forSheet(() => src.name);
+  const [c0, r0] = selRange(), sh = S(), src = book.sheets.find(x => x.name === clip.name) || book.sheets[clip.sheet];
+  if (clip.chart) {
+    noRec('Pasting a chart'); snapshot();
+    const b = boxOf(c0, r0, c0, r0), at = src === sh && clip.chart.x === b.left && clip.chart.y === b.top ? 20 : 0; // never exactly over the original
+    const made = chartFor(clip.chart, b.left + at, b.top + at, 0, 0, false);
+    if (clip.cut) { src.charts = src.charts.filter(h => h !== clip.chart && !(h.x === clip.chart.x && h.y === clip.chart.y && h.range === clip.chart.range)); clip = null; }
+    sh.charts.push(made); selChart = made;
+    return changed();
+  }
+  if (typeof how === 'string') noRec('Paste special'); else rec({ op: 'paste', values: !!how });
+  snapshot();
+  const all = !how, flip = how === 'transpose', h = clip.raws.length, w = clip.raws[0].length, dc0 = c0 - clip.c1, dr0 = r0 - clip.r1;
+  const tmpEngine = bookEngine.forSheet(() => src.name), shown = clip.raws.map((row, dr) => row.map((raw, dc) => (raw.startsWith('=') && (how === true || flip) ? tmpEngine.display(id(clip.c1 + dc, clip.r1 + dr)) : raw)));
   clip.raws.forEach((row, dr) => row.forEach((raw, dc) => {
-    const c = c0 + dc, r = r0 + dr; if (c > COLS || r > ROWS) return;
+    const c = c0 + (flip ? dr : dc), r = r0 + (flip ? dc : dr); if (c > COLS || r > ROWS) return;
     const k = id(c, r);
-    let v = raw;
-    if (valuesOnly && raw.startsWith('=')) v = tmpEngine.display(id(clip.c1 + dc, clip.r1 + dr));
-    else if (raw.startsWith('=')) v = Formula.shiftFormula(raw, c - (clip.c1 + dc), r - (clip.r1 + dr));
-    if (v === '') delete sh.cells[k]; else sh.cells[k] = v;
-    if (!valuesOnly) { if (clip.fmts[dr][dc]) sh.fmt[k] = { ...clip.fmts[dr][dc] }; else delete sh.fmt[k]; }
+    if (how !== 'formats') {
+      const v = how === true || flip || !raw.startsWith('=') ? shown[dr][dc] : Formula.shiftFormula(raw, dc0, dr0);
+      if (v === '') delete sh.cells[k]; else sh.cells[k] = v;
+    }
+    if (all || flip || how === 'formats') { if (clip.fmts[dr][dc]) sh.fmt[k] = { ...clip.fmts[dr][dc] }; else delete sh.fmt[k]; }
   }));
+  if (clip.cut && all && (src !== sh || dc0 || dr0)) { // what moves leaves its old place first
+    src.merges = src.merges.filter(m => !clip.merges.includes(m));
+    src.cond = src.cond.filter(c => !contains(clip.ref, c.range));
+    src.charts = src.charts.filter(h => !clip.charts.some(({ chart: o }) => h.x === o.x && h.y === o.y && h.range === o.range && h.title === o.title));
+  }
+  const to = [c0, r0, Math.min(COLS, c0 + w - 1), Math.min(ROWS, r0 + h - 1)], toRef = `${id(to[0], to[1])}:${id(to[2], to[3])}`;
+  const moveRef = ref => { const [a, b, c, d] = rangeBounds(ref); return c + dc0 <= COLS && d + dr0 <= ROWS ? `${id(a + dc0, b + dr0)}:${id(c + dc0, d + dr0)}` : null; };
+  if (all || how === 'formats') {
+    const merges = clip.merges.map(moveRef).filter(Boolean);
+    sh.merges = sh.merges.filter(m => !rangesOverlap(m, toRef)).concat(merges);
+    for (const rule of clip.cond) { // the part of the rule that was copied
+      const [a, b, c, d] = rangeBounds(rule.range), [e, f, g, i] = rangeBounds(clip.ref), range = moveRef(`${id(Math.max(a, e), Math.max(b, f))}:${id(Math.min(c, g), Math.min(d, i))}`);
+      const next = { ...rule, range: range?.replace(/^(\w+):\1$/, '$1') }, same = JSON.stringify(next);
+      if (range && !sh.cond.some(x => JSON.stringify(x) === same)) sh.cond.push(next);
+    }
+  }
+  if (all) {
+    eachIn(toRef, k => delete sh.notes[k]);
+    for (const [k, t] of clip.notes) { const [c, r] = splitId(k); if (c + dc0 <= COLS && r + dr0 <= ROWS) sh.notes[id(c + dc0, r + dr0)] = t; }
+    clip.widths?.forEach((x, i) => { if (c0 + i <= COLS) { if (x) sh.colW[c0 + i] = x; else delete sh.colW[c0 + i]; } });
+    if (clip.charts.length) { render(); const b = boxOf(c0, r0, c0, r0); for (const { chart, dx, dy } of clip.charts) if (!(clip.cut && src === sh && !dc0 && !dr0)) sh.charts.push(chartFor(chart, b.left + dx, b.top + dy, dc0, dr0, true)); }
+  }
   if (clip.cut) {
-    const dest = new Set(); clip.raws.forEach((row, dr) => row.forEach((_, dc) => dest.add(id(c0 + dc, r0 + dr))));
-    eachIn(clip.ref, k => { if (!dest.has(k)) { delete src.cells[k]; delete src.fmt[k]; } });
+    const stay = src === sh ? new Set() : null; if (stay) eachIn(toRef, k => stay.add(k)); // on another sheet the same address is another cell
+    eachIn(clip.ref, k => { if (!stay?.has(k)) { delete src.cells[k]; delete src.fmt[k]; if (all) delete src.notes[k]; } });
     clip = null;
   }
-  anchor = [c0, r0]; cur = [Math.min(COLS, c0 + w - 1), Math.min(ROWS, r0 + h - 1)];
+  anchor = [c0, r0]; cur = [Math.min(COLS, c0 + (flip ? h : w) - 1), Math.min(ROWS, r0 + (flip ? w : h) - 1)];
   changed(); recSettle();
 }
 document.addEventListener('copy', e => { if (editing || document.activeElement !== wrap) return; e.clipboardData.setData('text/plain', doCopy(false)); e.preventDefault(); });
@@ -773,7 +870,7 @@ function insertRC(axis, sign) {
   const shiftRef = ref => { const v = Formula.insertShift('=' + ref, axis, at, n).slice(1); return v.includes('#REF!') ? null : v; };
   sh.merges = sh.merges.map(shiftRef).filter(Boolean);
   sh.cond.forEach(c => (c.range = shiftRef(c.range))); sh.cond = sh.cond.filter(c => c.range);
-  sh.charts.forEach(c => (c.range = shiftRef(c.range) || c.range));
+  for (const o of book.sheets) for (const c of o.charts || []) if ((c.sheet || o.name) === sh.name) c.range = shiftRef(c.range) || c.range;
   if (sh.filter) { sh.filter.range = shiftRef(sh.filter.range); if (!sh.filter.range) sh.filter = null; }
   if (axis === 'col') { const w = {}; for (const [c, v] of Object.entries(sh.colW)) { let x = +c; if (n < 0 && x >= at && x < at - n) continue; if (x >= at) x += n; if (x >= 1 && x <= COLS) w[x] = v; } sh.colW = w; }
   changed();
@@ -1076,7 +1173,9 @@ function clearCond(all) { noRec('Conditional formatting'); snapshot(); S().cond 
 
 /* ---------- charts ---------- */
 let selChart = null;
+// ch.sheet: the sheet its data is on, when that is not the chart's own.
 function chartData(ch, eng = engine) {
+  if (ch.sheet) eng = bookEngine.forSheet(() => ch.sheet);
   const [c1, r1, c2, r2] = rangeBounds(ch.range);
   const v = (c, r) => { try { return eng.value(id(c, r)); } catch { return null; } };
   const hasHdr = [...Array(c2 - c1 + 1)].some((_, i) => { const x = v(c1 + i, r1); return typeof x === 'string' && x !== ''; }) && r2 > r1;
@@ -1102,6 +1201,7 @@ function renderCharts() {
     div.onmousedown = e => {
       e.stopPropagation(); e.preventDefault();
       selChart = ch; layer.querySelectorAll('.chart').forEach(c => c.classList.toggle('sel', c === div)); wrap.focus();
+      if (e.button) return; // the right button opens the menu
       const resize = e.target.classList.contains('rz'), sx = e.clientX, sy = e.clientY, o = { ...ch }, z = book.view.zoom / 100;
       let movedAny = false;
       const mv = ev => {
@@ -1113,6 +1213,10 @@ function renderCharts() {
       addEventListener('mouseup', () => { removeEventListener('mousemove', mv); if (movedAny) changed(); }, { once: true });
     };
     div.ondblclick = () => editChart(ch);
+    div.oncontextmenu = e => {
+      e.preventDefault(); e.stopPropagation(); selChart = ch; layer.querySelectorAll('.chart').forEach(c => c.classList.toggle('sel', c === div)); wrap.focus();
+      menuAt(e, [['✂ Cut' + hint('Ctrl+X'), () => doCopy(true)], ['⧉ Copy' + hint('Ctrl+C'), () => doCopy(false)], ['📋 Paste' + hint('Ctrl+V'), () => pasteInternal(false)], '-', ['✎ Edit chart…', () => editChart(ch)], ['🗑 Delete chart' + hint('Del'), () => { noRec('Chart'); snapshot(); S().charts = S().charts.filter(c => c !== ch); selChart = null; changed(); }]]);
+    };
     layer.appendChild(div);
   });
 }
@@ -1128,10 +1232,13 @@ function addChart(type) {
   S().charts.push(ch); selChart = ch; changed();
 }
 async function editChart(ch) {
-  const r = await ask('Chart', [{ name: 'title', label: 'Title', value: ch.title }, { name: 'type', label: 'Chart type', type: 'select', options: CHART_TYPES, value: ch.type }, { name: 'range', label: 'Data range', value: ch.range }], { ok: 'Apply' });
+  const r = await ask('Chart', [{ name: 'title', label: 'Title', value: ch.title }, { name: 'type', label: 'Chart type', type: 'select', options: CHART_TYPES, value: ch.type }, { name: 'range', label: 'Data range', value: (ch.sheet ? Formula.quoteSheet(ch.sheet) + '!' : '') + ch.range }], { ok: 'Apply' });
   if (!r) return;
-  if (!/^[A-Z]{1,2}\d+:[A-Z]{1,2}\d+$/i.test(r.range)) return say('Chart', 'The data range should look like A1:C10.');
-  noRec('Chart'); snapshot(); Object.assign(ch, { title: r.title, type: r.type, range: r.range.toUpperCase() }); changed();
+  const m = /^(?:(?:'((?:[^']|'')+)'|([^'!]+))!)?([A-Z]{1,2}\d+:[A-Z]{1,2}\d+)$/i.exec(r.range.trim()), name = m && (m[1]?.replace(/''/g, "'") || m[2]);
+  if (!m) return say('Chart', 'The data range should look like A1:C10, or Sheet2!A1:C10 for data on another sheet.');
+  const on = name && book.sheets.find(s => s.name.toLowerCase() === name.trim().toLowerCase());
+  if (name && !on) return say('Chart', `There is no sheet named "${name}".`);
+  noRec('Chart'); snapshot(); Object.assign(ch, { title: r.title, type: r.type, range: m[3].toUpperCase() }); if (on && on !== S()) ch.sheet = on.name; else delete ch.sheet; changed();
 }
 
 /* ---------- sheets ---------- */
@@ -1170,6 +1277,7 @@ function applyRename(i, raw) {
   noRec('Renaming a sheet'); snapshot();
   const old = book.sheets[i].name;
   for (const s of book.sheets) for (const k in s.cells) if (s.cells[k].startsWith('=')) s.cells[k] = Formula.renameSheetRefs(s.cells[k], old, name);
+  for (const s of book.sheets) for (const c of s.charts || []) if (c.sheet === old) c.sheet = name;
   const cn = book.codeNames?.sheets;
   if (cn && Object.hasOwn(cn, old)) { cn[name] = cn[old]; delete cn[old]; }
   book.sheets[i].name = name; renderTabs(); changed();
@@ -1180,6 +1288,7 @@ function deleteSheetAt(i) {
   const [gone] = book.sheets.splice(i, 1), cn = book.codeNames?.sheets;
   if (cn && Object.hasOwn(cn, gone.name)) delete cn[gone.name]; // a later sheet of that name must not take its code name
   for (const s of book.sheets) for (const k in s.cells) if (s.cells[k].startsWith('=')) s.cells[k] = Formula.deleteSheetRefs(s.cells[k], gone.name);
+  for (const s of book.sheets) for (const c of s.charts || []) if (c.sheet === gone.name) c.sheet = '#REF!'; // as formulas do, so a later sheet of that name isn't taken for it
   useSheet(Math.min(i, book.sheets.length - 1)); changed();
 }
 async function renameSheet(i) { const r = await ask('Rename sheet', [{ name: 'n', label: 'Sheet name', value: book.sheets[i].name }]); if (r?.n.trim() && r.n.trim() !== book.sheets[i].name) { const err = applyRename(i, r.n); if (err) say('Rename sheet', err); } }
@@ -1664,7 +1773,7 @@ const ribbon = buildRibbon($('ribbon'), [
     { name: 'Cells', items: [
       { t: 'menu', label: 'Insert', icon: '➕', big: true, items: [['Insert cells… rows above', () => insertRC('row', 1)], ['Insert sheet columns left', () => insertRC('col', 1)], ['Insert sheet', () => $('tabs').querySelector('[data-add]').click()]] },
       { t: 'menu', label: 'Delete', icon: '➖', big: true, items: [['Delete sheet rows', () => insertRC('row', -1)], ['Delete sheet columns', () => insertRC('col', -1)]] },
-      { t: 'menu', label: 'Format', icon: '⚙', big: true, items: [['Column width…', async () => { const r = await ask('Column width', [{ name: 'w', label: 'Width in pixels', type: 'number', value: S().colW[cur[0]] || DEFW }]); if (r) setColWidth(Math.min(2000, Math.max(16, +r.w || DEFW))); }], ['AutoFit column width', () => { const [c1, , c2] = selRange(); for (let c = c1; c <= c2; c++) autofit(c); }], ['Default width', () => { noRec('Default width'); snapshot(); const [c1, , c2] = selRange(); for (let c = c1; c <= c2; c++) delete S().colW[c]; changed(); }], '-', ['Format cells… (Ctrl+1)', formatCellsDialog], ['Rename sheet', () => renameSheet(book.active)]] },
+      { t: 'menu', label: 'Format', icon: '⚙', big: true, items: [['Column width…', askColWidth], ['AutoFit column width', () => { const [c1, , c2] = selRange(); for (let c = c1; c <= c2; c++) autofit(c); }], ['Default width', () => { noRec('Default width'); snapshot(); const [c1, , c2] = selRange(); for (let c = c1; c <= c2; c++) delete S().colW[c]; changed(); }], '-', ['Format cells… (Ctrl+1)', formatCellsDialog], ['Rename sheet', () => renameSheet(book.active)]] },
     ] },
     { name: 'Editing', items: [
       { t: 'menu', label: 'AutoSum', icon: 'Σ', big: true, title: 'Alt+=', items: [['Sum', () => autoSum('SUM')], ['Average', () => autoSum('AVERAGE')], ['Count numbers', () => autoSum('COUNT')], ['Max', () => autoSum('MAX')], ['Min', () => autoSum('MIN')], '-', ['More functions…', insertFnDialog]] },

@@ -154,9 +154,9 @@ const TYPES = { col: 'barChart', stacked: 'barChart', bar: 'barChart', line: 'li
     eq('foreign types: bar3D (barDir bar) -> bar, radar -> col', types, types8);
   });
 
-  await check('other-sheet chart skipped', async () => {
-    const [types, , skipped, msg] = await edited(`await ed('xl/charts/chart2.xml', "'Sheet1'!", "'Sheet2'!")`);
-    eq('other-sheet chart skipped: others open, 1 skipped, message', [types, skipped.length, msg.includes('1 chart')], [types8.filter(t => t !== 'stacked'), 1, true]);
+  await check('other-sheet chart', async () => {
+    const [types, , skipped] = await edited(`await ed('xl/charts/chart2.xml', "'Sheet1'!", "'Elsewhere'!")`);
+    eq('chart of a sheet that is not there: others open, 1 skipped, reason', [types, skipped], [types8.filter(t => t !== 'stacked'), ['its data is in another workbook']]);
   });
 
   await check('outside area', async () => {
