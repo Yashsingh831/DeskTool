@@ -715,6 +715,12 @@ async function write() {
   await sleep(300);
   await check('…Cancel keeps the picture', `[!!page.querySelector('img'), link.linked()]`, [true, false]);
   await ev(`page.innerHTML = '<p><br></p>'; 0`);
+  await openPath(P('d.docx'));
+  await waitFor(`document.title === 'd.docx — ${W}' || ${dlgMsg} !== ''`);
+  await check('blank unlinked page + drop: opens, no prompt', `[${dlgMsg}, document.title]`, ['', `d.docx — ${W}`]);
+  await closeDialogs();
+  await confirmNew('newDoc');
+  await sleep(800);
 
   // ---- a draft restored after a restart (never saved, so not "unsaved"): a Recent click still asks ----
   await edit('draft');
@@ -804,6 +810,15 @@ async function show() {
   await reload();
   await waitFor(`link.linked()`);
   await check('restart: linked, still unsaved, no bar', `[document.title, ${barText}, ${title0}]`, [`d.show.json • — ${SH}`, '', 'unsaved']);
+  // A restart with a file sent at the same moment: the file waits for the restored link, so the unsaved work is asked about.
+  fs.copyFileSync(P('d.show.json'), P('race.show.json'));
+  await ev(`deskTest.openPath(${JSON.stringify(P('race.show.json'))}); location.reload(); 0`);
+  await sleep(300);
+  await waitFor(`typeof link === 'object' && link !== null && ${dlgMsg} !== ''`);
+  await check('restart + file sent at once: asks about the restored unsaved work', dlgMsg, 'Changes you have not saved to a file will be replaced.');
+  await dlgClick('Cancel');
+  await sleep(300);
+  await check('…Cancel keeps it', `[document.title, ${title0}]`, [`d.show.json • — ${SH}`, 'unsaved']);
 
   // ---- a Reload whose load fails keeps the bar and never saves over the other version ----
   await edit('clean');
