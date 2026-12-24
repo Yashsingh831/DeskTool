@@ -41,6 +41,7 @@
       "citations.js",
       "macros.js",
       "xlsxcharts.js",
+      "xlsxstyles.js",
       "vendor/**",
       "icons/*.png"
     ],

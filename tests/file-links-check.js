@@ -378,35 +378,18 @@ async function grid() {
   await ctrlS();
   await waitFor(`document.title === 'plain.xlsx — Desk Grid'`);
   eq('plain .xlsx + Ctrl+S: saved in place, no prompt', [await ev(dlgMsg), cellOf(P('plain.xlsx'), 'A3')], ['', 'p']);
-  // Styling Grid can't keep: named on open, and the first save over the file asks.
+  // Styling Grid keeps: no message on open, no question on save, and still in the file afterwards.
   await handXlsx(P('styled.xlsx'), { styled: true });
-  const styledBytes = fs.readFileSync(P('styled.xlsx'));
   await dialog(P('styled.xlsx'));
-  await ev(`openBook()`);
-  await waitFor(`${dlgMsg} !== ''`);
-  await check('styled .xlsx: styling named on open', dlgMsg, KEEP_START + 'fonts and text colors, cell fill colors. Saving over it will remove them.');
-  await closeDialogs();
+  await ev(`openBook()`); await sleep(300);
+  await check('styled .xlsx: opens with no message, bold and yellow', `[link.linked(), ${dlgMsg}, S().fmt.A1]`, [true, '', { n: 'number', dec: 2, comma: false, b: true, bg: '#ffff00' }]);
   await edit('A3', 's');
-  await sleep(300);
-  eq('styled .xlsx + Ctrl+S: asks first', await askOnSave(), [LOSSY, ['Cancel', 'Save as a new file', 'Save over it']]);
-  await dlgClick('Cancel'); await sleep(300);
-  eq('styled .xlsx + Cancel: the file is untouched', Buffer.compare(fs.readFileSync(P('styled.xlsx')), styledBytes), 0);
-  // Which styling counts: only what a cell, row or column uses, and only what looks different.
-  { const S = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"', F = '<font><sz val="11"/><name val="Calibri"/></font>';
-    const lost = ({ font = F, fill = '<fill><patternFill patternType="solid"/></fill>', border = '<border><left/></border>', xf = '<xf/>', cell = '<row r="1"><c r="A1" s="1"/></row>', cols = '', strings = '' }) => ev(`stylesLost(${JSON.stringify(`<styleSheet ${S}><fonts>${F}${font}</fonts><fills><fill><patternFill patternType="none"/></fill>${fill}</fills><borders><border/>${border}</borders><cellXfs><xf/>${xf}</cellXfs></styleSheet>`)}, ${JSON.stringify(`<worksheet ${S}>${cols}<sheetData>${cell}</sheetData></worksheet>`)}, ${JSON.stringify(strings)}).filter(([f]) => f).map(([, n]) => n)`);
-    const [FONT, FILL, BORDER, ALIGN] = ['fonts and text colors', 'cell fill colors', 'borders', 'alignment and text wrapping'];
-    const red = '<font><color rgb="FFFF0000"/><sz val="11"/><name val="Calibri"/></font>', line = '<border><left style="thin"/></border>';
-    for (const [name, o, want] of [
-      ['nothing', {}, []], ['a font', { font: red, xf: '<xf fontId="1"/>' }, [FONT]], ['a fill', { xf: '<xf fillId="1"/>' }, [FILL]],
-      ['a border', { border: line, xf: '<xf borderId="1"/>' }, [BORDER]], ['an empty border', { xf: '<xf borderId="1"/>' }, []],
-      ['centered', { xf: '<xf><alignment horizontal="center"/></xf>' }, [ALIGN]], ['wrapped', { xf: '<xf><alignment wrapText="1"/></xf>' }, [ALIGN]],
-      ['default alignment', { xf: '<xf><alignment horizontal="general" vertical="bottom" wrapText="0"/></xf>' }, []],
-      ['formats no cell uses', { font: red, border: line, xf: '<xf fontId="1" fillId="1" borderId="1"><alignment horizontal="center"/></xf>', cell: '<row r="1"><c r="A1"/></row>' }, []],
-      ['the same font listed twice', { font: '<font><name val="Calibri"/><family val="2"/><b val="0"/><sz val="11"/></font>', xf: '<xf fontId="1"/>' }, []],
-      ['a whole row', { xf: '<xf fillId="1"/>', cell: '<row r="1" s="1" customFormat="1"/>' }, [FILL]], ['a whole column', { xf: '<xf fillId="1"/>', cell: '', cols: '<cols><col min="1" max="1" style="1"/></cols>' }, [FILL]],
-      ['bold inside a cell', { strings: `<sst ${S}><si><r><rPr><b/></rPr><t>x</t></r></si></sst>` }, [FONT]],
-    ]) eq('styling: ' + name, await lost(o), want);
-  }
+  await ctrlS();
+  await waitFor(`document.title === 'styled.xlsx — Desk Grid'`);
+  eq('styled .xlsx + Ctrl+S: saved in place, no prompt', [await ev(dlgMsg), cellOf(P('styled.xlsx'), 'A3')], ['', 's']);
+  await dialog(P('styled.xlsx'));
+  await ev(`openBook()`); await sleep(300);
+  await check('styled .xlsx: the styling is still there after the save', `[${dlgMsg}, S().fmt.A1]`, ['', { n: 'number', dec: 2, comma: false, b: true, bg: '#ffff00' }]);
   await handXlsx(P('dv.xlsx'), {
     sheetTail: '<autoFilter ref="A1:A2"/><conditionalFormatting sqref="A1"><cfRule type="cellIs" dxfId="0" priority="1" operator="greaterThan"><formula>1</formula></cfRule></conditionalFormatting><dataValidations count="1"><dataValidation type="list" sqref="A2"><formula1>"a,b"</formula1></dataValidation></dataValidations>',
     wbTail: '<definedNames><definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">Sheet1!$A$1:$A$2</definedName><definedName name="Rate">Sheet1!$A$1</definedName></definedNames>',

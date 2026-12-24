@@ -9,11 +9,8 @@
 
 > [!WARNING]
 > **Try Desk on copies of your files first.** Desk saves over the file you opened, and it can't keep everything from
-> Microsoft Office files. From version 1.0.1, Desk Grid tells you when an Excel file has fonts, colours, borders or
-> alignment it can't keep, and asks before saving over it.
->
-> **Formatting you add in Desk Grid is not saved to .xlsx either.** Values, formulas, number formats and charts are. To
-> keep the formatting, use **Save as** and choose a Grid file. See [KNOWN_ISSUES.md](KNOWN_ISSUES.md) for the full list.
+> Microsoft Office files. When it spots something it can't keep, it tells you and asks before saving over the file, but
+> it doesn't catch everything. See [KNOWN_ISSUES.md](KNOWN_ISSUES.md) for the full list.
 
 ## The three apps
 
@@ -26,7 +23,7 @@ changes, citations and mail merge.
 
 ### Desk Grid: spreadsheets
 
-Opens .xlsx, .xlsm and .csv. Has formulas, charts, conditional formatting, sorting and filtering, and summary tables.
+Opens and saves .xlsx, .xlsm and .csv, with fonts, colours, borders and alignment. Has formulas, charts, conditional formatting, sorting and filtering, and summary tables.
 
 ![Desk Grid with a small sales table and a column chart](docs/images/grid.png)
 
@@ -105,7 +102,7 @@ Nothing is sent to Claude until you ask the panel for something. Only the docume
 | `main.js`, `files.js`, `ai.js`, `preload.js` | Electron main process: windows, file access, Claude connection |
 | `index.html`, `write.html`, `grid.html`, `show.html` | The home page and the three apps |
 | `common.js`, `common.css` | Shared ribbon, dialogs, linked files and Claude panel |
-| `formula.js`, `pager.js`, `merge.js`, `citations.js`, `macros.js`, `diagram.js`, `xlsxcharts.js` | Engines used by the apps |
+| `formula.js`, `pager.js`, `merge.js`, `citations.js`, `macros.js`, `diagram.js`, `xlsxcharts.js`, `xlsxstyles.js` | Engines used by the apps |
 | `*.test.js` | Unit tests |
 | `tests/` | Checks that drive a running app |
 | `docs/superpowers/` | Design notes and build plans for each feature |

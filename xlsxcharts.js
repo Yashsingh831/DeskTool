@@ -149,5 +149,5 @@ const XlsxCharts = (() => {
     return { bySheet, skipped };
   }
 
-  return { write, read };
+  return { write, read, relsOf };
 })();
