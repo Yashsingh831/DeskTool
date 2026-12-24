@@ -30,6 +30,8 @@ const cond = (k, a = '', b = '') => ev(`(() => { const d = document.querySelecto
   await reset();
 
   /* ---- dropdown cells ---- */
+  await ev(`Object.assign(S().fmt, { A1: { bg: '#2f855a', fg: '#ffffff', b: true, size: 14 }, B1: { bg: '#ffffff', fg: '#ffffff' }, C1: { bg: '#222222', fg: '#222222' }, G2: { list: 'Yes,No', bg: '#2f855a', fg: '#ffffff' } }); changed(); 0`); await shot('colors');
+  eq('the arrow looks the same on any fill and text color', await ev(`new Set(['A1', 'B1', 'C1', 'E2', 'G2'].map(k => { const s = getComputedStyle(cellEl[k], '::before'); return [s.backgroundColor, s.backgroundImage, s.width].join(); })).size`), 1); await reset();
   await arrow('E2'); await shot('list'); eq('one click on the arrow opens the list', await ev(menu), ['Paid', 'Due', '<b>Late</b>']);
   await click(...await at(`document.querySelectorAll('.menu button')[1]`)); eq('a choice goes into the cell, and the menu closes', await ev(`[S().cells.E2, ${menu}.length, id(...cur), undoStack.length]`), ['Due', 0, 'E2', 1]);
   await arrow('E2'); await arrow('E2'); eq('a second click on the arrow closes the list', await ev(`${menu}.length`), 0);
@@ -45,7 +47,7 @@ const cond = (k, a = '', b = '') => ev(`(() => { const d = document.querySelecto
   eq('text column: sort, and every value ticked', await ev(`[document.querySelector('.flt-dlg h3').textContent, [...document.querySelectorAll('.acts button')].map(b => b.textContent.slice(2)), ${shown}]`), ['Filter: Month', ['Sort A → Z', 'Sort Z → A', 'Clear this filter'], ['+Apr', '+Feb', '+Jan', '+jan late', '+Mar']]);
   await tick('Feb'); eq('the count follows', await ev(`document.querySelector('.flt-dlg .cnt').textContent`), '4 of 5 rows');
   await btn('OK'); eq('unticked rows are hidden', await ev(`[${rowsGone}, S().filter.hide]`), [[3], { 1: ['Feb'] }]);
-  await arrow('A1'); await tick('Select all'); await tick('Select all'); eq('nothing ticked: OK is off', await ev(`document.querySelector('.flt-dlg .primary').disabled`), true); await btn('Cancel');
+  await shot('filtered'); await arrow('A1'); await tick('Select all'); await tick('Select all'); eq('nothing ticked: OK is off', await ev(`document.querySelector('.flt-dlg .primary').disabled`), true); await btn('Cancel');
   eq('Cancel changes nothing', await ev(rowsGone), [3]);
   await arrow('A1'); await btn('Clear this filter'); eq('Clear shows the rows again', await ev(`[${rowsGone}, S().filter.hide]`), [[], {}]);
   await arrow('A1'); await cdp('Input.insertText', { text: 'jan' }); await sleep(50); eq('search narrows the list', await ev(shown), ['+Jan', '+jan late']);
