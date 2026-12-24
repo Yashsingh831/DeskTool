@@ -254,7 +254,7 @@ function register({ openWindow }) {
     const a = typeof p === 'string' && path.isAbsolute(p) ? appForPath(p) : null;
     let st = null;
     try { st = a && await stamp(p); } catch (err) { return { error: message(err) }; }
-    if (!st) return { error: 'This file cannot be opened here.' };
+    if (!st) return { error: a ? 'This file was moved or deleted.' : 'This file cannot be opened here.' };
     let win = BrowserWindow.getAllWindows().find(w => w.deskApp === a);
     const fresh = !win;
     if (fresh) win = openWindow(a);

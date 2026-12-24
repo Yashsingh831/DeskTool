@@ -75,11 +75,12 @@ const KEEP_START = "Desk can't keep these parts of this file: ";
 // Drop and "Open with" both end in openPathInApp; checks reach it through the DESK_TEST hook (a real drop's path is out of reach of CDP).
 const openPath = p => ev(`deskTest.openPath(${JSON.stringify(p)})`);
 const pages = async () => (await (await fetch(`http://127.0.0.1:${PORT}/json`)).json()).filter(t => t.type === 'page');
-const handDocx = async (p, text) => {
+const handDocx = async (p, text, extra = {}) => {
   const z = new JSZip(), W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
   z.file('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
   z.file('_rels/.rels', '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>');
   z.file('word/document.xml', `<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="${W}"><w:body><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:body></w:document>`);
+  for (const [k, v] of Object.entries(extra)) z.file(k, v);
   fs.writeFileSync(p, await z.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }));
 };
 // A real drag of a file onto the middle of element #id (Chromium hands the preload the file's path).
@@ -390,6 +391,14 @@ async function grid() {
   await closeDialogs();
   await edit('A3', 'd');
   eq('dropped parts + Ctrl+S: asks first', await askOnSave(), [LOSSY, ['Cancel', 'Save as a new file', 'Save over it']]);
+  // A drop while that save prompt is open: the open cannot run now, and says so instead of doing nothing.
+  const msgs = `[...document.querySelectorAll('dialog[open] .msg')].map(m => m.textContent)`, lastDlg = `[...document.querySelectorAll('dialog[open]')].at(-1)`;
+  await openPath(P('plain.xlsx'));
+  await waitFor(`${msgs}.length === 2`);
+  await ev(`${lastDlg}.querySelector('.primary').click(); 0`);
+  await waitFor(`${msgs}.includes('Desk is busy with a save. Open the file again when it is done.')`);
+  await check('drop during a save prompt: says it is busy, file not opened', `[${msgs}.at(-1), document.title.startsWith('dv.xlsx')]`, ['Desk is busy with a save. Open the file again when it is done.', true]);
+  await ev(`${lastDlg}.close(); 0`);
   await dlgClick('Cancel');
   await sleep(400);
   eq('dropped parts + Cancel: the file is untouched', Buffer.compare(fs.readFileSync(P('dv.xlsx')), dvBytes), 0);
@@ -497,6 +506,21 @@ async function write() {
   // ---- Open a .docx: linked ----
   await dialog(P('w.docx'));
   await check('open .docx: linked', `openDoc().then(r => [r.linked, link.linked(), document.title])`, [true, true, `w.docx — ${W}`]);
+
+  // ---- a .docx whose part scan fails: opens, says it could not check, asks before saving over ----
+  // (A real damaged zip entry also stops mammoth, so the scan failure is simulated.)
+  await handDocx(P('damaged.docx'), 'still opens');
+  await ev(`window.__dl = docxLost; docxLost = async () => { throw new Error('damaged part'); }; 0`);
+  await dialog(P('damaged.docx'));
+  try { await ev(`openDoc(); 0`); await waitFor(`${dlgMsg} !== ''`); } finally { await ev(`docxLost = __dl; 0`); }
+  await check('damaged part: opens, says it could not check', `[${dlgMsg}, ${text}.includes('still opens'), link.linked()]`, ["Desk couldn't check this file for parts it can't keep, so it will ask before saving over it.", true, true]);
+  await closeDialogs();
+  await edit('d');
+  await ctrlS();
+  await waitFor(`${dlgMsg} !== ''`);
+  await check('damaged part + Ctrl+S: asks first', dlgMsg, LOSSY);
+  await dlgClick('Cancel');
+  await sleep(300);
 
   // ---- a .docx dropped (or opened with Desk): linked ----
   fs.copyFileSync(P('w.docx'), P('d.docx'));

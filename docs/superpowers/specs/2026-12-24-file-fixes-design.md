@@ -30,4 +30,4 @@ No path reaches a page. No silent overwrite. Desk never makes itself the default
 ## Approaches
 - Lossy: (A) detect unsupported parts at open and warn — chosen, small; (B) preserve unknown parts on save — far larger, deferred.
 - Drop: (A) preload listener sends the dropped file's path — chosen, the page gets no path API; (B) a page-callable `openPath(path)` — rejected, any page code could then read any file by path.
-- Open with: electron-builder `fileAssociations` plus argv handling — the standard way, no extra code in the installer script.
+- Open with: ProgIDs (`Desk.<ext>`) and `OpenWithProgids` values written by installer.nsh, plus argv handling (ruling R2). electron-builder `fileAssociations` was dropped: it writes the extension's (default) value, which can make Desk the default app.

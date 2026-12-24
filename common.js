@@ -313,7 +313,7 @@ function FileLink({ app, key, docname, load, bytes, defaultExt, accept, onSave, 
     files.onIncoming(async f => {
       if (f.error) return say('Open', f.error);
       if ((unsaved || (!id && hasContent?.())) && !(await confirmBox('Open', 'Changes you have not saved to a file will be replaced.', 'Open'))) return;
-      adoptNow(f);
+      if ((await adoptNow(f)) === false) say('Open', 'Desk is busy with a save. Open the file again when it is done.');
     });
     addEventListener('focus', async () => {
       if (!id || busy) return;

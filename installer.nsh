@@ -34,9 +34,12 @@
   Delete "$DESKTOP\Desk Write.lnk"
   Delete "$DESKTOP\Desk Grid.lnk"
   Delete "$DESKTOP\Desk Show.lnk"
-  !insertmacro deskNoOpenWith "docx"
-  !insertmacro deskNoOpenWith "xlsx"
-  !insertmacro deskNoOpenWith "xlsm"
-  !insertmacro deskNoOpenWith "pptx"
-  System::Call 'shell32::SHChangeNotify(i ${SHCNE_ASSOCCHANGED}, i 0, p 0, p 0)'
+  ; An upgrade runs this too: keep the entries then, so a default the user picked stays.
+  ${ifNot} ${isUpdated}
+    !insertmacro deskNoOpenWith "docx"
+    !insertmacro deskNoOpenWith "xlsx"
+    !insertmacro deskNoOpenWith "xlsm"
+    !insertmacro deskNoOpenWith "pptx"
+    System::Call 'shell32::SHChangeNotify(i ${SHCNE_ASSOCCHANGED}, i 0, p 0, p 0)'
+  ${endIf}
 !macroend

@@ -1,6 +1,6 @@
 // Desk desktop app: each of Write, Grid and Show opens in its own window.
 // Start one directly with:  Desk.exe --open=write | grid | show   or open a document:  Desk.exe <path>
-const { app, BrowserWindow, shell, session } = require('electron');
+const { app, BrowserWindow, shell, session, dialog } = require('electron');
 const path = require('path');
 
 const APPS = {
@@ -46,6 +46,13 @@ function openWindow(name) {
   return win;
 }
 
+// A command-line path that could not be opened (locked, offline, gone): say so on the window that opened instead.
+function openFailed(win, r) {
+  if (!win || !r?.error) return;
+  const tell = () => dialog.showMessageBox(win, { type: 'warning', title: 'Open', message: r.error });
+  if (win.isVisible()) tell(); else win.once('ready-to-show', tell);
+}
+
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   // A second start focuses that app's window: two windows of one app would share one autosave and link record.
@@ -53,11 +60,11 @@ else {
   app.on('second-instance', async (_e, argv) => {
     const p = pathFromArgs(argv);
     if (p && !openPathInApp) { pending = p; return; }
-    if (p && (await openPathInApp(p)).ok) return;
+    const r = p ? await openPathInApp(p) : null;
+    if (r?.ok) return;
     const name = appFromArgs(argv), existing = BrowserWindow.getAllWindows().find(w => w.deskApp === name);
-    if (!existing) return openWindow(name);
-    if (existing.isMinimized()) existing.restore();
-    existing.show(); existing.focus();
+    if (existing) { if (existing.isMinimized()) existing.restore(); existing.show(); existing.focus(); }
+    openFailed(existing || openWindow(name), r);
   });
   app.whenReady().then(async () => {
     require('./ai').register();
@@ -71,9 +78,10 @@ else {
     });
     // Never let pages ask for camera, location and similar permissions.
     session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(['clipboard-read', 'clipboard-sanitized-write', 'fullscreen', 'speaker-selection'].includes(permission)));
-    const p = pathFromArgs(process.argv);
-    if (!(p && (await openPathInApp(p)).ok)) openWindow(appFromArgs(process.argv));
-    if (pending) openPathInApp(pending);
+    const p = pathFromArgs(process.argv), r = p ? await openPathInApp(p) : null;
+    const first = r?.ok ? null : openWindow(appFromArgs(process.argv));
+    openFailed(first, r);
+    if (pending) { const r2 = await openPathInApp(pending); if (r2.error) openFailed(first || BrowserWindow.getAllWindows()[0], r2); }
   });
   app.on('window-all-closed', () => app.quit());
 }
