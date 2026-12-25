@@ -112,8 +112,19 @@ Nothing is sent to Claude until you ask the panel for something. Only the docume
 ## Third-party code
 
 Desk bundles SheetJS Community Edition (Apache-2.0), mammoth (BSD-2-Clause), docx (MIT), PptxGenJS (MIT),
-JSZip (MIT) and Electron (MIT). Each one's licence comes with its package in `node_modules`.
+JSZip (MIT) and Electron (MIT). `npm run vendor` collects the licence texts
+of the bundled libraries, and the installer puts them next to the app as `resources/THIRD-PARTY-LICENSES.txt`.
 
 ## Licence
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE). Copyright (c) 2026 [Yash Singh](https://github.com/Yashsingh831), who created Desk.
+
+You can use, change, share and sell this code. Keep the copyright and licence notice in every copy.
+
+### Using the name
+
+This is a request about the name and icons, and doesn't limit what the licence allows you to do with the code:
+
+- If you publish a modified version, please give it its own name and icon instead of "Desk" or "DeskTool".
+- Please don't suggest that Yash Singh made or approved your version.
+- A line such as "Based on Desk by Yash Singh" with a link to this repository is welcome.

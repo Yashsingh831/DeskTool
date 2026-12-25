@@ -53,6 +53,14 @@
         "filter": [
           "*.ico"
         ]
+      },
+      {
+        "from": "LICENSE",
+        "to": "LICENSE.txt"
+      },
+      {
+        "from": "vendor/THIRD-PARTY-LICENSES.txt",
+        "to": "THIRD-PARTY-LICENSES.txt"
       }
     ],
     "win": {
@@ -77,5 +85,5 @@
     "@anthropic-ai/sdk": "^1.23.0"
   },
   "license": "MIT",
-  "author": "Yash"
+  "author": "Yash Singh (https://github.com/Yashsingh831)"
 }
