@@ -65,7 +65,7 @@ npm start
 npm run dist
 ```
 
-This writes `dist/Desk Setup 1.0.2.exe`. The installer is not code-signed, so Windows SmartScreen will warn
+This writes `dist/Desk Setup 1.0.3.exe`. The installer is not code-signed, so Windows SmartScreen will warn
 the first time it runs.
 
 ## Tests
